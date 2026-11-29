@@ -1835,8 +1835,8 @@ async function start(fresh) {
       const man = infantry.F && infantry.onRay(wo, [dir.x, dir.y, dir.z], best, W.emplaced ? 0 : (W.zoom >= 8 ? 0.001 : W.every < 0.3 ? 0.0035 : 0.0025) * (scoped() ? 0.5 : 1), W.reach * 0.8);
       if (man) { best = man.along; target = null; if (man.M.hp > 0) { const kill = infantry.hurt(man.M, W.dmg * (man.head ? 1.8 : 1), 'player', [dir.x, dir.z], null, man.part); chud.hit(kill, man.head); sound.hit(kill); if (man.head) sound.head(); } fx.dust([wo[0] + dir.x * best, wo[1] + dir.y * best, wo[2] + dir.z * best], 4, [0.45, 0.12, 0.1]); }
       if (infantry.F) infantry.heard(wo, [dir.x, dir.y, dir.z], best);
-      { const B = strikeView?.board, gm = B && B.onRay(wo, [dir.x, dir.y, dir.z], best);      // (a marine aboard the dreadnought: sim/boarding.js)
-        if (gm) { best = gm.along; target = null; const kill = B.hurt(gm.M, W.dmg * (gm.head ? 1.8 : 1), [dir.x, dir.z]); chud.hit(kill, gm.head); sound.hit(kill); fx.dust([wo[0] + dir.x * best, wo[1] + dir.y * best, wo[2] + dir.z * best], 4, [0.45, 0.12, 0.1]); }
+      { const B = strikeView?.board, gm = B && B.onRay(wo, [dir.x, dir.y, dir.z], best, W.emplaced ? 0 : (W.zoom >= 8 ? 0.001 : W.every < 0.3 ? 0.0035 : 0.0025) * (scoped() ? 0.5 : 1), W.reach * 0.8);      // (a marine aboard the dreadnought: sim/boarding.js)
+        if (gm) { best = gm.along; target = null; const kill = B.hurt(gm.M, W.dmg * (gm.head ? 1.8 : 1), [dir.x, dir.z], gm.part); chud.hit(kill, gm.head); sound.hit(kill); if (gm.head) sound.head(); fx.dust([wo[0] + dir.x * best, wo[1] + dir.y * best, wo[2] + dir.z * best], 4, [0.45, 0.12, 0.1]); }
         if (B) B.heard(wo); }
       const shot = fauna?.onRay(wo, [dir.x, dir.y, dir.z], best);
       if (shot) { best = shot.along; target = null; fauna.hurt(shot.A, W.dmg); }
@@ -2164,12 +2164,14 @@ async function start(fresh) {
     if (aboard || B.fuse != null) planetWar.hold(dt, now);
     if (aboard && !V.armed) { V.armed = true; if (!inventoryOf(player).some(q => q.id === 'carbine')) giveItem(player, 'carbine'); player.weapon = 'carbine'; kit(); store.touchPlayer(); if (run?.area === 'dread') run.boarded = true;
       ui.toast(`<b>You're aboard it.</b> Its lance stands in the drum between the hulls: across this hull, out along an arm. A charge on the lance's coolant junction brings the ship down.`, '', 12000); }
-    B.step(dt, aboard ? { pos: ctrl.pos, alive: player.hp > 0, low: Math.max(crouchK, proneK * 1.6), moving: ctrl.speed > 2.5 } : null);
+    B.step(dt, aboard ? { pos: ctrl.pos, alive: player.hp > 0, low: Math.max(crouchK, proneK * 1.6), moving: ctrl.speed > 2.5, speed: ctrl.speed, yaw: cam.yaw } : null);
     boardingView.update(near ? B : null, dt, now);
     for (const S of B.shots) { if (S.n <= V.heardN) continue; V.heardN = S.n; if (!aboard) continue; sound.shot(S.from); if (!S.hit) { fx.sparks(S.to, 4, 3); if (Math.hypot(S.to[0] - ctrl.pos[0], S.to[2] - ctrl.pos[2]) < 3) { sound.crack(S.to); fx.shake = Math.max(fx.shake, 0.08); } } }
     for (const e of B.drain()) {
       if (e.type === 'alarm') { if (aboard) { ui.toast('<b>They know you\'re aboard.</b> The watch below is turning out.', 'bad', 7000); sound.siren(ctrl.pos); } }
       else if (e.type === 'hit') { if (aboard) hurtPlayer(e.dmg, 'a marine aboard the dreadnought', e.from); }
+      else if (e.type === 'flank') { if (aboard) chud.log('One of them is coming round another way', 'bad'); }
+      else if (e.type === 'fallback') { if (aboard) chud.log('The marines are giving ground', 'you'); }
       else if (e.type === 'down') { chud.log('Marine down', 'you'); if (run?.area === 'dread') run.marines = (run.marines || 0) + 1; }
       else if (e.type === 'planted') { ui.toast(`<b>The charge is on the lance's coolant junction.</b> ${FUSE} seconds. Get back to the bay and out.`, 'bad', 10000); sound.blip(300); if (run?.area === 'dread') run.charge = true; }
       else if (e.type === 'fuse') { ui.toast(`<b>${e.left} seconds</b> on the charge.`, 'bad', 3500); sound.blip(e.left > 10 ? 500 : 900); }
@@ -3299,7 +3301,7 @@ async function start(fresh) {
     waterTick -= dt; if (waterTick <= 0) { waterTick = 1.5; const [wx0, wz0] = ctrl.pos; let nearW = ctrl.pos[1] < planet.seaLevel + 90; for (const r of [150, 450, 900]) for (let k = 0; k < 8 && !nearW; k++) { const a = k * 0.785; if ((flight ? rawHeight : surfaceHeight)(planet, wx0 + Math.cos(a) * r, wz0 + Math.sin(a) * r) < planet.seaLevel + 1) nearW = true; } sea.waterNear = nearW; }
     // a fight on foot, as you see and hear it (ui/combathud.js, render/sound.js)
     { const line = fighting(), armed = heldRanged() && !flight && !ride && ctrl.mode === 'walk'; sound.listen(ctrl.pos, cam.yaw);
-      const barks = []; if (line && infantry.F) for (const b of infantry.barks) { const M = b.M; if (Math.hypot(M.pos[0] - ctrl.pos[0], M.pos[2] - ctrl.pos[2]) > 70) continue; const v = new THREE.Vector3(...toRender(M.pos[0], M.pos[1] + 2.1, M.pos[2])).project(camera); if (v.z > 1 || Math.abs(v.x) > 1.1 || Math.abs(v.y) > 1.1) continue; barks.push({ x: (v.x + 1) / 2 * innerWidth, y: (1 - v.y) / 2 * innerHeight, text: b.text, side: M.side, life: 2.2 - b.t }); }
+      const barks = [], aboardB = line && aboardDread() ? strikeView.board.barks : null; if (line && (infantry.F || aboardB)) for (const b of aboardB || infantry.barks) { const M = b.M; if (Math.hypot(M.pos[0] - ctrl.pos[0], M.pos[2] - ctrl.pos[2]) > 70) continue; const v = new THREE.Vector3(...toRender(M.pos[0], M.pos[1] + 2.1, M.pos[2])).project(camera); if (v.z > 1 || Math.abs(v.x) > 1.1 || Math.abs(v.y) > 1.1) continue; barks.push({ x: (v.x + 1) / 2 * innerWidth, y: (1 - v.y) / 2 * innerHeight, text: b.text, side: M.side, life: 2.2 - b.t }); }
       const W = WEAPONS[player.weapon];
       const sc = scoped(); let pip = null;
       if (tankV) { const b = armor.pivot(tankV), g = armor.gunDir(tankV), ap = tankV.aimPt, dd = ap ? Math.max(20, Math.hypot(ap[0] - b[0], ap[1] - b[1], ap[2] - b[2])) : 300, v = new THREE.Vector3(...toRender(b[0] + g[0] * dd, b[1] + g[1] * dd, b[2] + g[2] * dd)).project(camera); if (v.z < 1) pip = { x: (v.x + 1) / 2 * innerWidth, y: (1 - v.y) / 2 * innerHeight }; }

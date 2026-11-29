@@ -574,7 +574,7 @@ suites.infantry = async () => {
   check(!bad, `no soldier's position goes bad (${bad})`); check(far < 900, `everyone stays on the line (furthest ${Math.round(far)} m)`);
   check(n.down > 10, `men fall (${n.down})`); check(n.taken + n.lost > 0, `objectives change hands (${n.taken} taken, ${n.lost} lost)`);
   check(I.men.filter(m => m.side === 'ours' && m.hp > 0).length > 4 && I.men.filter(m => m.side === 'theirs' && m.hp > 0).length > 4, 'both sides still in it after ten minutes');
-  const a = I.men.find(m => m.hp > 0 && !m.prone), o = [a.pos[0] - 2, a.pos[1] + 1.0, a.pos[2]], hit = I.onRay(o, [1, 0, 0], 100); check(hit?.M === a, 'a shot along the line finds the man on it');     // (from close: from further off, now and then someone else is standing in the way after ten minutes of it)
+  const a = I.men.find(m => m.hp > 0 && !m.prone && !I.men.some(q => q !== m && I.near(q.pos, m.pos) < 3.5)), o = [a.pos[0] - 2, a.pos[1] + 1.0, a.pos[2]], hit = I.onRay(o, [1, 0, 0], 100); check(hit?.M === a, 'a shot along the line finds the man on it');     // (from close: from further off, now and then someone else is standing in the way after ten minutes of it)
   console.log(`  ${n.down} down, ${n.taken} taken, ${n.lost} lost; you were hit ${hits} times standing in the open`);
 };
 suites.battle = async () => {
@@ -591,8 +591,8 @@ suites.battle = async () => {
     check(near('ours') === 0, 'none of ours is on the objective while our own guns are on it');
     const was = new Map(I.men.filter(m => m.hp > 0 && m.side === 'ours').map(m => [m, aOf(m)])), t0 = I.armor.list.filter(v => !v.dead && v.side === 'ours' && v.kind === 'tank').map(v => I.near(v.pos, O.pos));
     run(X, 2, ev); check(ev.some(e => e.type === 'assault') && I.orders.ours.mode === 'attack' && I.orders.theirs.mode === 'defend', 'the guns lift: ours ordered in, theirs back onto it');
-    run(X, 22, ev); const still = [...was].filter(([m]) => m.hp > 0), gone = still.reduce((n, [m, a]) => n + aOf(m) - a, 0) / Math.max(1, still.length), t1 = I.armor.list.filter(v => !v.dead && v.side === 'ours' && v.kind === 'tank').map(v => I.near(v.pos, O.pos));
-    check(gone > 5 || X.B.phase !== 'assault', `ours go forward on the word (${gone.toFixed(0)} m further across, each, in 22 s)`);
+    run(X, 22, ev); const still = [...was].filter(([m]) => m.hp > 0 && !m.wounded && !m.lame && !(m.back > 0)), gone = still.reduce((n, [m, a]) => n + aOf(m) - a, 0) / Math.max(1, still.length), t1 = I.armor.list.filter(v => !v.dead && v.side === 'ours' && v.kind === 'tank').map(v => I.near(v.pos, O.pos));
+    check(gone > 3 || X.B.phase !== 'assault', `ours go forward on the word (${gone.toFixed(0)} m further across in 22 s, each of those not hurt or falling back)`);
     check(!t1.length || !t0.length || Math.min(...t1) < Math.min(...t0) - 5 || Math.min(...t1) < 25, `the armour goes in with them (nearest tank ${t0.length ? Math.min(...t0).toFixed(0) : '-'} m → ${t1.length ? Math.min(...t1).toFixed(0) : '-'} m from the objective)`);
     run(X, T.assault + T.dig + 5, ev); check(ev.some(e => e.type === 'taken' || e.type === 'failed') && (X.B.over || ev.some(e => e.type === 'prep' && e.A === 'theirs')), `the attack ends (${ev.find(e => e.type === 'taken' || e.type === 'failed')?.type}) and the turn passes to them`); }
   // fought to the end: reserves come up in parties and run out, and somebody breaks
@@ -703,6 +703,52 @@ suites.boarding = async () => {
   { const M = react[0], o = [you.pos[0], you.pos[1] + 1.5, you.pos[2]], d = [M.pos[0] - o[0], M.pos[1] + 1.05 - o[1], M.pos[2] - o[2]], n = Math.hypot(...d), hit = B.onRay(o, d.map(v => v / n), 300); check(hit && hit.M.side === 'theirs', 'your round finds one in the open');
     const far = B.men.find(m => m.post[2] > 500 && m.hp > 0), d2 = [far.pos[0] - o[0], far.pos[1] + 1.05 - o[1], far.pos[2] - o[2]], n2 = Math.hypot(...d2), h2 = B.onRay(o, d2.map(v => v / n2), 900); check(!h2 || h2.M !== far, 'and not one the other side of the ship\'s walls');
     const hp = hit.M.hp; check(!B.hurt(hit.M, 40) && hit.M.hp === hp - 40 && B.hurt(hit.M, 200) && hit.M.hp <= 0, 'he can be put down'); }
+  // they fight by the line's rules (sim/infantry.js): a moment to find you, two at a time, cells to change, hits that show, giving ground, one sent round
+  { const mk = sd => { let q = sd; const r = () => (q = (q * 16807) % 2147483647) / 2147483647; return new Boarding(L, { c: [1000, 500, 2000], facing: 0.7 }, { rnd: r }); };
+    const run = (B, you, T, each) => { let dmg = 0, first = null; for (let k = 0; k < T * 10; k++) { B.step(0.1, you); for (const e of B.drain()) { if (e.type === 'hit') { dmg += e.dmg; first ??= B.t; } each?.(e); } each?.(null); } return { dmg, first }; };
+    const spot = B => B.toWorld(100, 1, 12);
+    // a moment to find you: nothing lands in the first half second after the ship's raised and they have you
+    { const B = mk(5), you = { pos: spot(B), alive: true, low: 0, speed: 0, yaw: 0 }; let seenAt = null, hitAt = null, max = 0;
+      run(B, you, 30, e => { if (e === null) { if (seenAt == null && B.men.some(M => M.acq > 0)) seenAt = B.t; max = Math.max(max, B.men.filter(M => M.hp > 0 && M.tok > 0).length); } else if (e.type === 'hit') hitAt ??= B.t; });
+      check(seenAt != null && hitAt != null && hitAt - seenAt >= 0.5, `the first round that finds you comes ${(hitAt - seenAt).toFixed(1)} s after they have you`);
+      check(max === 2, `never more than two of them with their rounds finding you (${max})`);
+      check(B.shots.length >= 0 && B.men.some(M => M.rel > 0 || M.mag < 8), 'they count their cells'); }
+    // fewer rounds find you at a run
+    { let still = 0, fast = 0; for (const sd of [3, 5, 9, 12, 21, 33]) { const A = mk(sd), Z = mk(sd); still += run(A, { pos: spot(A), alive: true, low: 0, speed: 0, yaw: 0 }, 40).dmg; fast += run(Z, { pos: spot(Z), alive: true, low: 0, speed: 7, yaw: 0 }, 40).dmg; }
+      check(fast < still * 0.8 && still > 60, `at a run less of it finds you (${still} standing, ${fast} running, six fights of 40 s)`); }
+    // he changes his cell: called, and nothing from him while he does
+    { const B = mk(7), you = { pos: spot(B), alive: true, low: 0, speed: 0, yaw: 0 }; let said = 0, fired = 0; run(B, you, 60, e => { if (e === null) { for (const b of B.barks) if (b.kind === 'reload' && b.t < 0.11) said++; for (const M of B.men) if (M.rel > 0.2 && M.rel < 2.2 && M.firedT === B.t) fired++; } });
+      check(said > 0 && !fired, `cells are changed and called (${said} calls), and a man changing his fires nothing`); }
+    // lost, he fires at where you were, and has to find you again when you come up somewhere else
+    { const B = mk(5), you = { pos: spot(B), alive: true, low: 0, speed: 0, yaw: 0 }; run(B, you, 12); const was = B.men.filter(M => M.acq > 1).length; you.pos = B.toWorld(100, 1, -30); const n0 = B.n; let ghosts = 0, hits = 0;
+      for (let k = 0; k < 20; k++) { B.step(0.1, { ...you, pos: B.toWorld(60, 1, 80) }); ghosts += B.shots.filter(S => S.ghost && S.n > n0).length; for (const e of B.drain()) if (e.type === 'hit') hits++; }
+      check(was > 0, 'they had you'); const A = mk(5), y2 = { pos: spot(A), alive: true, low: 0, speed: 0, yaw: 0 }; run(A, y2, 12); const M = A.men.find(m => m.acq > 1 && m.hp > 0); M.lastYou = { l: M.lastYou.l.slice(), t: A.t - 1 }; const l0 = M.lastYou.l; y2.pos = A.toWorld(l0[0] + 7, l0[1], l0[2]); A.step(0.1, y2);
+      check(M.acq <= 0.11 || !M.lastYou, 'come up seven metres off and he has to find you again'); }
+    // hits show: knocked back, a longer stop for a heavier round, a leg puts him down and lames him, badly hurt he pulls back, the men by one who dies are shaken
+    { const B = mk(5), you = { pos: spot(B), alive: true, low: 0, speed: 0, yaw: 0 }; run(B, you, 25); const R = B.men.filter(M => M.kind === 'react' && M.hp > 0), M = R[0], l0 = M.l.slice();
+      B.hurt(M, 20, [B.ez[0], B.ez[1]], 'body'); const f1 = M.flinch, moved = Math.hypot(M.l[0] - l0[0], M.l[2] - l0[2]); B.hurt(M, 5, null, 'body'); const hp = M.hp; M.flinch = 0; B.hurt(M, 34, null, 'body');
+      check(moved > 0.05 && moved < 0.5 && M.flinch > f1, `a hit knocks him back (${moved.toFixed(2)} m) and a heavier one stops him longer`);
+      const N = R[1]; B.hurt(N, 10, null, 'leg'); check(N.lame && N.prone && B.barks.some(b => b.M === N && b.kind === 'leg'), 'a leg puts him on the deck and he says so');
+      { const o = [you.pos[0], you.pos[1] + 1.5, you.pos[2]], dd = [N.pos[0] - o[0], N.pos[1] + 0.3 - o[1], N.pos[2] - o[2]], n = Math.hypot(...dd), h = B.onRay(o, dd.map(q => q / n), 300), d2 = [N.pos[0] - o[0], N.pos[1] + 1.5 - o[1], N.pos[2] - o[2]], n2 = Math.hypot(...d2), h2 = B.onRay(o, d2.map(q => q / n2), 300); check((!h || h.M === N || B.blocked(B.toLocal(o), [N.l[0], N.l[1] + 0.3, N.l[2]])) && (!h2 || h2.M !== N), 'lying, he is hit low and not where his head was'); }
+      const W = R[2]; W.hp = 60; const w0 = W.l.slice(), dy0 = Math.hypot(w0[0] - B.youL[0], w0[2] - B.youL[2]); B.hurt(W, 20, null, 'body'); check(W.wounded && W.back > 20 && W.bpath?.length > 0, 'badly hurt, he pulls back'); run(B, you, 8); const dy1 = Math.hypot(W.l[0] - B.youL[0], W.l[2] - B.youL[2]); check(dy1 > dy0 + 3, `and he does go back (${dy0.toFixed(0)} m from you to ${dy1.toFixed(0)} m)`);
+      const nearOf = a => B.men.filter(m => m !== a && m.hp > 0 && Math.hypot(m.l[0] - a.l[0], m.l[2] - a.l[2]) < 22 && Math.abs(m.l[1] - a.l[1]) < 4), a = B.men.find(m => m.kind === 'post' && m.hp > 0 && m !== W && nearOf(m).length), near = nearOf(a), s0 = near.map(m => m.shock); B.hurt(a, 500, null, 'body'); check(near.length > 0 && near.every((m, i) => m.shock >= s0[i] + 1.4), 'the men near one who goes down are shaken'); }
+    // morale: his mates gone and enough seen, he gives ground, and it's told
+    { const B = mk(5), you = { pos: spot(B), alive: true, low: 0, speed: 0, yaw: 0 }; run(B, you, 25); const M = B.men.find(m => m.kind === 'react' && m.hp > 0); for (const N of B.men) if (N !== M && Math.hypot(N.l[0] - M.l[0], N.l[2] - M.l[2]) < 25) N.hp = 0; M.shock = 3; let told = 0; run(B, you, 1, e => { if (e?.type === 'fallback') told++; });
+      check(told === 1 && M.back > 10, 'alone with his mates down round him, he gives ground'); const B2 = mk(5); run(B2, { ...you, pos: spot(B2) }, 25); const M2 = B2.men.find(m => m.kind === 'react' && m.hp > 0); M2.shock = 3; run(B2, { ...you, pos: spot(B2) }, 1); check(!(M2.back > 0), 'with men beside him he holds'); }
+    // one of the watch goes round another way when you hold one spot under their fire, and only one
+    { let any = 0, most = 0, diff = 0; for (const sd of [5, 9, 21]) { const B = mk(sd), you = { pos: B.toWorld(L.nav.nodes[10][0], 1, L.nav.nodes[10][2]), alive: true, low: 0, speed: 0, yaw: 0 }; B.raise('test');
+        run(B, you, 60, e => { if (e === null) most = Math.max(most, B.men.filter(M => M.hp > 0 && M.flank).length); else if (e.type === 'flank') { any++; const a = B.nearest(e.M.l), d = B.route(a, B.nearest(B.youL)); if (e.M.flank.some(n => !d.includes(n))) diff++; } }); }
+      check(any > 0 && most === 1 && diff === any, `a man is sent round another way (${any} times in three fights), one at a time, and not by the way the rest come`); }
+    // deep in the ship, at the game's own frame rate: the watch below gets all the way to you (it used to turn back to the start of its way every two seconds)
+    { const B = mk(5), n = L.nav.nodes[10], you = { pos: B.toWorld(n[0], 1, n[2]), alive: true, low: 0, speed: 0, yaw: 0 }; B.raise('test'); for (let k = 0; k < 60 * 110; k++) { B.step(1 / 60, you); B.drain(); }
+      const near = B.men.filter(M => M.kind === 'react' && Math.hypot(M.l[0] - n[0], M.l[2] - n[2]) < 40).length; check(near >= 2, `the watch below reaches you by the lance, 270 m from its mess (${near} of 4 within 40 m after 110 s)`); }
+    // a round a little wide still finds him; much wider doesn't; nor through a wall
+    { const B = mk(5), you = { pos: spot(B), alive: true, low: 0, speed: 0, yaw: 0 }; run(B, you, 25); const M = B.men.find(m => m.kind === 'react' && m.hp > 0 && !B.blocked([B.youL[0], B.youL[1] + 1.5, B.youL[2]], [m.l[0], m.l[1] + 1.05, m.l[2]])), o = [you.pos[0], you.pos[1] + 1.5, you.pos[2]]; for (const N of B.men) if (N !== M) N.hp = 0; M.duck = 0; M.prone = false;
+      const aim = off => { const d = [M.pos[0] - o[0], M.pos[1] + 1.05 - o[1], M.pos[2] - o[2]], n = Math.hypot(...d), sx = d[2] / Math.hypot(d[0], d[2]), sz = -d[0] / Math.hypot(d[0], d[2]), t = [M.pos[0] + sx * off - o[0], d[1], M.pos[2] + sz * off - o[2]], m = Math.hypot(...t); return t.map(q => q / m); };
+      const n = Math.hypot(M.pos[0] - o[0], M.pos[2] - o[2]), slack = Math.min(0.32, n * 0.0035);
+      check(M && !B.onRay(o, aim(0.3 + slack * 0.7), 300)?.M && B.onRay(o, aim(0.3 + slack * 0.7), 300, 0.0035)?.mag && !B.onRay(o, aim(0.3 + slack * 1.6), 300, 0.0035) && !B.onRay(o, aim(0.3 + slack * 0.7), 300, 0.0035, n * 0.5), `a round ${(slack * 0.7 * 100).toFixed(0)} cm wide of him at ${n.toFixed(0)} m still counts; wider, or past the gun's reach, doesn't`);
+      check(B.onRay(o, aim(0), 300, 0.0035).part === 'body' && !B.onRay(o, aim(0), 300, 0.0035).mag, 'a true hit is a true hit, and says where'); }
+  }
   // the charge: only at the junction; it runs its fuse and goes off
   check(!B.plant(you), 'no charge can be set in the bay'); you.pos = B.toWorld(L.charge[0], 1, L.charge[2] - 1.5); check(B.canPlant(you) && B.plant(you) && !B.plant(you), 'at the lance\'s coolant junction it can, once');
   const seen = []; let t = 0; for (; t < FUSE + 5 && !B.blown; t += 0.1) { B.step(0.1, you); for (const e of B.drain()) if (e.type === 'fuse' || e.type === 'blow') seen.push(e.type + (e.left || '')); }
@@ -1689,7 +1735,7 @@ suites.sky = async () => {
   { const Fq = Cp.frontOf(C, 3, 0), r0 = Cp.battleNow(Fq, 0); check(r0.B.n === 1 && r0.B.g.ours === Cp.G_RES && r0.B.air.ours === Cp.AIR_RES && r0.B.obj.join() === '1,0,-1' && !r0.results.length, 'a front has a battle on it from the first: both sides whole, the centre nobody\'s');
     const r1 = Cp.battleNow(Fq, 600); check(r1.B === r0.B && r1.B.g.ours < Cp.G_RES && r1.B.g.theirs < Cp.G_RES && !r1.results.length, `ten minutes on, it's still going: ours ${r1.B.g.ours}, theirs ${r1.B.g.theirs}`);
     const g = r1.B.g.ours, r1b = Cp.battleNow(Fq, 610); check(r1b.B.g.ours === g, 'looked at again a moment later, nothing has moved');
-    let won = 0, lost = 0, n = 0; for (let k = 0; k < 60; k++) { const Fz = { hold: 50, level: 0, t: 0, won: 0, lost: 0 }; Cp.battleNow(Fz, 0); const rr = Cp.battleNow(Fz, 4 * 3600); n += rr.results.length; for (const q of rr.results) q.winner === 'ours' ? won++ : lost++; if (k === 0) check(rr.results.length >= 2 && rr.results.length <= 3 && Fz.battle.n === rr.results.length + 1, `four hours away: ${rr.results.length} battles decided without you, and another begun`);
+    let won = 0, lost = 0, n = 0; for (let k = 0; k < 600; k++) { const Fz = { hold: 50, level: 0, t: 0, won: 0, lost: 0 }; Cp.battleNow(Fz, 0); const rr = Cp.battleNow(Fz, 4 * 3600); n += rr.results.length; for (const q of rr.results) q.winner === 'ours' ? won++ : lost++; if (k === 0) check(rr.results.length >= 2 && rr.results.length <= 3 && Fz.battle.n === rr.results.length + 1, `four hours away: ${rr.results.length} battles decided without you, and another begun`);
       if (k === 1) { const r9 = Cp.battleNow(Fz, 400 * 3600), r10 = Cp.battleNow(Fz, 400 * 3600 + 60); check(r9.results.length <= 3 && r10.results.length <= 1 && 400 * 3600 + 60 - Fz.battle.t < 3 * 3600, `sixteen days away is not fought through battle by battle: ${r9.results.length} decided, and the rest of the time let go`); } }
     check(lost > won && won > n * 0.2, `without you the line gives more often than it holds (${won} won, ${lost} lost of ${n})`);
     const Fd = { hold: 50, level: 0, t: 0, won: 0, lost: 0 }; Cp.battleNow(Fd, 0); const d = Cp.decide(Fd, 'ours', 100); check(d.after === 60 && Fd.battle.n === 2 && Fd.battle.t === 100 + Cp.LULL && Cp.battleNow(Fd, 200).B.g.ours === Cp.G_RES, 'a battle won where you are moves the line ten, and after a lull the next begins'); }

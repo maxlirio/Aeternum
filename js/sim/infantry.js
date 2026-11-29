@@ -154,6 +154,7 @@ export class Infantry {
       // what it's going for: the nearest objective its side doesn't hold, else the one most at risk
       const [aM, sM] = this.local(M.pos), want = this.wantFor(M.side, sM), ord = this.orders?.[M.side];
       if (want.rout && Math.abs(aM) > RALLY + 10) { M.gone = true; continue; }      // (run clean off the field)
+      if (want.rout && !M.gun) { M.back = 0; M.prone = false; M.flank = null; if (M.state === 'hold' && !M.post && !M.walk) M.dwell = Math.min(M.dwell, 0); }      // (broken: nobody stays behind a wall he fell back to, or on the ground with a bad leg)
       // whom it can see to shoot at: the nearest, but you first if you've been shooting at him
       let tgt = null, td = RANGE;
       for (const E of alive) { if (E.side !== foe) continue; const d = Math.hypot(E.pos[0] - M.pos[0], E.pos[2] - M.pos[2]); if (d < td && !(E.walk && !E.climb) && this.sees(M.pos, E.pos, M, E)) { td = d; tgt = E; } }
@@ -457,7 +458,7 @@ export class Infantry {
     // in the leg: he goes down where he is and fights from the ground, and is slow on it after
     if (part === 'leg' && !M.lame) { M.lame = true; this.bark(M, 'leg', true); if (free && !(M.state === 'hold' && M.goal?.C)) { if (M.goal?.C?.by === M.id) M.goal.C.by = null; M.flank = null; M.goal = { pos: M.pos.slice(), C: null }; M.state = 'hold'; M.moving = false; M.prone = true; M.dwell = 4 + Math.random() * 3; } }
     // badly hit: back to the wall behind, and he stays there a good while
-    if (M.hp < 45 && !M.wounded) { M.wounded = true; this.bark(M, 'wounded', true); if (free && !M.prone) this.fallBack(M, 10, 25 + Math.random() * 15); }
+    if (M.hp < 45 && !M.wounded) { M.wounded = true; if (part !== 'leg') this.bark(M, 'wounded', true); if (free && !M.prone) this.fallBack(M, 10, 25 + Math.random() * 15); }
     else if (Math.random() < 0.35) this.bark(M, 'hit');
     return false;
   }
