@@ -167,7 +167,7 @@ export function soldierPose(rig, M, ph, now = 0, mv = null) {
       else if (!M.moving && !(M.duck > 0.3)) placed = take(M.firedT != null && now - M.firedT < 0.5 ? 'rifle_fire' : 'rifle_aim', (now + (M.id.length % 7)) % 3);
       if (placed) {
         if (hands) gunInHands(rig); else holdLong(rig, M.moving ? 0.25 : 0.3 + 0.7 * M.aim);
-        if (M.flinch > 0) { const k = M.flinch / 0.28; poseCrowd(rig, (M.id.length % 2) ? 'hit_a' : 'hit_b', (1 - k) * 0.6 + 0.3, 0.6 * k); if (!hands) holdLong(rig, 0.3 + 0.7 * M.aim); }
+        if (M.flinch > 0) { const k = Math.min(1, M.flinch / 0.28); poseCrowd(rig, (M.id.length % 2) ? 'hit_a' : 'hit_b', (1 - k) * 0.6 + 0.3, 0.6 * k); if (!hands) holdLong(rig, 0.3 + 0.7 * M.aim); }
         return true; }
     }
   }
@@ -189,7 +189,7 @@ export function soldierPose(rig, M, ph, now = 0, mv = null) {
   holdLong(rig, a);
   rig.torso.rotation.y = -0.22 * a; rig.torso.rotation.x = 0.06 + (M.moving ? 0.12 : 0.04 * a) + 0.35 * d;
   // hit: thrown back a little at the shoulders
-  if (M.flinch > 0) { const k = M.flinch / 0.28; rig.torso.rotation.x -= 0.45 * k; rig.torso.rotation.z = (((M.id.length * 7) % 2) ? 0.2 : -0.2) * k; }
+  if (M.flinch > 0) { const k = Math.min(1, M.flinch / 0.28); rig.torso.rotation.x -= 0.45 * k; rig.torso.rotation.z = (((M.id.length * 7) % 2) ? 0.2 : -0.2) * k; }
 }
 const FALL = 0.55, SLUNG = new THREE.Matrix4().compose(new THREE.Vector3(0.04, 0.22, -0.17), new THREE.Quaternion().setFromEuler(new THREE.Euler(-1.3, 0, 0.5)), new THREE.Vector3(1, 1, 1));
 const hashId = s => { let h = 7; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0; return h; };

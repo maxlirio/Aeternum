@@ -62,6 +62,8 @@ export class Sound {
     if (shield) { this.noise(v.t, { len: 0.22, f0: 3800, f1: 900, type: 'bandpass', q: 3, vol: 0.25 }, v.g); this.tone(v.t, { len: 0.2, f0: 520, f1: 260, type: 'sine', vol: 0.12 }, v.g); return; }
     this.tone(v.t, { len: 0.22, f0: 110, f1: 45, type: 'sine', vol: 0.55 }, v.g); this.noise(v.t, { len: 0.12, f0: 900, f1: 200, type: 'lowpass', vol: 0.35 }, v.g);
   }
+  // a round on a helmet: a short bright ring
+  head() { if (!this.ok()) return; const v = this.chain(0, 0, 0.5, 0.35); this.tone(v.t, { len: 0.16, f0: 2900, f1: 2300, type: 'triangle', vol: 0.11 }, v.g); this.tone(v.t, { len: 0.09, f0: 4300, f1: 3900, type: 'sine', vol: 0.05 }, v.g); }
   shieldDown() { if (!this.ok()) return; const v = this.chain(0, 0, 0.5, 0.6); this.tone(v.t, { len: 0.5, f0: 900, f1: 120, type: 'sawtooth', vol: 0.09 }, v.g); this.noise(v.t, { len: 0.4, f0: 2000, f1: 200, type: 'bandpass', q: 2, vol: 0.2 }, v.g); }
   shieldUp() { if (!this.ok()) return; const v = this.chain(0, 0, 0.3, 0.5); this.tone(v.t, { len: 0.4, f0: 300, f1: 1100, type: 'sine', vol: 0.06 }, v.g); }
   // a blast: the flash first, then the bang when the sound's crossed the distance; far off it's all rumble

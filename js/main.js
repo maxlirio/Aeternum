@@ -1655,7 +1655,7 @@ async function start(fresh) {
   // ---- violence (sim/processes/combat.js): what's in your hand, and what happens when you use it
   let lastAttack = -1e9;
   // a fight on foot: the trigger held, sighting down the gun (aimK eases in), how far the shots wander now (bloom), your issued shield, your grenades
-  let recoilDebt = 0;      // (how far the kick has put the muzzle up: most of it settles back once you stop firing, as a held gun does)
+  let recoilDebt = 0, lastBackSaid = -1e9;      // (how far the kick has put the muzzle up: most of it settles back once you stop firing, as a held gun does)
   let trigger = false, wantShot = false, aimHeld = false, aimK = 0, gunK = 0, bloom = 0, lastFired = -1e9, hurtT = -1e9, shield = 0, nades = 0, shotsHeard = 0, lastHeard = 0;
   // the sight: how far in it's zoomed (the wheel changes it), your breath (held, the sight steadies, for a few seconds), the way it wanders
   let proned = false, proneK = 0, lastStun = 0;      // prone (X on foot): down on your front behind the rifle
@@ -1831,8 +1831,9 @@ async function start(fresh) {
       if (hull) { best = hull.along; const hp = [wo[0] + dir.x * best, wo[1] + dir.y * best, wo[2] + dir.z * best]; armor.damage(hull.V, W.dmg * (hull.V.kind === 'tank' ? 0.02 : 0.08), 'player', [dir.x, dir.y, dir.z]); fx.sparks(hp, 7, 4); sound.clink(hp); target = null; }
       const wallHit = infantry.F && infantry.coverOnRay(wo, [dir.x, dir.y, dir.z], best);      // (sandbags stop it)
       if (wallHit) { best = wallHit.along; fx.dust([wo[0] + dir.x * best, wo[1] + dir.y * best, wo[2] + dir.z * best], 6, [0.62, 0.56, 0.44]); }
-      const man = infantry.F && infantry.onRay(wo, [dir.x, dir.y, dir.z], best);
-      if (man) { best = man.along; target = null; if (man.M.hp > 0) { const kill = infantry.hurt(man.M, W.dmg * (man.head ? 1.8 : 1), 'player', [dir.x, dir.z]); chud.hit(kill, man.head); sound.hit(kill); } fx.dust([wo[0] + dir.x * best, wo[1] + dir.y * best, wo[2] + dir.z * best], 4, [0.45, 0.12, 0.1]); }
+      // (a round that goes a little wide of one of theirs still finds him: less so through a sight, least with a long rifle, and not past where the gun's any good)
+      const man = infantry.F && infantry.onRay(wo, [dir.x, dir.y, dir.z], best, W.emplaced ? 0 : (W.zoom >= 8 ? 0.001 : W.every < 0.3 ? 0.0035 : 0.0025) * (scoped() ? 0.5 : 1), W.reach * 0.8);
+      if (man) { best = man.along; target = null; if (man.M.hp > 0) { const kill = infantry.hurt(man.M, W.dmg * (man.head ? 1.8 : 1), 'player', [dir.x, dir.z], null, man.part); chud.hit(kill, man.head); sound.hit(kill); if (man.head) sound.head(); } fx.dust([wo[0] + dir.x * best, wo[1] + dir.y * best, wo[2] + dir.z * best], 4, [0.45, 0.12, 0.1]); }
       if (infantry.F) infantry.heard(wo, [dir.x, dir.y, dir.z], best);
       { const B = strikeView?.board, gm = B && B.onRay(wo, [dir.x, dir.y, dir.z], best);      // (a marine aboard the dreadnought: sim/boarding.js)
         if (gm) { best = gm.along; target = null; const kill = B.hurt(gm.M, W.dmg * (gm.head ? 1.8 : 1), [dir.x, dir.z]); chud.hit(kill, gm.head); sound.hit(kill); fx.dust([wo[0] + dir.x * best, wo[1] + dir.y * best, wo[2] + dir.z * best], 4, [0.45, 0.12, 0.1]); }
@@ -3133,7 +3134,7 @@ async function start(fresh) {
       airWarm(dt, near);
       if (player.footDuty && (!F || d > 4500)) { player.footDuty = null; store.touchPlayer(); if (groundRun) groundEnd(); else ui.toast('You\'re off the line. Report to the security chief to go back.', '', 6000); }
       const side = infantry.F && near && onFoot && player.soldier && nationsOf(planet)[player.soldier.nation] === infantry.F.a ? 'ours' : null;
-      const you = { pos: ctrl.pos, side, alive: player.hp > 0, tank: tankV, low: Math.max(crouchK, proneK * 1.6) };
+      const you = { pos: ctrl.pos, side, alive: player.hp > 0, tank: tankV, low: Math.max(crouchK, proneK * 1.6), speed: ctrl.speed, yaw: cam.yaw };
       gunTick();
       if (battle && infantry.F) battleTick(dt, side, near); else battle = null;
       if (infantry.F && (!battle || battle.over) && !groundRun?.endAt) { const R = battleRec(infantry.F); if (R && clock.now() >= R.battle.t && R.battle.n !== battleN) { battleStart(infantry.F); if (near) ui.toast(`<b>They're coming again.</b> A new battle for the ${esc(infantry.F.b.name)} line.`, 'bad', 8000); } }      // (the lull's over: the next battle for the same ground begins)
@@ -3151,6 +3152,8 @@ async function start(fresh) {
         if (e.type === 'lost') ui.toast(`<b>${e.O.name} objective lost</b> to ${esc(infantry.F.b.name)}.`, 'bad', 5000);
         if (e.type === 'down' && e.by === 'player') { if (e.M.side === 'theirs' && player.soldier) { chud.log(`You put down a ${infantry.F.b.name} rifleman`, 'you'); soldierKill(); } else if (e.M.side === 'ours') ui.toast('That was one of ours.', 'bad', 4000); }
         else if (e.type === 'down' && Math.hypot(e.M.pos[0] - ctrl.pos[0], e.M.pos[2] - ctrl.pos[2]) < 70) chud.log(e.M.side === 'ours' ? `${infantry.F.a.name} soldier down` : `${infantry.F.b.name} soldier down`, e.M.side === 'ours' ? 'bad' : '');
+        if (e.type === 'flank' && e.you && side) chud.log(`They're working round your ${e.left ? 'left' : 'right'}`, 'bad');
+        if (e.type === 'fallback' && side && e.M.side === 'theirs' && Math.hypot(e.M.pos[0] - ctrl.pos[0], e.M.pos[2] - ctrl.pos[2]) < 90 && infantry.t - lastBackSaid > 8) { lastBackSaid = infantry.t; chud.log(`${infantry.F.b.name} men are falling back`, 'you'); }
         if (e.type === 'gunout') { const ours = e.O.owner === 'ours'; ui.toast(ours ? `<b>Our gun on ${e.O.name} is knocked out.</b>` : `<b>Their gun on ${e.O.name} is knocked out.</b> Get onto it before they put another up.`, ours ? 'bad' : '', 6000); if (e.by === 'player' && !ours && groundRun) groundRun.guns = (groundRun.guns || 0) + 1; }
         if (e.type === 'nade') { damageBuildings(e.p, e.R * 0.8); fx.blast(e.p, 2.2); fx.dustRing(e.p, e.R * 0.8); sound.boom(e.p, 3.5); const d = Math.hypot(e.p[0] - ctrl.pos[0], e.p[2] - ctrl.pos[2]); fx.shake = Math.max(fx.shake, Math.max(0, 0.7 - d / 40)); }
       }

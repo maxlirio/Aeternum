@@ -15,6 +15,20 @@
 // it 3-5 s past the peak, then falls back to a thin line until you've come down, and stays thin 30-45 s before building again.
 // Men you put down drop what they carried (cells that top up shield and health, grenades): you get what you need by pushing
 // forward, not by hanging back (id's "push forward combat", DOOM 2016).
+// What makes it a fair fight for the one playing, from the shooters that got it right:
+//  · only so many of them are really on you at once (DOOM 2016's attack tokens, Laudy & Campbell, GDC 2018): two or three hold a
+//    token and can hit; the rest fire wide of you, and a man you can see takes a token from one you can't. The faster you move the worse they shoot;
+//  · a man who's just seen you needs a moment before he can hit (The Last of Us: a second or so unaware, less in a fight): his first
+//    rounds go past, which is your warning. Lose him and come up more than 5 m from where he last saw you and he has to find you again;
+//    meanwhile he fires at where you were (Halo's last-known position, Isla 2008);
+//  · they make mistakes you can use (Halo's "good mistakes"): a man changes his cell and says so, and is out of it while he does;
+//  · a hit shows on the man (Kotaku 2016, "Your Shooter Deserves Better Feedback"): he's knocked back and stopped, longer by a heavier
+//    round; hit in the leg he goes down and fights from the ground; badly hit he limps back to the wall behind;
+//  · they don't die where they stand for nothing (Dave Mark, "Flanking and Cover and Flee", 2011): men who've seen enough of their
+//    own go down round them, and are outnumbered there, fall back to the next wall: that's how you know you're winning. And one of
+//    them at a time is sent wide round whoever's holding them up, you or a gun, never down the line of fire (The Last of Us's flanker
+//    role, one man to a role); he says he's going, and yours call which side.
+//  · where you go, the men by you go: get forward of them and they come up with you.
 // No three.js: render/infantry.js draws it.
 import { TownNav } from './townnav.js';
 const GUN_HP = 260, GUN_RANGE = 170;
@@ -28,6 +42,9 @@ const BARK = {
   pinned: ['Pinned down!', "I can't move!", 'Heads down!'], frag: ['Frag out!', 'Grenade out!'], nade: ['Grenade!', 'Get clear!'], mandown: ['Man down!', "He's down!", 'Lost one!'],
   got: ['Got him!', 'Tango down!', "He's down."], point: ['Taking the point!', 'On the point!'], alone: ['I need support!', 'Anyone left?', 'I need reinforcements!'],
   hit: ["I'm hit!", 'Agh!', 'Hit!'], you: ['Shooter!', 'Watch that one!', 'There, that one!'],
+  reload: ['Reloading!', 'Changing cell!', 'Cover me, reloading!'], wounded: ["I'm hit, falling back!", 'Hit bad!', "I'm bleeding!"], leg: ['My leg!', 'Agh, my leg!'],
+  fallback: ['Fall back!', 'Pull back!', 'Back, back!', 'Too hot, get back!'], with: ['With you!', 'On you!', 'Moving with you!'], flank: ['Going round!', 'Flanking!', "I'll take the side!"],
+  flankL: ['Left side! Coming round the left!', 'Watch the left!'], flankR: ['Right side! Coming round the right!', 'Watch the right!'],
   tank: ['Tank!', 'Armour!', 'Enemy armour!'], launcher: ['Launcher!', 'Rocket out!', 'Firing AT!'], dismount: ['Dismount!', 'Out, out, out!', 'Go, go, go!'],
 };
 const WIRE_SEG = 2;
@@ -93,7 +110,7 @@ export class Infantry {
     // up from the rally point to near one of the objectives (the first of them straight into their own line)
     const [a0] = this.rally[side], O = this.obj[Math.floor(Math.random() * 3)], s = O.s + (Math.random() - 0.5) * 140, first = this.n < PER_SIDE * (1 + this.press.men), a = first ? (side === 'ours' ? -1 : 1) * (LINE + 3 + Math.random() * 5) : a0 + (Math.random() - 0.5) * 30, p = this.at(...(this.clear ? this.clear(a, s, 1) : [a, s]));
     const k = this.n++, M = { id: `inf:${side}:${k}`, side, squad: Math.floor(k / 2) % SQUAD, pos: p, facing: side === 'ours' ? this.dir : this.dir + Math.PI, hp: 100, state: 'move', goal: null, cool: 1 + Math.random() * 2, dwell: 0, moving: false, aim: 0, dead: 0,
-      sup: 0, duck: 0, flinch: 0, threat: 0, support: 0, nadeCd: 8 + Math.random() * 20, barkCd: Math.random() * 3, saw: false, fall: 0, at: k % 5 === 2, rk: 2, via: null, routeT: 0, post: null, walk: null, postCd: Math.random() * 12, path: null, pathT: 0 };      // (one man in five carries a launcher)
+      sup: 0, duck: 0, flinch: 0, threat: 0, support: 0, nadeCd: 8 + Math.random() * 20, barkCd: Math.random() * 3, saw: false, fall: 0, at: k % 5 === 2, rk: 2, via: null, routeT: 0, post: null, walk: null, postCd: Math.random() * 12, path: null, pathT: 0, acq: 0, tok: 0, tokCd: 0, mag: 3 + Math.floor(Math.random() * 5), rel: 0, shock: 0, back: 0, lastYou: null };      // (one man in five carries a launcher)
     this.men.push(M); this.plan?.spent(side); return M;
   }
   // where a man (or a hull) of `side` at s0 along the line is wanted: the objective he's been ordered onto or told to hold; a place to form up
@@ -112,7 +129,8 @@ export class Infantry {
     if (!this.F) return; this.t += dt; this.shots = this.shots.filter(q => this.t - q.t < 0.3);
     for (const b of this.barks) b.t += dt; this.barks = this.barks.filter(b => b.t < 2.2 && b.M.hp > 0);
     const alive = this.men.filter(m => m.hp > 0), foeOfYou = you?.side === 'ours' ? 'theirs' : you?.side === 'theirs' ? 'ours' : null; let onYou = 0;
-    this.director(dt); this.stepGuns(dt, you, alive);
+    this.director(dt); this.stepGuns(dt, you, alive); this.coordinate(dt, you, alive);
+    const youL = you?.alive && you.side && !you.tank ? this.local(you.pos) : null;
     if (this.posts.length && (this.postT -= dt) <= 0) { this.postT = 1; const held = new Set(); for (const M of alive) { const P = M.post || M.goal?.post || M.walk?.P; if (P) held.add(P.id + M.id); } for (const P of this.posts) if (P.by && !held.has(P.id + P.by)) P.by = null; }
     // bayonet thrusts landing: on whoever's still there in front of the blade
     for (const S of this.stabs) if (this.t >= S.at && S.M.hp > 0) { S.done = true; if (S.E) { if (S.E.hp > 0 && this.near(S.E.pos, S.M.pos) < 2.2) this.hurt(S.E, 85, S.M.side, [S.E.pos[0] - S.M.pos[0], S.E.pos[2] - S.M.pos[2]]); }
@@ -123,6 +141,7 @@ export class Infantry {
     for (const M of this.men) {
       if (M.hp <= 0) { M.dead += dt; continue; }
       M.sup = Math.max(0, M.sup - dt * 0.18); M.flinch = Math.max(0, M.flinch - dt); M.threat = Math.max(0, M.threat - dt); M.support = Math.max(0, M.support - dt); M.nadeCd -= dt; M.barkCd -= dt; M.stabCd = (M.stabCd || 0) - dt;
+      M.shock = Math.max(0, M.shock - dt * 0.12); M.back = Math.max(0, M.back - dt); M.rel = Math.max(0, M.rel - dt); if (M.tok > 0) { if ((M.tok -= dt) <= 0) { M.tok = 0; M.tokCd = 2.5 + Math.random() * 2.5; } } else if (M.tokCd > 0) M.tokCd -= dt;
       // at arm's length with one of theirs: the bayonet (a lunge and a thrust; it lands a moment after it starts)
       if (M.stabCd <= 0 && !M.prone && !M.walk) { let E = null; for (const N of alive) if (N.side !== M.side && N.hp > 0 && Math.hypot(N.pos[0] - M.pos[0], N.pos[2] - M.pos[2]) < 1.8 && Math.abs(N.pos[1] - M.pos[1]) < 1.2 && N.post?.b === M.post?.b && !N.walk) { E = N; break; }
         const youNear = !E && you?.alive && !you.tank && you.side && you.side !== M.side && Math.hypot(you.pos[0] - M.pos[0], you.pos[2] - M.pos[2]) < 1.7 && Math.abs(you.pos[1] - M.pos[1]) < 1.4;
@@ -130,7 +149,7 @@ export class Infantry {
       if (M.gun) { M.moving = M.gunMoving; M.duck += ((M.sup > 0.8 ? 1 : 0) - M.duck) * Math.min(1, dt * 6); M.aim = 1; continue; }      // (on the gun: stepGuns has him)
       const foe = M.side === 'ours' ? 'theirs' : 'ours', inCover = M.state === 'hold' && (!!M.goal?.C && !M.goal.C.down || !!M.post);
       // pinned: behind a wall, under fire, he keeps his head down (and comes back up as it eases)
-      const pinned = (inCover || M.prone) && (M.sup > 0.5 || M.duck > 0.5 && M.sup > 0.3); M.duck += ((pinned ? 1 : 0) - M.duck) * Math.min(1, dt * 6);      // (down at 0.5, up again once it's eased below 0.3)
+      const pinned = (inCover || M.prone) && (M.sup > 0.5 || M.duck > 0.5 && M.sup > 0.3); M.duck += ((pinned || inCover && M.rel > 0.3 ? 1 : 0) - M.duck) * Math.min(1, dt * 6);      // (and down behind it while he changes his cell)      // (down at 0.5, up again once it's eased below 0.3)
       if (pinned && M.sup > 0.85 && Math.random() < dt * 0.08) this.bark(M, "pinned");
       // what it's going for: the nearest objective its side doesn't hold, else the one most at risk
       const [aM, sM] = this.local(M.pos), want = this.wantFor(M.side, sM), ord = this.orders?.[M.side];
@@ -140,7 +159,13 @@ export class Infantry {
       for (const E of alive) { if (E.side !== foe) continue; const d = Math.hypot(E.pos[0] - M.pos[0], E.pos[2] - M.pos[2]); if (d < td && !(E.walk && !E.climb) && this.sees(M.pos, E.pos, M, E)) { td = d; tgt = E; } }
       if (you?.alive && you.side === foe && !you.tank) { const d = Math.hypot(you.pos[0] - M.pos[0], you.pos[2] - M.pos[2]); if (d * (M.threat > 0 ? 0.25 : 0.5) < td && d < RANGE && this.sees(M.pos, you.pos, M, null)) { td = d; tgt = 'you'; } }
       if (tgt && !M.saw) { M.saw = true; this.bark(M, tgt === 'you' && M.threat > 0 ? 'you' : 'contact'); } if (!tgt) M.saw = false;
-      if (tgt === 'you') onYou++;
+      // you: how long he's had you (he can't hit until he's had you a moment); seen again well away from where he lost you, he starts over
+      if (tgt === 'you') { onYou++; if (M.lastYou && this.t - M.lastYou.t > 0.4 && this.near(M.lastYou.pos, you.pos) > 5) M.acq = 0; M.acq += dt; M.lastYou = { pos: you.pos.slice(), t: this.t }; }
+      else if (M.lastYou && this.t - M.lastYou.t > 2.5) { M.acq = 0; M.lastYou = null; }
+      const ghost = !tgt && M.lastYou && this.t - M.lastYou.t > 0.15 && you?.alive && you.side === foe ? M.lastYou : null;      // (lost you a moment ago: he keeps firing at where you were)
+      // enough of his own down round him, and more of them than of his here: he's had enough of this spot, and goes back to the next wall
+      if (M.shock >= 2.8 && M.back <= 0 && !M.post && !M.walk) { let mates = 0, foes = youL && you.side === foe && this.near(you.pos, M.pos) < 50 ? 2 : 0; for (const N of alive) { if (N === M || N.hp <= 0) continue; const d = this.near(N.pos, M.pos); if (N.side === M.side) { if (d < 25) mates++; } else if (d < 50) foes++; }
+        if (mates < foes && !want.rout) { this.fallBack(M, 18, 14 + Math.random() * 8); this.bark(M, 'fallback'); this.events.push({ type: 'fallback', M }); M.shock = 0; } else M.shock = 1.5; }
       // moving: to a wall of its own side on the way to the objective; held there a while if there's someone to fight; then on, then onto the point itself
       // caught in the open under fire: he dives for the nearest wall, or goes flat where he is
       M.postCd -= dt;
@@ -153,9 +178,11 @@ export class Infantry {
         M.facing = lad ? pts.ladFace : Math.hypot(dx, dz) > 0.05 ? Math.atan2(dx, dz) : M.facing; continue; }
       if (M.state === 'move' && M.sup > 0.6 && !M.diving) { M.diving = true; let best = null, bd = 14;
         for (const C of this.cover) { if (C.down || C.by && C.by !== M.id) continue; const d = this.near(C.pos, M.pos); if (d < bd) { bd = d; best = C; } }
+        if (M.flank) { M.flank = null; this.flankCd[M.side] = this.t + 15; }      // (caught going round: that's off)
         if (best) { if (M.goal?.C?.by === M.id) M.goal.C.by = null; best.by = M.id; M.goal = { pos: this.at(best.a + (M.side === 'ours' ? -1 : 1) * (best.back || 1), best.s + (Math.random() - 0.5) * best.len * 0.6), C: best }; M.via = null; M.routeT = 0; }
         else { if (M.goal?.C?.by === M.id) M.goal.C.by = null; M.goal = { pos: M.pos.slice(), C: null }; M.prone = true; M.state = 'hold'; M.moving = false; M.dwell = 3 + Math.random() * 3; } }
       if (M.state === 'move') {
+        if (M.flank && this.t > M.flank.until) { M.flank = null; M.goal = null; this.flankCd[M.side] = this.t + 15; }      // (he never got round: back to the fight in front)
         if (!M.goal) { M.goal = this.nextCover(M, want); M.via = null; M.routeT = 0; }
         // round whatever's between him and it: the end of a wall, the nearest gap in the wire
         // (in a town, the way there is by its streets: the next corner of it is what he makes for)
@@ -164,8 +191,9 @@ export class Infantry {
         if (M.via && this.near(M.pos, M.via) < 1.0) { M.via = this.route(M.pos, dest); M.routeT = 0.6; if (M.via && this.near(M.pos, M.via) < 1.0) M.via = null; }
         const g = M.via || dest, dx = g[0] - M.pos[0], dz = g[2] - M.pos[2], d = Math.hypot(dx, dz);
         if (d < 1.2 && !M.via && last && M.goal.post) { const P = M.goal.post; M.goal = null; M.path = null; if (P.dead || P.by !== M.id) { M.postCd = 10; } else { M.walk = { P, i: 0, dir: 1 }; } }
-        else if (d < 1.2 && !M.via && last) { M.state = 'hold'; M.diving = false; M.dwell = tgt ? 8 + Math.random() * 9 : 1.5 + Math.random() * 2; M.moving = false; if (!M.goal.C && this.near(M.pos, want.pos) < R_OBJ && Math.random() < 0.5) this.bark(M, 'point'); }
-        else if (d > 1e-3) { const sp = (tgt && td < 60 ? 4.8 : 3.6) * (M.flinch > 0 ? 0.4 : 1) * dt, x0 = M.pos[0], z0 = M.pos[2]; let wx = dx / d, wz = dz / d;
+        else if (d < 1.2 && !M.via && last && M.flank && ++M.flank.i < M.flank.pts.length) M.goal = { pos: M.flank.pts[M.flank.i], C: null };      // (going round: the next leg of it)
+        else if (d < 1.2 && !M.via && last) { M.state = 'hold'; M.diving = false; M.dwell = tgt ? 8 + Math.random() * 9 : 1.5 + Math.random() * 2; M.moving = false; if (M.back > 0) M.dwell = Math.max(M.dwell, M.back); if (M.flank) { M.flank = null; M.dwell = 14; this.flankCd[M.side] = this.t + 25; } if (!M.goal.C && this.near(M.pos, want.pos) < R_OBJ && Math.random() < 0.5) this.bark(M, 'point'); }
+        else if (d > 1e-3) { const sp = (M.back > 0 ? 5.2 : M.flank ? 5 : tgt && td < 60 ? 4.8 : 3.6) * (M.flinch > 0 ? 0.4 : 1) * (M.lame ? 0.5 : M.wounded ? 0.72 : 1) * dt, x0 = M.pos[0], z0 = M.pos[2]; let wx = dx / d, wz = dz / d;
           // something built in the way (a house, a wall: resolve wouldn't let him through): he goes along it, one way, and if that's shut too, the other
           if (M.slipT > 0) { M.slipT -= dt; const c = Math.cos(1.3 * M.slip), sn = Math.sin(1.3 * M.slip); [wx, wz] = [wx * c + wz * sn, -wx * sn + wz * c]; }
           M.pos = [M.pos[0] + wx * Math.min(sp, d), 0, M.pos[2] + wz * Math.min(sp, d)]; M.facing = Math.atan2(wx, wz); M.moving = true;
@@ -176,15 +204,18 @@ export class Infantry {
           M.pos[1] = this.ground(M.pos[0], M.pos[2]); }
       } else if (M.state === 'hold') {
         M.dwell -= dt * (pinned ? 0.15 : 1);      // (pinned, he stays put)
+        // you've gone forward of him, close by: he comes up with you
+        M.led = !!youL && you.side === M.side && !pinned && !M.post && M.back <= 0 && !M.lame && (youL[0] - aM) * (M.side === 'ours' ? 1 : -1) > 6 && this.near(M.pos, you.pos) < 35; if (M.led) M.dwell -= dt * 2.5;
         // under orders to hold something (or formed up, waiting for the word): behind a wall near it, he stays there
         if (ord && M.dwell <= 0 && (ord.mode === 'defend' && inCover && this.near(M.pos, want.pos) < 36 || want.virtual && !want.rout && this.near(M.pos, want.pos) < 16)) M.dwell = 2;
         if (M.goal?.C?.down) M.dwell = Math.min(M.dwell, 0.3);      // (his wall's gone: he finds another)
         if (M.post) { if (M.post.dead) { M.post = null; } else if (M.dwell <= 0 && !tgt || M.dwell < -25 || want.rout) { M.walk = { P: M.post, i: M.post.path.length - 1, dir: -1 }; M.post = null; M.state = 'move'; M.goal = null; } }      // (nothing left to shoot at from up there, or he's been there long enough: back down the way he came)
-        else if (M.dwell <= 0 && !(tgt && td < 40) || M.prone && !pinned && M.dwell <= 0) {
+        else if (M.dwell <= 0 && !(tgt && td < (M.led ? 18 : 40)) || M.prone && !pinned && M.dwell <= 0) {
           M.prone = false; M.diving = false;
           if (M.goal?.C?.by === M.id) M.goal.C.by = null; M.goal = this.near(M.pos, want.pos) < R_OBJ * 0.6 ? null : this.nextCover(M, want); M.state = M.goal ? 'move' : 'hold'; M.dwell = 4;
           // bounding: he goes, and his squad in cover covers him
-          if (M.goal && tgt) { let cov = null; for (const N of alive) if (N !== M && N.side === M.side && N.squad === M.squad && N.state === 'hold' && this.near(N.pos, M.pos) < 30) { N.support = 3; cov = N; } if (cov) { this.bark(M, 'moving'); this.bark(cov, 'covering', true); } }
+          if (M.goal && tgt) { let cov = null; for (const N of alive) if (N !== M && N.side === M.side && N.squad === M.squad && N.state === 'hold' && this.near(N.pos, M.pos) < 30) { N.support = 3; cov = N; } if (cov) { this.bark(M, M.led ? 'with' : 'moving'); this.bark(cov, 'covering', true); } }
+          else if (M.goal && M.led) this.bark(M, 'with');
         }
       }
       // a launcher, at enemy armour in range: stood still, not pinned, he puts a rocket into it (leading it if it's moving)
@@ -198,14 +229,19 @@ export class Infantry {
       if (tgt && !M.moving && M.nadeCd <= 0 && td > 10 && td < 40 && !pinned) { const dug = tgt === 'you' ? M.threat > 0 : tgt.state === 'hold' && tgt.goal?.C;
         if (dug && Math.random() < dt * 0.4) { const tp = tgt === 'you' ? you.pos : tgt.pos; this.throwNade(M, [tp[0] + (Math.random() - 0.5) * 3, 0, tp[2] + (Math.random() - 0.5) * 3]); } }
       // firing: turn to it, a shot every second or so; more likely to hit closer and in the open, far less ducked or pinned
-      M.aim = tgt ? Math.min(1, M.aim + dt * 3) : Math.max(0, M.aim - dt * 2);
-      if (tgt && !M.moving && M.flinch <= 0) {
+      M.aim = tgt || ghost ? Math.min(1, M.aim + dt * 3) : Math.max(0, M.aim - dt * 2);
+      if (ghost && !M.moving && M.flinch <= 0 && M.rel <= 0) {      // at where he last saw you: into whatever you got behind, or past it
+        const tp = ghost.pos; M.facing = Math.atan2(tp[0] - M.pos[0], tp[2] - M.pos[2]);
+        if ((M.cool -= dt) <= 0) { this.trig(M); const from = [M.pos[0] + Math.sin(M.facing) * 0.7, M.pos[1] + (M.duck > 0.5 ? 1.0 : 1.42), M.pos[2] + Math.cos(M.facing) * 0.7], q = [tp[0] + (Math.random() - 0.5) * 2.4, tp[1] + 0.5 + Math.random() * 1.3, tp[2] + (Math.random() - 0.5) * 2.4], L = this.blockAt(from, q);
+          this.shots.push({ from, to: L == null ? q : this.along(from, q, L), side: M.side, t: this.t, hit: false, stop: L != null, n: ++this.shotN, at: 'you' }); M.firedT = this.t; } }
+      if (tgt && !M.moving && M.flinch <= 0 && M.rel <= 0) {
         const tp = tgt === 'you' ? you.pos : tgt.pos; M.facing = Math.atan2(tp[0] - M.pos[0], tp[2] - M.pos[2]);
         if ((M.cool -= dt * (M.support > 0 ? 1.8 : 1)) <= 0) {
-          M.burst = (M.burst || 0) + 1; if (M.burst >= 3 + Math.floor(Math.random() * 2)) { M.burst = 0; M.cool = 1.1 + Math.random() * 1.4; } else M.cool = 0.16 + Math.random() * 0.1;      // (in bursts of three or four)
+          this.trig(M);
           const blind = M.duck > 0.5, tDuck = tgt !== 'you' && tgt.duck > 0.5, covered = tgt !== 'you' && tgt.state === 'hold' && (tgt.post || tgt.goal?.C && !tgt.goal.C.down);
           let p = (0.32 * (1 - td / RANGE) + 0.06) * (covered ? 0.45 : 1) * (tDuck ? 0.25 : 1) * (blind ? 0.2 : 1) * (M.sup > 0.4 ? 0.6 : 1) * (M.side === 'theirs' ? this.press.aim : 1);
-          if (tgt === 'you') { const low = you.low || 0; p *= 0.9 * (1 - 0.25 * low); }
+          if (tgt === 'you') { const low = you.low || 0, v = you.speed || 0, react = ((M.threat > 0 ? 0.45 : 0.9) + td / RANGE * 0.6) / (M.side === 'theirs' ? this.press.aim : 1);
+            p *= 0.9 * (1 - 0.25 * low) * (v > 6 ? 0.55 : v > 3 ? 0.78 : 1); if (M.acq < react || !this.token(M, you)) p = 0; else p *= 1.5; }
           const from = [M.pos[0] + Math.sin(M.facing) * 0.7, M.pos[1] + (blind ? 1.0 : 1.42), M.pos[2] + Math.cos(M.facing) * 0.7];
           // a hit is a round that gets to some part of him: whatever's in the line first (sandbags, a hull, a wall, a tree, a rock, the ground) takes it instead.
           // Behind a wall only what shows over it can be hit; crouched or flat behind one, often nothing does.
@@ -259,13 +295,14 @@ export class Infantry {
       const arc = p => { const dx = p[0] - G.pos[0], dz = p[2] - G.pos[2], r = Math.hypot(dx, dz) || 1; return (dx * Math.sin(fwd) + dz * Math.cos(fwd)) / r > 0.25 ? r : Infinity; };
       for (const E of alive) { if (E.side !== foe || E.hp <= 0) continue; const r = arc(E.pos); if (r < td && this.sees(eye, E.pos)) { td = r; tgt = E; } }
       if (you?.alive && you.side === foe && !you.tank) { const r = arc(you.pos); if (r * 0.8 < td && r < GUN_RANGE && this.sees(eye, you.pos)) { td = r; tgt = 'you'; } }
+      G.acq = tgt === 'you' ? (G.acq || 0) + dt : 0;      // (it walks its fire onto you: the first of it falls short and wide)
       if (!tgt) { G.burst = 0; continue; }
       const tp = tgt === 'you' ? you.pos : tgt.pos, want = Math.atan2(tp[0] - G.pos[0], tp[2] - G.pos[2]); let dy = want - G.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); G.yaw += Math.max(-1.6 * dt, Math.min(1.6 * dt, dy)); M.facing = G.yaw;
       if (Math.abs(dy) > 0.12 || (G.cool -= dt) > 0) continue;
       if (++G.burst >= 9) { G.burst = 0; G.cool = 0.9 + Math.random() * 0.8; } else G.cool = 0.1;
       const covered = tgt !== 'you' && tgt.state === 'hold' && tgt.goal?.C && !tgt.goal.C.down, low = tgt === 'you' ? (you.low || 0) : tgt.duck > 0.5 ? 1 : 0;
       const from = [G.pos[0] + Math.sin(G.yaw) * 1.1, G.pos[1] + 0.95, G.pos[2] + Math.cos(G.yaw) * 1.1];
-      let hit = Math.random() < (0.11 * (1 - td / GUN_RANGE) + 0.025) * (covered ? 0.4 : 1) * (low ? 0.4 : 1), to = null, stop = false;
+      let hit = Math.random() < (0.11 * (1 - td / GUN_RANGE) + 0.025) * (covered ? 0.4 : 1) * (low ? 0.4 : 1) * (tgt === 'you' ? (G.acq < 0.8 ? 0 : (you.speed || 0) > 6 ? 0.55 : 1) : 1), to = null, stop = false;
       if (hit) { const q = [tp[0], tp[1] + (low ? 0.5 : 1.1), tp[2]], L = this.blockAt(from, q); if (L == null) to = q; else { hit = false; stop = true; to = this.along(from, q, L); } }
       if (!to) { const q = [tp[0] + (Math.random() - 0.5) * 4.5, tp[1] + Math.random() * 1.8, tp[2] + (Math.random() - 0.5) * 4.5], L = this.blockAt(from, q); to = L == null ? q : this.along(from, q, L); stop = L != null; }
       this.shots.push({ from, to, side: own, t: this.t, hit, stop, n: ++this.shotN, at: tgt === 'you' ? 'you' : null, mg: true }); G.firedT = this.t;
@@ -281,6 +318,41 @@ export class Infantry {
   }
   // you get behind the one on ground your side holds (the man on it gives it up to you): → true if you're on it
   mountGun(you) { for (const O of this.obj) { const G = O.gun; if (G.out > 0 || O.owner !== you.side || this.near(you.pos, G.pos) > 2.6) continue; if (G.crew) { G.crew.gun = null; G.crew = null; } G.you = true; return O; } return null; }
+  // a round's gone: three or four to a burst, then a pause; and every few bursts the cell's spent and he changes it (he says so; nothing from him until it's in)
+  trig(M) { M.burst = (M.burst || 0) + 1; if (M.burst < 3 + Math.floor(Math.random() * 2)) { M.cool = 0.16 + Math.random() * 0.1; return; } M.burst = 0; M.cool = 1.1 + Math.random() * 1.4;
+    if (--M.mag <= 0) { M.mag = 5 + Math.floor(Math.random() * 3); M.rel = 2.3 + Math.random() * 0.7; M.cool = Math.max(M.cool, M.rel); this.bark(M, 'reload'); } }
+  // may this man's rounds find you now? Only those holding a token (two of them; three when the war's gone hard; one while it eases): he keeps it a few
+  // seconds, then it's somebody else's turn. One you're looking at takes it from one you aren't.
+  token(M, you) {
+    if (M.tok > 0) return true; if (M.tokCd > 0) return false;
+    const max = this.phase === 'fade' || this.phase === 'relax' ? 1 : this.press.aim > 1.2 ? 3 : 2, held = this.men.filter(N => N.hp > 0 && N.tok > 0);
+    const seen = N => you.yaw == null || ((N.pos[0] - you.pos[0]) * Math.sin(you.yaw) + (N.pos[2] - you.pos[2]) * Math.cos(you.yaw)) / (this.near(N.pos, you.pos) || 1) > 0.6;
+    if (held.length >= max) { if (!seen(M)) return false; const off = held.find(N => !seen(N)); if (!off) return false; off.tok = 0; off.tokCd = 1.5 + Math.random() * 1.5; }
+    M.tok = 2.2 + Math.random() * 1.4; return true; }
+  // back to a wall of his own behind him (at least `min` m back), else straight back that far; he stays there T seconds before he'll come on again
+  fallBack(M, min = 14, T = 16) {
+    if (M.goal?.C?.by === M.id) M.goal.C.by = null; const [a0, s0] = this.local(M.pos), fwd = M.side === 'ours' ? 1 : -1; let best = null, bd = 1e9;
+    for (const C of this.cover) { if (C.down || C.by && C.by !== M.id) continue; const da = (a0 - C.a) * fwd, ds = Math.abs(C.s - s0); if (da < min || da > 55 || ds > 30) continue; const c = da + ds * 0.8; if (c < bd) { bd = c; best = C; } }
+    if (best) { best.by = M.id; M.goal = { pos: this.at(best.a - fwd * (best.back || 1), best.s + (Math.random() - 0.5) * best.len * 0.6), C: best }; }
+    else { const a = a0 - fwd * (min + 8); M.goal = { pos: this.at(...(this.clear ? this.clear(a, s0, 1) : [a, s0])), C: null }; }
+    M.state = 'move'; M.prone = false; M.diving = true; M.flank = null; M.via = null; M.routeT = 0; M.path = null; M.back = T; }
+  // one man of a side at a time is sent round whoever's holding it up: you, when you've fought from one place a while, or a gun of the other side that's firing.
+  // He goes out wide of the line of fire, up level, then in on that side and a little behind. He says he's going; the other side's men call which side.
+  coordinate(dt, you, alive) {
+    this.flankCd ||= {}; const yours = you?.alive && you.side && !you.tank;
+    if (yours) { if (!this.anchor || this.near(this.anchor.pos, you.pos) > 6) this.anchor = { pos: you.pos.slice(), t: this.t }; } else this.anchor = null;
+    if ((this.coT = (this.coT || 0) - dt) > 0) return; this.coT = 2;
+    for (const side of ['ours', 'theirs']) { const foe = side === 'ours' ? 'theirs' : 'ours', fw = side === 'ours' ? 1 : -1;
+      if ((this.flankCd[side] || 0) > this.t || alive.some(M => M.side === side && M.flank)) continue;
+      const marks = []; if (this.anchor && you.side === foe && this.t - this.anchor.t > 6 && alive.some(M => M.side === side && M.threat > 0)) marks.push({ pos: you.pos, you: true });
+      for (const O of this.obj) if (O.owner === foe && O.gun.out <= 0 && this.t - O.gun.firedT < 3) marks.push({ pos: O.gun.pos, O });
+      if (!marks.length) continue; const K = marks[Math.floor(Math.random() * marks.length)], [aK, sK] = this.local(K.pos);
+      let best = null, bd = 1e9, bl = null; for (const M of alive) { if (M.side !== side || M.gun || M.post || M.walk || M.at || M.wounded || M.lame || M.prone || M.back > 0 || M.sup > 0.5) continue; const L = this.local(M.pos), ds = Math.abs(L[1] - sK); if (ds < 12 || ds > 70 || Math.abs(L[0] - aK) > 70 || (L[0] - aK) * fw > -6) continue; if (ds < bd) { bd = ds; best = M; bl = L; } }
+      if (!best) continue; const w = Math.sign(bl[1] - sK) || 1, left = (w > 0) === (foe === 'ours');
+      const pts = [[bl[0], sK + w * 30], [aK + fw * 2, sK + w * 26], [aK + fw * 5, sK + w * 13]].map(([a, s]) => this.at(...(this.clear ? this.clear(a, s, 1) : [a, s])));
+      if (best.goal?.C?.by === best.id) best.goal.C.by = null; best.flank = { pts, i: 0, you: !!K.you, until: this.t + 45 }; best.state = 'move'; best.diving = false; best.goal = { pos: pts[0], C: null }; best.via = null; best.routeT = 0; best.path = null;
+      this.bark(best, 'flank', true); this.barkNear(K.pos, foe, left ? 'flankL' : 'flankR'); this.events.push({ type: 'flank', side, you: !!K.you, left, M: best }); }
+  }
   // the pacing (L4D's director): build up → hold the peak 3-5 s → fade (their line thins) until you've come down → relax 30-45 s → build
   director(dt) {
     this.phT += dt; const I = this.int;
@@ -367,18 +439,26 @@ export class Infantry {
     best.by = M.id; const back = (M.side === 'ours' ? -1.0 : 1.0) * (best.back || 1), off = (Math.random() - 0.5) * best.len * (best.wreck ? 0.4 : 0.7); return { pos: this.at(best.a + back, best.s + off), C: best };
   }
   // dir: [dx, dz] the blow came along (he falls that way)
-  hurt(M, dmg, by, dir = null, how = null) {      // how: 'blast' — a shell or a grenade (he's thrown by it, away from where it went off)
-    if (M.hp <= 0) return false; M.hp -= dmg; M.flinch = 0.28; M.sup = Math.min(1, M.sup + 0.35); if (by === 'player') M.threat = 10;
+  hurt(M, dmg, by, dir = null, how = null, part = null) {      // how: 'blast' — a shell or a grenade (he's thrown by it, away from where it went off); part: 'head' | 'body' | 'leg', where a round took him
+    if (M.hp <= 0) return false; M.hp -= dmg; M.flinch = Math.min(0.7, 0.22 + dmg / 180); M.sup = Math.min(1, M.sup + 0.35); if (by === 'player') M.threat = 10;      // (stopped by it, longer by a heavier round)
+    // knocked back along the way it came, a short step (not a man at a window, on a ladder or on the gun)
+    if (dir && M.hp > 0 && !M.post && !M.walk && !M.gun) { const l = Math.hypot(dir[0], dir[1]) || 1, k = Math.min(0.45, 0.1 + dmg / 300); let x = M.pos[0] + dir[0] / l * k, z = M.pos[2] + dir[1] / l * k; const q = this.push(x, z, this.ground(x, z), 1.7, 0.3); if (q) [x, z] = q; if (this.resolve) [x, z] = this.resolve(x, z, this.ground(x, z)); M.pos = [x, this.ground(x, z), z]; }
     if (dir) M.fall = Math.atan2(dir[0], dir[1]);
     if (M.hp <= 0) {
       M.hp = 0; M.moving = false; M.dead = 0; if (M.climb) { M.climb = false; M.pos[1] = this.ground(M.pos[0], M.pos[2]); } if (M.gun) { if (M.gun.gun.crew === M) M.gun.gun.crew = null; M.gun = null; } if (how === 'blast') { M.diedBy = 'blast'; if (dir) M.facing = Math.atan2(-dir[0], -dir[1]); } if (M.goal?.C?.by === M.id) M.goal.C.by = null; this.events.push({ type: 'down', M, by });
       if (this.you?.alive) { const d = this.near(M.pos, this.you.pos); if (d < 25) this.int += 0.2 * (1 - d / 25); }
       const mate = this.men.find(N => N !== M && N.hp > 0 && N.side === M.side && this.near(N.pos, M.pos) < 18); if (mate) this.bark(mate, 'mandown');
+      for (const N of this.men) if (N !== M && N.hp > 0 && N.side === M.side && this.near(N.pos, M.pos) < 22) N.shock += by === 'player' ? 1.5 : 1;      // (those who saw it: enough of that and they've had enough)
       const squad = this.men.filter(N => N.hp > 0 && N.side === M.side && N.squad === M.squad); if (squad.length === 1) this.bark(squad[0], 'alone');
       if (by === 'player' && Math.random() < 0.55) { const x = M.pos[0] + (Math.random() - 0.5), z = M.pos[2] + (Math.random() - 0.5); this.drops.push({ pos: [x, this.ground(x, z) + 0.15, z], kind: Math.random() < 0.7 ? 'cell' : 'nade', age: 0 }); }
       return true;
     }
-    if (Math.random() < 0.35) this.bark(M, 'hit');
+    const free = !M.post && !M.walk && !M.gun;
+    // in the leg: he goes down where he is and fights from the ground, and is slow on it after
+    if (part === 'leg' && !M.lame) { M.lame = true; this.bark(M, 'leg', true); if (free && !(M.state === 'hold' && M.goal?.C)) { if (M.goal?.C?.by === M.id) M.goal.C.by = null; M.flank = null; M.goal = { pos: M.pos.slice(), C: null }; M.state = 'hold'; M.moving = false; M.prone = true; M.dwell = 4 + Math.random() * 3; } }
+    // badly hit: back to the wall behind, and he stays there a good while
+    if (M.hp < 45 && !M.wounded) { M.wounded = true; this.bark(M, 'wounded', true); if (free && !M.prone) this.fallBack(M, 10, 25 + Math.random() * 15); }
+    else if (Math.random() < 0.35) this.bark(M, 'hit');
     return false;
   }
   // your shot went along this ray: everyone it went close by keeps his head down, and knows where it came from
@@ -398,12 +478,16 @@ export class Infantry {
   blast(p, R) { if (!this.F) return; this.hitGuns(p, R * 0.6, 320, 'shell'); this.damageCover(p, R, 260); this.cutWire(p, R * 0.7); this.armor?.splash(p, R, 220, 'shell'); for (const M of this.men) if (M.hp > 0) { const d = Math.hypot(M.pos[0] - p[0], M.pos[2] - p[2]); if (M.post && M.post.k > 0 && Math.abs(M.pos[1] - p[1]) > R * 0.8 + 2) continue; if (d < R * 1.3) this.hurt(M, (160 * (1 - d / (R * 1.3)) + 20) * this.walled(p, M), 'shell', [M.pos[0] - p[0], M.pos[2] - p[2]], 'blast'); else if (d < R * 3) M.sup = Math.min(1, M.sup + 0.5); } }
   // your shot along a ray: the first soldier it meets before `best`, → { along, M, head }. A man ducked behind his wall shows only
   // his head and shoulders over it.
-  onRay(o, dir, best) {
-    let hit = null;
-    for (const M of this.men) { const lying = M.hp <= 0, ducked = M.duck > 0.5, pts = lying ? [[0.2, 0.34]] : ducked ? [[0.75, 0.3], [1.05, 0.2]] : [[0.5, 0.34], [1.0, 0.34], [1.5, 0.2]];
-      for (const [hy, r] of pts) { const px = M.pos[0] - o[0], py = M.pos[1] + hy - o[1], pz = M.pos[2] - o[2], along = px * dir[0] + py * dir[1] + pz * dir[2];
-        if (along < 0.5 || along > best) continue; if (Math.hypot(px - dir[0] * along, py - dir[1] * along, pz - dir[2] * along) < r) { best = along; hit = { along, M, head: !lying && hy > 1.04 }; } } }
-    return hit;
+  // mag: how far wide of one of theirs (radians of it, so it's more room the further he is, to 0.32 m; a third of that for the head) a round of yours still
+  // finds him, out to `far` m (the aim help every shooter gives: Witchfire's is written up, The Astronauts 2019). A true hit on anybody comes first.
+  onRay(o, dir, best, mag = 0, far = Infinity) {
+    let hit = null, near = null;
+    for (const M of this.men) { const lying = M.hp <= 0, ducked = M.duck > 0.5, pts = lying ? [[0.2, 0.34, 'body']] : M.prone ? [[0.3, 0.38, 'body']] : ducked ? [[0.75, 0.3, 'body'], [1.05, 0.2, 'head']] : [[0.5, 0.34, 'leg'], [1.0, 0.34, 'body'], [1.5, 0.2, 'head']];
+      for (const [hy, r, part] of pts) { const px = M.pos[0] - o[0], py = M.pos[1] + hy - o[1], pz = M.pos[2] - o[2], along = px * dir[0] + py * dir[1] + pz * dir[2];
+        if (along < 0.5 || along > best) continue; const off = Math.hypot(px - dir[0] * along, py - dir[1] * along, pz - dir[2] * along);
+        if (off < r) { best = along; hit = { along, M, head: part === 'head', part }; }
+        else if (mag && !lying && M.side === 'theirs' && along < far && off < r + Math.min(0.32, along * mag) * (part === 'head' ? 0.33 : 1) && (!near || along < near.along)) near = { along, M, head: part === 'head', part, mag: true }; } }
+    return hit || (near && near.along <= best ? near : null);
   }
   drain() { const e = this.events; this.events = []; return e; }
 

@@ -574,7 +574,7 @@ suites.infantry = async () => {
   check(!bad, `no soldier's position goes bad (${bad})`); check(far < 900, `everyone stays on the line (furthest ${Math.round(far)} m)`);
   check(n.down > 10, `men fall (${n.down})`); check(n.taken + n.lost > 0, `objectives change hands (${n.taken} taken, ${n.lost} lost)`);
   check(I.men.filter(m => m.side === 'ours' && m.hp > 0).length > 4 && I.men.filter(m => m.side === 'theirs' && m.hp > 0).length > 4, 'both sides still in it after ten minutes');
-  const a = I.men.find(m => m.hp > 0), o = [a.pos[0] - 2, a.pos[1] + 1.0, a.pos[2]], hit = I.onRay(o, [1, 0, 0], 100); check(hit?.M === a, 'a shot along the line finds the man on it');     // (from close: from further off, now and then someone else is standing in the way after ten minutes of it)
+  const a = I.men.find(m => m.hp > 0 && !m.prone), o = [a.pos[0] - 2, a.pos[1] + 1.0, a.pos[2]], hit = I.onRay(o, [1, 0, 0], 100); check(hit?.M === a, 'a shot along the line finds the man on it');     // (from close: from further off, now and then someone else is standing in the way after ten minutes of it)
   console.log(`  ${n.down} down, ${n.taken} taken, ${n.lost} lost; you were hit ${hits} times standing in the open`);
 };
 suites.battle = async () => {
@@ -741,6 +741,62 @@ suites.lineage = async () => {
   const { Infantry } = await import('../js/sim/infantry.js'); const g = () => 0, F = { x: 0, z: 0, dir: 0, a: { name: 'A' }, b: { name: 'B' } };
   const I0 = new Infantry({ ground: g }); I0.setup(F); const I3 = new Infantry({ ground: g }); I3.press = p3; I3.setup(F);
   const n = (I, side) => I.men.filter(M => M.side === side).length; check(n(I3, 'theirs') > n(I0, 'theirs') && n(I3, 'ours') === n(I0, 'ours'), `their line thickens: ${n(I0, 'theirs')} → ${n(I3, 'theirs')}, ours ${n(I3, 'ours')}`);
+};
+
+suites.combatfeel = async () => {
+  // the rules that make the fight on foot fair and readable (sim/infantry.js, its header says where each comes from)
+  const { Infantry } = await import('../js/sim/infantry.js');
+  const mk = (hooks = {}, bare = true) => { const I = new Infantry({ ground: () => 0, hooks }); I.setup({ x: 0, z: 0, dir: 0, a: { name: 'A' }, b: { name: 'B' } }); I.men = []; I.reinf = 1e9; if (bare) { I.cover = []; I.props = []; } for (const O of I.obj) { O.owner = null; O.prog = 0; } return I; };
+  const man = (I, side, a, s) => { const M = I.spawn(side); M.pos = I.at(a, s); M.state = 'hold'; M.goal = { pos: M.pos.slice(), C: null }; M.dwell = 1e6; M.nadeCd = 1e9; M.at = false; M.mag = 99; return M; };
+  const wall = (I, side, a, s) => { const C = { i: I.cover.length, side, a, s, pos: I.at(a, s), face: 0, len: 8, curve: 0, by: null, hp: 400, h: 0.85 }; I.cover.push(C); return C; };
+  const me = (a, s, more = {}) => ({ pos: [-s, 0, a], side: 'ours', alive: true, speed: 0, yaw: 0, ...more });
+  // 1. a man who's just seen you can't hit you at once
+  { let first = Infinity, got = 0; for (let k = 0; k < 40; k++) { let hitAt = null; const I = mk({ hitPlayer: () => { hitAt ??= I.t; } }); man(I, 'theirs', 40, 0); for (let i = 0; i < 600 && hitAt == null; i++) I.step(0.05, me(0, 0)); if (hitAt != null) { got++; first = Math.min(first, hitAt); } }
+    check(first >= 1.05, `the first round that finds you comes after he's had you a second (soonest ${first.toFixed(2)} s)`); check(got >= 36, `and he does hit after that (${got} of 40 in half a minute)`); }
+  // 2. only two of them are on you at once, and only those two hit
+  { let most = 0, stray = 0, hits = 0; const I = mk({ hitPlayer: (d, by, from) => { hits++; const M = I.men.find(m => m.pos === from); if (!M || !(M.tok > 0)) stray++; } });
+    for (let k = 0; k < 12; k++) man(I, 'theirs', 30 + (k % 4) * 6, (k - 6) * 7); for (let i = 0; i < 2400; i++) { I.step(0.05, me(0, 0)); most = Math.max(most, I.men.filter(m => m.hp > 0 && m.tok > 0).length); }
+    check(most === 2, `twelve of them shooting, two at a time really on you (most ${most})`); check(hits > 5 && !stray, `every hit from one of those two (${hits} hits, ${stray} from anyone else)`);
+    const J = mk(); J.press = { men: 1, tanks: 0, aim: 1.36 }; for (let k = 0; k < 12; k++) man(J, 'theirs', 30 + (k % 4) * 6, (k - 6) * 7); let m3 = 0; for (let i = 0; i < 1200; i++) { J.phase = 'build'; J.step(0.05, me(0, 0)); m3 = Math.max(m3, J.men.filter(m => m.tok > 0).length); } check(m3 === 3, `three when the war's gone hard (${m3})`); }
+  // 3. one you can see takes it from one you can't
+  { const I = mk(), b1 = man(I, 'theirs', -30, 5), b2 = man(I, 'theirs', -30, -5), f = man(I, 'theirs', 30, 0), you = me(0, 0); b1.tok = b2.tok = 3;      // (you're looking along +a: two behind you, one in front)
+    check(I.token(f, you) && f.tok > 0 && (b1.tok === 0) !== (b2.tok === 0), 'the man in front takes a token from one of the two behind'); const b3 = man(I, 'theirs', -40, 0); check(!I.token(b3, you), 'another behind you gets none'); }
+  // 4. running, you're hit less
+  { const run = v => { let h = 0; const I = mk({ hitPlayer: () => h++ }); for (let k = 0; k < 12; k++) man(I, 'theirs', 30 + (k % 4) * 6, (k - 6) * 7); for (let i = 0; i < 12000; i++) { I.phase = 'build'; I.int = 0; I.step(0.05, me(0, 0, { speed: v })); } return h; };
+    const still = run(0), fast = run(7); check(fast < still * 0.75, `hit ${still} times standing ten minutes in the open, ${fast} at a sprint`); }
+  // 5. come up somewhere else and he has to find you again; at the same place he's still on it. Meanwhile he fires at where you were
+  { const I = mk(), M = man(I, 'theirs', 40, 0); for (let i = 0; i < 100; i++) I.step(0.05, me(0, 0)); const had = M.acq; let ghost = 0; const n0 = I.shotN; M.cool = 0; M.rel = 0; M.flinch = 0;
+    for (let i = 0; i < 30; i++) { I.step(0.05, me(-300, 0)); for (const S of I.shots) if (S.n > n0 && S.at === 'you' && !S.hit && Math.hypot(S.to[0], S.to[2]) < 4) ghost++; }
+    check(had > 4 && ghost > 0, `out of sight, he keeps firing at where you were (${ghost} rounds in 1.5 s)`);
+    I.step(0.05, me(0, 0)); check(M.acq > had, 'back up at the same place inside 2.5 s: he\'s still on you');
+    for (let i = 0; i < 30; i++) I.step(0.05, me(-300, 0)); I.step(0.05, me(0, 9)); check(M.acq <= 0.051, `up again 9 m along: he starts over (${M.acq.toFixed(2)} s)`); }
+  // 6. he changes his cell: says so, and nothing comes from him while he does
+  { const I = mk(), M = man(I, 'theirs', 30, 0), T = man(I, 'ours', 0, 0); M.mag = 2; M.hp = T.hp = 1e7; let said = false, during = 0, rel = 0, last = I.shotN;
+    for (let i = 0; i < 1200; i++) { const was = M.rel > 0.1; M.barkCd = 0; I.step(0.05, null); if (I.barks.some(b => b.kind === 'reload' && b.M === M)) said = true; if (was && M.rel > 0.1) { rel++; for (const S of I.shots) if (S.n > last && S.side === 'theirs') during++; } last = I.shotN; }
+    check(said && rel > 20 && !during, `reloads called out, ${(rel * 0.05).toFixed(0)} s of them in a minute, ${during} rounds fired during`); }
+  // 7. a hit shows: knocked back, stopped longer by a heavier round; the leg puts him down; badly hit he goes back to the wall behind
+  { const I = mk(); const A = man(I, 'theirs', 20, 0), z0 = A.pos[2]; I.hurt(A, 20, 'player', [0, 1], null, 'body'); const f1 = A.flinch, k1 = A.pos[2] - z0; const B = man(I, 'theirs', 20, 10); I.hurt(B, 60, 'ours', [0, 1], null, 'body');
+    check(k1 > 0.1 && k1 < 0.5 && B.flinch > f1 * 1.5, `knocked back ${k1.toFixed(2)} m; stopped ${f1.toFixed(2)} s by a light round, ${B.flinch.toFixed(2)} s by a heavy one`);
+    const Lg = man(I, 'theirs', 20, 20); Lg.state = 'move'; I.hurt(Lg, 30, 'player', [0, 1], null, 'leg'); check(Lg.lame && Lg.prone && Lg.state === 'hold', 'hit in the leg running, he goes down where he is');
+    const W = wall(I, 'theirs', 45, 30), H = man(I, 'theirs', 20, 30); I.hurt(H, 62, 'player', [0, 1], null, 'body'); check(H.wounded && H.back > 20 && H.goal?.C === W && H.state === 'move', 'badly hit, he makes for the wall behind him');
+    for (let i = 0; i < 400; i++) I.step(0.05, null); const [aH] = I.local(H.pos); check(aH > 44 && H.state === 'hold', `and gets there, slower than a fit man (a ${aH.toFixed(0)} m)`); }
+  // 8. enough of their own down round them, outnumbered: they fall back. In numbers, they stand
+  { const I = mk(); const th = [0, 1, 2, 3, 4].map(k => man(I, 'theirs', 12, k * 4)); for (let k = 0; k < 8; k++) man(I, 'ours', -14, k * 3 - 6).hp = 1e6; wall(I, 'theirs', 40, 8); let back = 0;
+    for (const M of th.slice(0, 3)) I.hurt(M, 500, 'ours', [0, 1]); for (let i = 0; i < 20; i++) { I.step(0.05, null); for (const e of I.drain()) if (e.type === 'fallback') back++; }
+    check(back === 2 && th.slice(3).every(M => M.back > 0), `three of five down in front of eight: the other two fall back (${back})`);
+    const J = mk(); const tj = Array.from({ length: 12 }, (_, k) => man(J, 'theirs', 12 + (k % 3) * 3, k * 3)); man(J, 'ours', -30, 0).hp = 1e6; for (const M of tj.slice(0, 3)) J.hurt(M, 500, 'ours', [0, 1]); let b2 = 0; for (let i = 0; i < 20; i++) { J.step(0.05, null); for (const e of J.drain()) if (e.type === 'fallback') b2++; } check(b2 === 0, 'nine left against one: they stand'); }
+  // 9. dug in and shooting, you get one man sent round you: wide of the line of fire, called, and he ends up on your side of you
+  { const I = mk(); const fr = [-6, 0, 6].map(s => man(I, 'theirs', 45, s)), Fk = man(I, 'theirs', 40, 25); for (const M of fr.concat(Fk)) { M.threat = 60; M.hp = 1e6; } let ev = null, close = Infinity, n = 0, warned = false;
+    for (let i = 0; i < 1600; i++) { for (const M of fr) M.threat = 60; I.step(0.05, me(0, 0)); for (const e of I.drain()) if (e.type === 'flank') { ev ??= e; n++; } if (I.barks.some(b => b.kind === 'flank')) warned = true; const F = ev?.M; if (F?.flank) { const [a, s] = I.local(F.pos); if (a > 8) close = Math.min(close, Math.abs(s)); } if (ev && !ev.M.flank) break; }
+    const [a, s] = ev ? I.local(ev.M.pos) : [0, 0]; check(!!ev && ev.you && ev.M === Fk && ev.left && warned, 'one man is sent round, on the side he was already on, and says so'); check(close >= 20, `he keeps ${close.toFixed(0)} m wide of the line of fire until he's level`);
+    check(ev && !ev.M.flank && ev.M.state === 'hold' && Math.abs(a) < 8 && s > 8 && s < 20, `and ends on your flank (${a.toFixed(0)} m along, ${s.toFixed(0)} m out)`); check(n === 1, `one at a time (${n})`); }
+  // 10. go forward of the men by you and they come up with you
+  { const go = ya => { const I = mk(); const M = man(I, 'ours', -10, 6); M.dwell = 20; man(I, 'theirs', 90, 0).hp = 1e6; for (let i = 0; i < 160; i++) I.step(0.05, me(ya, 0)); return M.state === 'move' || I.local(M.pos)[0] > -8; };
+    check(go(4) && !go(-20), 'with you in front he moves up inside 8 s; with you behind he stays'); }
+  // 11. a round a little wide of one of theirs still finds him; never one of yours, and not past where the gun's any good
+  { const I = mk(), E = man(I, 'theirs', 60, 0), Fr = man(I, 'ours', 60, 10), o = [0.5, 1.0, 0], d = [0, 0, 1];
+    check(!I.onRay(o, d, 200) && I.onRay(o, d, 200, 0.0035)?.M === E && I.onRay(o, d, 200, 0.0035).mag, 'half a metre wide at 60 m: found with the help, a miss without'); check(!I.onRay(o, d, 200, 0.0035, 50), 'not beyond the range it works to');
+    check(!I.onRay([-10.5, 1.0, 0], d, 200, 0.0035), 'never onto one of yours'); check(!I.onRay([0.75, 1.0, 0], d, 200, 0.0035), 'and three quarters of a metre is a miss'); const h = I.onRay([0, 1.5, 0], d, 200); check(h?.head && h.part === 'head' && I.onRay([0, 0.5, 0], d, 200)?.part === 'leg', 'head and leg are told apart'); }
 };
 
 suites.armor = async () => {
