@@ -3,7 +3,7 @@
 // fields, lava and cinder cones, peat moors, marsh, limestone towers, deep forest, open meadow. Which of
 // them a planet has, how common each is and what colour its rock is all come from the planet's seed.
 // Pure; reads only (planet, x, z). Height, ground paint, plants and animals all read this one thing.
-import { hashInts, hashStr } from '../core/hash.js';
+import { hashInts, hashStr, mix32 } from '../core/hash.js';
 import { smoothstep, lerp } from '../core/noise.js';
 import { globeOf, toSphere, axisOf } from './globe.js';
 
@@ -161,14 +161,14 @@ function cellOf(planet, L, i, j, base) {
 }
 
 // The regions that touch (x, z): [{ c, w }] with weights adding to 1. `base` (terrain.js) gives a region its own ground level.
-let baseFn = null;
+let baseFn = null; const _nc = new Array(9), _nd = new Float64Array(9);
 export const setLandBase = f => { baseFn = f; };
 export function landAt(planet, x, z) {
   const L = planetLand(planet), N = planet.noise, wx = x + 340 * N.warp.fbm(x / 900 + 11.3, z / 900 - 7.1, 3), wz = z + 340 * N.warp.fbm(x / 900 - 3.9, z / 900 + 8.7, 3);
-  const ci = Math.floor(wx / CELL), cj = Math.floor(wz / CELL); let dmin = Infinity; const near = [];
-  for (let a = ci - 1; a <= ci + 1; a++) for (let b = cj - 1; b <= cj + 1; b++) { const c = cellOf(planet, L, a, b, baseFn), d = Math.hypot(c.x - wx, c.z - wz); near.push(c, d); if (d < dmin) dmin = d; }
+  const ci = Math.floor(wx / CELL), cj = Math.floor(wz / CELL); let dmin = Infinity, k = 0;
+  for (let a = ci - 1; a <= ci + 1; a++) for (let b = cj - 1; b <= cj + 1; b++) { const c = cellOf(planet, L, a, b, baseFn), d = Math.hypot(c.x - wx, c.z - wz); _nc[k] = c; _nd[k++] = d; if (d < dmin) dmin = d; }
   const out = []; let tot = 0;
-  for (let n = 0; n < near.length; n += 2) { const e = 1 - (near[n + 1] - dmin) / BLEND; if (e > 0) { const w = e * e * (3 - 2 * e); out.push({ c: near[n], w }); tot += w; } }
+  for (let n = 0; n < 9; n++) { const e = 1 - (_nd[n] - dmin) / BLEND; if (e > 0) { const w = e * e * (3 - 2 * e); out.push({ c: _nc[n], w }); tot += w; } }
   for (const o of out) o.w /= tot;
   return out;
 }
@@ -188,12 +188,16 @@ export function landTraits(planet, x, z) {
 }
 
 // A scatter of features on its own grid: fn(cx, cz, r(n)) for each cell around the spot.
+// (r(n) is the same number hashInts(seed, [a, b, n]) gives, worked out without making a list or a function for every cell: this runs for every height asked of the ground)
+let _ah = 0;
+const _ar = n => mix32(_ah ^ mix32((n | 0) + 0x2983b101)) / 4294967296;      // (0x2983b101: 3 × 0x632be5ab, the third place in the list)
 function around(seed, x, z, size, fn) {
-  const i = Math.floor(x / size), j = Math.floor(z / size);
-  for (let a = i - 1; a <= i + 1; a++) for (let b = j - 1; b <= j + 1; b++) {
-    const r = n => hashInts(seed, [a, b, n]) / 4294967296;
-    fn((a + 0.15 + 0.7 * r(1)) * size, (b + 0.15 + 0.7 * r(2)) * size, r);
-  }
+  const i = Math.floor(x / size), j = Math.floor(z / size), h0 = mix32((seed >>> 0) ^ 0x9e3779b9), was = _ah;
+  for (let a = i - 1; a <= i + 1; a++) { const ha = mix32(h0 ^ mix32((a | 0) + 0x632be5ab)); for (let b = j - 1; b <= j + 1; b++) {
+    _ah = mix32(ha ^ mix32((b | 0) + 0xc657cb56 | 0));
+    const u = (a + 0.15 + 0.7 * _ar(1)) * size, v = (b + 0.15 + 0.7 * _ar(2)) * size; fn(u, v, _ar);
+  } }
+  _ah = was;
 }
 
 const SHAPES = {

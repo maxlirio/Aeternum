@@ -147,6 +147,9 @@ export async function buildSettlementMesh(planet, s, onProgress = () => {}, prop
   const doors = [], spans = new Map(), ruins = new Map(), falls = [];
   const isGlass = mat => mat === M.glass || mat === M.pane || mat.transparent || !!mat.userData?.glassy;
   const t0 = performance.now();
+  // how many buildings each block of the town has to come: a block is made into its meshes as soon as its last one is in, so the whole town's
+  // vertices are never held twice over at once (as plain lists and as the meshes made of them: several hundred megabytes for a town)
+  const toCome = new Map(); for (const b of s.buildings) { const mb = cellFor((b.rect[0] + b.rect[2]) / 2, (b.rect[1] + b.rect[3]) / 2); toCome.set(mb, (toCome.get(mb) || 0) + 1); }
   for (let i = 0; i < s.buildings.length; i++) {
     const b = s.buildings[i];
     const plan = buildingPlan(planet, s, b);
@@ -166,10 +169,11 @@ export async function buildSettlementMesh(planet, s, onProgress = () => {}, prop
     // where this building's own geometry lies in its block's, by material: so it can be taken out again when it's hit (setState, below)
     { const at = new Map(); for (const [mat, g] of mbB.groups) { const i0 = snap.get(mat)?.i ?? 0; if (g.idx.length > i0) at.set(mat, [i0, g.idx.length]); } spans.set(b.key, { mb: mbB, at, plan, frame, b, st: st === true ? undefined : st || undefined }); }
     { const P = !st && panes?.(b); if (P?.length) for (const [mat, [i0, i1]] of spans.get(b.key).at) if (isGlass(mat)) breakPanes(mbB.groups.get(mat).idx, mbB.groups.get(mat).p, i0, i1, frame, P); }      // (panes shot out before now)
+    { const left = toCome.get(mbB) - 1; toCome.set(mbB, left); if (!left) { const made = mbB.build(); if (made.length) group.add(...made); } }
     if (slice) { if (performance.now() - lastBreath > slice) await breathe(); }
     else if (performance.now() - t0 > 12 * (i + 1) / 10) { onProgress(i / s.buildings.length); await new Promise(r => setTimeout(r, 0)); }
   }
-  for (const mb of cells.values()) { group.add(...mb.build()); if (slice) await breathe(); }     // (a block at a time: each goes up to the graphics card as it's drawn)
+  for (const mb of cells.values()) { const made = mb.build(); if (!made.length) continue; group.add(...made); if (slice) await breathe(); }     // (a block at a time: each goes up to the graphics card as it's drawn)
   if (propView) group.add(propView.build());
 
   // ---- streetlights (instanced)

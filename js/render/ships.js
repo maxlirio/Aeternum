@@ -13,8 +13,13 @@ const MAX = 10;
 // hull's height there; flat: whether the underside there is flat enough for bay doors }
 function gearSpots(M) {
   const L = M.L, pts = [[L.W / 2 + L.W * 0.3, L.D / 2 + L.D * 0.32], [L.W / 2 - L.W * 0.3, L.D / 2 + L.D * 0.32], [L.W / 2 + L.W * 0.3, L.D / 2 - L.D * 0.32], [L.W / 2 - L.W * 0.3, L.D / 2 - L.D * 0.32]];
-  const tris = []; for (const pr of M.hullPrims) { if (pr.slot === 'glow' || /glass|visor/.test(pr.slot || '')) continue; const P = pr.geometry.attributes.position, I = pr.geometry.index, n = I ? I.count : P.count; for (let k = 0; k < n; k += 3) { const a = I ? I.getX(k) : k, b = I ? I.getX(k + 1) : k + 1, c = I ? I.getX(k + 2) : k + 2; tris.push([P.getX(a), P.getY(a), P.getZ(a), P.getX(b), P.getY(b), P.getZ(b), P.getX(c), P.getY(c), P.getZ(c)]); } }
-  const up = (x, z) => { let best = null; for (const t of tris) { const [ax, ay, az, bx, by, bz, cx, cy, cz] = t; const d = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz); if (Math.abs(d) < 1e-9) continue; const l1 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / d, l2 = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / d, l3 = 1 - l1 - l2; if (l1 < 0 || l2 < 0 || l3 < 0) continue; const y = l1 * ay + l2 * by + l3 * cy; if (y < 0.15) continue; if (!best || y < best.y) { const ux = bx - ax, uy = by - ay, uz = bz - az, vx = cx - ax, vy = cy - ay, vz = cz - az, nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; best = { y, flat: Math.abs(ny) / (Math.hypot(nx, ny, nz) || 1) > 0.9 }; } } return best; };
+  // (straight from each part's own vertices: a list of every triangle of a great ship was hundreds of megabytes thrown away the first time it was drawn)
+  const prims = M.hullPrims.filter(pr => !(pr.slot === 'glow' || /glass|visor/.test(pr.slot || ''))).map(pr => { const g = pr.geometry, P = g.attributes.position; return { P, I: g.index, n: g.index ? g.index.count : P.count }; });
+  const up = (x, z) => { let y0 = Infinity, flat = false; for (const { P, I, n } of prims) for (let k = 0; k < n; k += 3) { const a = I ? I.getX(k) : k, b = I ? I.getX(k + 1) : k + 1, c = I ? I.getX(k + 2) : k + 2, ax = P.getX(a), az = P.getZ(a), bx = P.getX(b), bz = P.getZ(b), cx = P.getX(c), cz = P.getZ(c);
+    const d = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz); if (Math.abs(d) < 1e-9) continue; const l1 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / d, l2 = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / d, l3 = 1 - l1 - l2; if (l1 < 0 || l2 < 0 || l3 < 0) continue;
+    const ay = P.getY(a), by = P.getY(b), cy = P.getY(c), y = l1 * ay + l2 * by + l3 * cy; if (y < 0.15 || y >= y0) continue;
+    const ux = bx - ax, uy = by - ay, uz = bz - az, vx = cx - ax, vy = cy - ay, vz = cz - az, nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; y0 = y; flat = Math.abs(ny) / (Math.hypot(nx, ny, nz) || 1) > 0.9; }
+    return y0 < Infinity ? { y: y0, flat } : null; };
   return pts.map(([x, z]) => { for (let k = 0; k <= 20; k++) { const ax = x + (L.W / 2 - x) * k / 20, h = up(ax, z); if (h) return { x, z, ax, top: h.y, flat: h.flat }; } return { x, z, ax: x, top: 0 }; });
 }
 export class ShipView {
