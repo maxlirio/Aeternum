@@ -134,7 +134,10 @@ export class PropView {
     this.lib = lib; this.R = radius; this.group = new THREE.Group(); this.group.name = 'props';
     this.place = new Map();       // variant name → [{ m: Matrix4, c: Color, p: [x, z] (group-local) }]
     this.meshes = null;
+    this.owner = null; this.live = null;      // (owner: the building what's added next stands in; live: when set, only what stands in these buildings is drawn. render/settlement-mesh.js)
   }
+  // what add() would do for this one, without doing it: its place is already kept (the inside of a building made later than its shell)
+  placed(pr, len, dep, rng) { if (!variantFor(this.lib, pr.kind, len, dep, pr.h)) return false; rng.next(); return true; }
   // Called by the building mesher for each prop: frame = [origin, ex, ez] in the settlement group's space.
   add(pr, frame, len, dep, rng) {
     const v = variantFor(this.lib, pr.kind, len, dep, pr.h);
@@ -147,7 +150,7 @@ export class PropView {
       0, 0, 0, 1);
     const pal = SOFT.has(pr.kind) ? FABRICS : PAINTS, c = pal[Math.floor(rng.next() * pal.length)];
     const cx = o[0] + ex[0] * len / 2 + ez[0] * dep / 2, cz = o[2] + ex[2] * len / 2 + ez[2] * dep / 2;
-    (this.place.get(v.name) || this.place.set(v.name, []).get(v.name)).push({ m, c: new THREE.Color(...c), p: [cx, cz], y: o[1] });
+    (this.place.get(v.name) || this.place.set(v.name, []).get(v.name)).push({ m, c: new THREE.Color(...c), p: [cx, cz], y: o[1], b: this.owner });
     return true;
   }
   // what stood in a building that's come down: gone (inside(x, z): is that point in it, in the town's own frame)
@@ -168,12 +171,12 @@ export class PropView {
   // NEAR tier: draw what's within reach of (x, z), given in the group's space.
   update(x, y, z) {
     if (!this.meshes) return;
-    const R2 = this.R * this.R;
+    const R2 = this.R * this.R, L = this.live;
     for (const { im, list, tinted } of this.meshes) {
       let n = 0;
       for (const it of list) {
         const dx = it.p[0] - x, dz = it.p[1] - z;
-        if (it.dead || dx * dx + dz * dz > R2 || Math.abs(it.y - y) > 7) continue;      // other floors are behind slabs
+        if (it.dead || (L && it.b != null && !L.has(it.b)) || dx * dx + dz * dz > R2 || Math.abs(it.y - y) > 7) continue;      // other floors are behind slabs
         im.setMatrixAt(n, it.m);
         if (tinted) im.setColorAt(n, it.c);
         n++;

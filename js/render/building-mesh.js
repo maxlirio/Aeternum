@@ -37,7 +37,13 @@ export function emitForm(mb, F, top, door, lod, facade, fcol) {
   for (const [k, B] of Object.entries(by)) if (B.pos.length) { const [m, col] = slot[k] || slot.wall; mb.tris(m, B.pos, B.nor, B.uv, col); }
 }
 export const formOfBuilding = (planet, b, plan) => planet ? formFor(planet, b.key, b.type, plan.w, plan.d, plan.F) : null;
-export function buildBuilding(mb, plan, b, frame, planet = null) {
+// part: 'shell' (what's seen from the street: outer walls, roof, all that's on them), 'inside' (floors, inner walls, stairs, lights, what's in the rooms),
+// or neither for the whole of it. Every part is worked through either way so each comes out the same whichever is asked for; what isn't wanted isn't made.
+export function buildBuilding(mb, plan, b, frame, planet = null, part = null) {
+  const shell = part !== 'inside', inner = part !== 'shell', only = v => { mb.mute = !v; };
+  try { buildParts(mb, plan, b, frame, planet, shell, inner, only); } finally { mb.mute = false; }
+}
+function buildParts(mb, plan, b, frame, planet, shell, inner, only) {
   // a designed building (gen/housegen.js) wears its design's materials; what stands outside its walls (roof, porch, footing) comes from render/housegen.js
   const skin = b.skin, M = skin ? { ...materials(), trim: skin.trim, darkTrim: skin.trim, ...(skin.floor ? { tiles: skin.floor } : {}) } : materials();
   mb.setFrame(...frame);
@@ -51,10 +57,12 @@ export function buildBuilding(mb, plan, b, frame, planet = null) {
   const top = F * H;
 
   // plinth (the graded ground is 0.2 below the ground floor)
+  only(shell);
   if (!skin) mb.box(M.concrete, -0.15, -0.8, -0.15, w + 0.15, 0.0, d + 0.15, [0.8, 0.8, 0.78], new Set(['py']));
 
   // slabs: tiled floors on top, plaster ceilings underneath, concrete edges
   for (const sl of plan.slabs) {
+    only(sl.roof ? shell : inner);
     for (const r of sl.rects) {
       const [x0, z0, x1, z1] = r;
       if (sl.roof && skin) { mb.quad(M.plaster, [[x0, sl.y - SLAB_T, z0], [x1, sl.y - SLAB_T, z0], [x1, sl.y - SLAB_T, z1], [x0, sl.y - SLAB_T, z1]], [0, -1, 0], [[x0, z0], [x1, z0], [x1, z1], [x0, z1]], WHITE); continue; }
@@ -66,7 +74,8 @@ export function buildBuilding(mb, plan, b, frame, planet = null) {
 
   // walls with openings
   const intTint = rng.pick(ROOM_TINT);
-  for (const wl of plan.walls) wallGeometry(mb, M, wl, wl.exterior ? { [OUTER[wl.side]]: facade, default: M.plaster } : M.plaster, wl.exterior ? fcol : intTint, typeIdx, rng, plan);
+  for (const wl of plan.walls) { only(wl.exterior ? shell : inner); wallGeometry(mb, M, wl, wl.exterior ? { [OUTER[wl.side]]: facade, default: M.plaster } : M.plaster, wl.exterior ? fcol : intTint, typeIdx, rng, plan); }
+  only(shell);
 
   // storey bands, parapet and roof kit
   for (let k = 1; k <= F && !skin; k++) {
@@ -104,6 +113,7 @@ export function buildBuilding(mb, plan, b, frame, planet = null) {
   }
 
   // stairs
+  only(inner);
   for (const r of plan.ramps) {
     const n = Math.max(8, Math.round(Math.abs(r.y1 - r.y0) / 0.18));
     const run = (r.z1 - r.z0) / n, up = r.y1 > r.y0, base = Math.min(r.y0, r.y1), rise = Math.abs(r.y1 - r.y0) / n;

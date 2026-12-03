@@ -473,7 +473,15 @@ async function start(fresh) {
   sched.add(TIER.NEAR, { update: dt => { player.hp = Math.min(hpCap(player), (player.hp ?? 100) + 80 * dt / planet.dayLength); } });
   sched.add(TIER.NEAR, { update: dt => { advanceBody(player, ctrl.mode === 'seat' ? (ctrl.seat.pose === 'lie' ? 'rest' : 'sit') : 'idle', dt, planet); store.touchPlayer(); } });
   sched.add(TIER.ACTIVE, { update: dt => doorView.update(dt) });
-  sched.add(TIER.ACTIVE, { update: dt => { homeTown.town?.tick?.(dt); for (const T of towns.full.values()) T.town?.tick?.(dt); } });      // (buildings coming down: render/settlement-mesh.js)
+  sched.add(TIER.ACTIVE, { update: dt => { homeTown.town?.tick?.(dt); for (const T of towns.full.values()) T.town?.tick?.(dt); } });
+  // The inside of a building is made only for one you're in, one a soldier's in, or one with a door open (and kept for one with its glass shot out): render/settlement-mesh.js insides.
+  { let slowT = 0; const inB = (S, x, z, W) => { const dx = x - S.cx, dz = z - S.cz; if (dx * dx + dz * dz > (S.R + 80) * (S.R + 80)) return; const u = dx * S.cos + dz * S.sin, v = -dx * S.sin + dz * S.cos; for (const b of S.buildings) { const r = b.rect; if (u > r[0] - 0.4 && u < r[2] + 0.4 && v > r[1] - 0.4 && v < r[3] + 0.4) { W.add(b.key); return; } } };
+    sched.add(TIER.ACTIVE, { update: dt => { slowT -= dt; const slow = slowT <= 0; if (slow) slowT = 0.25; const now = performance.now() / 1000;
+      for (const T of [homeTown, ...towns.full.values()]) { if (!T.town?.insides || T.ready === false) continue; const W = T.wantIn ||= new Set(), S = T.s;
+        if (slow) { W.clear(); for (const m of infantry?.men || []) if (m.hp > 0) inB(S, m.pos[0], m.pos[2], W); }
+        if (!ride) inB(S, ctrl.pos[0], ctrl.pos[2], W);
+        const dv = T.doorView; if (dv) for (let i = 0; i < dv.anim.length; i++) if (dv.anim[i] > 0 || dv.target[i] > 0) W.add(dv.doors[i].b.key);
+        T.insidesN = T.town.insides(W, now); } } }); }      // (buildings coming down: render/settlement-mesh.js)
 
   // ---- input
   const keys = new Set();

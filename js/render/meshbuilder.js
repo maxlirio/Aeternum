@@ -4,7 +4,8 @@
 import * as THREE from 'three';
 
 export class MeshBuilder {
-  constructor() { this.groups = new Map(); this.setFrame([0, 0, 0], [1, 0, 0], [0, 0, 1]); }
+  constructor() { this.groups = new Map(); this.mute = false;      // (mute: what's asked for isn't made. A building's inside, until someone goes in: render/building-mesh.js)
+    this.setFrame([0, 0, 0], [1, 0, 0], [0, 0, 1]); }
 
   // ex, ez in the horizontal plane; y is always up.
   setFrame(origin, ex, ez) { this.o = origin; this.ex = ex; this.ez = ez; }
@@ -19,6 +20,7 @@ export class MeshBuilder {
 
   // Quad from 4 local corners (counter-clockwise seen from the normal side).
   quad(mat, corners, normal, uvs, color = [1, 1, 1], lit = 0) {
+    if (this.mute) return;
     const g = this.g(mat), base = g.p.length / 3, n = this.tn(...normal);
     for (let i = 0; i < 4; i++) {
       g.p.push(...this.tp(...corners[i])); g.n.push(...n); g.uv.push(...uvs[i]); g.c.push(...color); g.lit.push(lit);
@@ -28,6 +30,7 @@ export class MeshBuilder {
 
   // Raw triangles in local space (render/forms.js): positions, normals, UVs as flat arrays; one colour
   tris(mat, pos, nor, uv, color = [1, 1, 1]) {
+    if (this.mute) return;
     const g = this.g(mat), base = g.p.length / 3, n = pos.length / 3;
     for (let i = 0; i < n; i++) { g.p.push(...this.tp(pos[3 * i], pos[3 * i + 1], pos[3 * i + 2])); g.n.push(...this.tn(nor[3 * i], nor[3 * i + 1], nor[3 * i + 2])); g.uv.push(uv[2 * i], uv[2 * i + 1]); g.c.push(...color); g.lit.push(0); }
     for (let i = 0; i < n; i++) g.idx.push(base + i);
