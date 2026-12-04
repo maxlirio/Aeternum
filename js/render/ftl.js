@@ -5,9 +5,14 @@ import * as THREE from 'three';
 import { LIVERY } from './ships.js';
 
 const WALL = {
-  vertexShader: `varying vec2 vU; varying vec3 vP;
-    void main() { vU = uv; vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-  fragmentShader: `uniform float uT; uniform float uS; varying vec2 vU; varying vec3 vP;
+  vertexShader: `#include <common>
+    #include <logdepthbuf_pars_vertex>
+    varying vec2 vU; varying vec3 vP;
+    void main() { vU = uv; vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    #include <logdepthbuf_vertex>
+    }`,
+  fragmentShader: `#include <logdepthbuf_pars_fragment>
+    uniform float uT; uniform float uS; varying vec2 vU; varying vec3 vP;
     float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
     float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
     void main() {

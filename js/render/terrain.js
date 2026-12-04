@@ -2,6 +2,7 @@
 // doubling in size with distance out to the horizon. Tiles build within a per-frame
 // time budget, nearest first; a stale tile is only removed once every tile replacing
 // it is ready, so the ground never has holes.
+import { deep } from './deepz.js';
 import * as THREE from 'three';
 import { CHUNK, MAX_LOD } from '../core/units.js';
 import { chunkData } from '../gen/chunk.js';
@@ -47,10 +48,11 @@ function terrainMaterial(planet) {
     sh.vertexShader = sh.vertexShader.replace('#include <common>', `#include <common>
       attribute vec4 aS0; attribute vec4 aS1; attribute vec4 aS2; attribute vec4 aR; attribute vec3 aRock; varying vec3 vRock;
       varying vec3 vWP; varying vec3 vWN; varying vec4 vS0; varying vec4 vS1; varying vec4 vS2; varying vec4 vR;`)
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRock = aRock; vWP = vec3(uv.x, position.y, uv.y); vWN = normal; vS0 = aS0; vS1 = aS1; vS2 = aS2; vR = aR;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRock = aRock; vWP = vec3(uv.x, position.y, uv.y); vWN = normal; vS0 = aS0; vS1 = aS1; vS2 = aS2; vR = aR;');
       // The ground is the dearest thing on screen to shade and a great deal of it is behind something. Its depth is put by its corners (it's finely
       // cut, so that's as good as per pixel) and not written per pixel, which lets the card throw away covered ground before shading it.
-      .replace('#include <common>', '#include <common>\nuniform float logDepthBufFC;')
+    // (With render/deepz.js on, every surface's depth is already the kind the card tests first, and none of this is wanted.)
+    if (!deep.on) sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float logDepthBufFC;')
       .replace('#include <logdepthbuf_vertex>', '#include <logdepthbuf_vertex>\n#ifdef USE_LOGDEPTHBUF\nif (isPerspectiveMatrix(projectionMatrix)) gl_Position.z = (log2(max(1e-6, 1.0 + gl_Position.w)) * logDepthBufFC - 1.0) * gl_Position.w;\n#endif');
     sh.fragmentShader = sh.fragmentShader.replace('#include <logdepthbuf_fragment>', '');
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>

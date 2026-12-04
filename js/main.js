@@ -3,6 +3,7 @@
 //   world/ persistent changes            sim/   time, scheduler, processes
 //   render/ three.js views of gen data   player/ motion, camera, collision
 import * as THREE from 'three';
+import { deepZ, deepSupported } from './render/deepz.js';
 import { rocksNear, ledgesNear } from './gen/rocks.js';
 import { seedHex, seedFromHex, makeSeed, hashStr } from './core/hash.js';
 import { HOMEWORLD, Address } from './core/address.js';
@@ -225,7 +226,9 @@ async function start(fresh) {
   const arriving = params.get('auto') === 'arrive' && !!ftlHandoff(); let ftl = null, ftlOut = null, ftlPumpOff = false; if (arriving) ui.hush = true;
   ui.loading('Generating the world…', 0);
   // ---- renderer (first: coming out of FTL, the tunnel's drawn with it from the start), and the built models, loading while the world's worked out
-  const renderer = new THREE.WebGLRenderer({ antialias: !params.has('noaa'), logarithmicDepthBuffer: true, powerPreference: 'high-performance' });
+  const deepOK = !params.has('slowz') && !params.has('nologz') && deepSupported();
+  const renderer = new THREE.WebGLRenderer({ antialias: !params.has('noaa') && (!deepOK || params.has('zscreen')), logarithmicDepthBuffer: !params.has('nologz'), powerPreference: 'high-performance' });
+  if (deepOK) deepZ(renderer, !params.has('noaa'), params.has('zscreen'));      // (hidden pixels are thrown away before they're shaded: render/deepz.js)
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2) > 1.4 && !params.has('auto') ? Math.min(devicePixelRatio, 2) * 0.75 : Math.min(devicePixelRatio, 2));      // (a high-density screen starts at three quarters of its own grain; the frame rate then says whether it can have more: see the end of frame())
   renderer.setSize(innerWidth, innerHeight);
   renderer.lazyPrograms = params.has('lazyshaders');      // (vendor/three: leaves a thing out while the driver's still building its shader, not stopping for it. Off: it left things unlit once they did appear)
@@ -306,7 +309,7 @@ async function start(fresh) {
   // furniture from the built asset library; the box furniture remains the fallback if it can't load
   const propLib = await libP;
   let propView = propLib ? new PropView(propLib) : null;
-  const vehView = new VehicleView(propLib); scene.add(vehView.group);
+  const vehView = new VehicleView(propLib); scene.add(vehView.group); vehView.cam = camera;
   const shipView = new ShipView(propLib); scene.add(shipView.group);
   const shipDamage = new ShipDamage(shipView); shipView.damage = shipDamage; const hud = new FlightHud(), chud = new CombatHud(), sound = new Sound();
   if (arriving && ftl && !ftl.shipG.children.length) { const H = ftlHandoff(); if (H) ftlShipIn(shipView, H); }      // (your ship in the tunnel, if it isn't yet)
@@ -328,7 +331,7 @@ async function start(fresh) {
   let town = await buildSettlementMesh(planet, s, f => ui.loading(`Building ${s.name}…`, 0.1 + 0.6 * f), propView, { ruin: bState, panes: bPanes, holes: bHoles });
   root.add(town.group);
   const cityView = new CityView(planet, propLib); root.add(cityView.group);   // the megacity on the horizon (gen/city.js)
-  const cityTraffic = new CityTrafficView(planet, cityView.city, propLib); scene.add(cityTraffic.group); root.add(cityTraffic.points);
+  const cityTraffic = new CityTrafficView(planet, cityView.city, propLib); scene.add(cityTraffic.group); root.add(cityTraffic.points); cityTraffic.vehicles.cam = camera;
   propLib?.setLocal(localTones(planet));
   let trespassAt = null;
   const rivers = new RiverView(planet); root.add(rivers.group); ringView.waterBase = rivers.mat; capitalView.waterBase = rivers.mat;

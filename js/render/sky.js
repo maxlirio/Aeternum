@@ -3,6 +3,9 @@
 // horizon, and stars at night. The sun's position is computed from planet time.
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
+import { deep } from './deepz.js';
+// the sky's dome is drawn at the far end of depth, which is 0 when depth runs the other way (render/deepz.js)
+const farZ = sky => { if (deep.on) sky.material.vertexShader = sky.material.vertexShader.replace('gl_Position.z = gl_Position.w;', 'gl_Position.z = 1e-7 * gl_Position.w;'); };
 import { solarHour } from '../sim/clock.js';
 import { Rng } from '../core/prng.js';
 import { derive } from '../core/hash.js';
@@ -19,7 +22,7 @@ export function sunDirection(planet, t) {
 export class SkySystem {
   constructor(renderer, scene, planet) {
     this.renderer = renderer; this.scene = scene; this.planet = planet;
-    this.sky = new Sky(); this.sky.scale.setScalar(45000); this.sky.renderOrder = -1;
+    this.sky = new Sky(); farZ(this.sky); this.sky.scale.setScalar(45000); this.sky.renderOrder = -1;
     const u = this.sky.material.uniforms, A = planet.atmosphere;
     u.turbidity.value = A.turbidity; u.rayleigh.value = A.rayleigh; u.mieCoefficient.value = A.mie; u.mieDirectionalG.value = 0.8;
     this.sky.material.uniforms.uFade = { value: 1 };
@@ -78,7 +81,7 @@ export class SkySystem {
     }
 
     this.pmrem = new THREE.PMREMGenerator(renderer);
-    this.envScene = new THREE.Scene(); this.envSky = new Sky(); this.envSky.scale.setScalar(1000);
+    this.envScene = new THREE.Scene(); this.envSky = new Sky(); farZ(this.envSky); this.envSky.scale.setScalar(1000);
     Object.assign(this.envSky.material.uniforms.turbidity, { value: A.turbidity });
     this.envSky.material.uniforms.rayleigh.value = A.rayleigh; this.envSky.material.uniforms.mieCoefficient.value = A.mie;
     this.envScene.add(this.envSky);
@@ -124,7 +127,7 @@ export class SkySystem {
     if (!this.lastEnvDir || this.lastEnvDir.angleTo(dir) > 0.02) {
       this.envSky.material.uniforms.sunPosition.value.copy(dir);
       const old = this.envRT;
-      this.envRT = this.pmrem.fromScene(this.envScene, 0, 0.1, 2000);
+      this.envRT = deep.plain(() => this.pmrem.fromScene(this.envScene, 0, 0.1, 2000));      // (the sky's light, gathered and blurred by three's own flat passes)
       this.scene.environment = this.envRT.texture;
       this.scene.environmentIntensity = 0.08 + 0.42 * day;
       old?.dispose();

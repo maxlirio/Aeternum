@@ -4,10 +4,14 @@
 import { share } from './share.js';
 import * as THREE from 'three';
 import { shipPlan, LAYOUTS } from '../gen/ships.js';
+import { coarse, settle } from './lod.js';
 // Liveries: deep paints, because a ship in full sun is bright already. Oxblood, signal orange, navy, ivory, gunmetal, forest, teal.
 export const LIVERY = [[0.3, 0.045, 0.04], [0.62, 0.22, 0.035], [0.035, 0.09, 0.22], [0.5, 0.48, 0.42], [0.055, 0.06, 0.07], [0.05, 0.16, 0.09], [0.03, 0.2, 0.22]];
 
 const MAX = 10;
+// From further than this (m), a hull is drawn made of fewer triangles (render/lod.js): [from, the size of cube its vertices are gathered into, the size of part left out].
+// A pixel is about 0.3 m across at 240 m and 0.9 m at 700 m.
+const TIERS = [[240, 0.3, 0.5], [700, 0.9, 1.6]];
 // Where each landing leg meets the hull: at each of the four points the ship stands on (player/flight.js feet), look straight up for the lowest
 // hull above it; where there's none (the hull curves in), step in toward the keel until there is. { x, z: the foot; ax: where it attaches; top: the
 // hull's height there; flat: whether the underside there is flat enough for bay doors }
@@ -28,11 +32,11 @@ export class ShipView {
     const find = k => lib ? [...lib.variants.values()].find(v => v.kind === k) : null;
     const mk = prims => prims.map(pr => {
       const im = new THREE.InstancedMesh(share(pr.geometry), pr.material, MAX);
-      im.count = 0; im.frustumCulled = false; im.castShadow = true; im.receiveShadow = true;
+      im.count = 0; im.visible = false; im.castShadow = true; im.receiveShadow = true;
       if (pr.tinted) im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX * 3), 3);
       this.group.add(im); return { im, tinted: pr.tinted };
     });
-    this.models = {};
+    this.mk = mk; this.models = {};
     for (const model of Object.keys(LAYOUTS)) {
       if (model.endsWith('_decks')) continue;      // (the fleet's insides come with the fleet's own model: render/capital.js)
       const L = shipPlan(model).layout, hull = find(model), ramp = find(model + '_ramp');
@@ -47,7 +51,7 @@ export class ShipView {
         ramp: mk(ramp ? ramp.prims : box(L.ramp.x1 - L.ramp.x0, 0.1, L.ramp.z1 - L.ramp.z0, hinge.x, L.deck / 2, (L.ramp.z0 + L.ramp.z1) / 2)),
       };
       // the missiles under its wings, each its own part (gen/ordnance.js): one hangs on its pylon until it's fired
-      if (hull?.ordnance) { const O = hull.ordnance; this.models[model].ord = { pylons: O.pylons, prims: O.prims, ims: O.prims.map(pr => { const im = new THREE.InstancedMesh(pr.geometry, pr.material, MAX * O.pylons.length); im.count = 0; im.frustumCulled = false; im.castShadow = true; if (pr.tinted) im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX * O.pylons.length * 3), 3); this.group.add(im); return { im, tinted: pr.tinted }; }) }; }
+      if (hull?.ordnance) { const O = hull.ordnance; this.models[model].ord = { pylons: O.pylons, prims: O.prims, ims: O.prims.map(pr => { const im = new THREE.InstancedMesh(pr.geometry, pr.material, MAX * O.pylons.length); im.count = 0; im.visible = false; im.castShadow = true; if (pr.tinted) im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX * O.pylons.length * 3), 3); this.group.add(im); return { im, tinted: pr.tinted }; }) }; }
     }
     // landing gear, made of its parts and drawn here so it can move: a leg at each of the four points the ship stands on (player/flight.js
     // feet), its strut down from inside the hull, a polished piston, a torque link, a foot; bay doors that swing open for it
@@ -55,7 +59,7 @@ export class ShipView {
     const GP = { strut: [new THREE.CylinderGeometry(0.1, 0.12, 1, 12).translate(0, -0.5, 0), gm(0x2a2c30, 0.55, 0.6)], piston: [new THREE.CylinderGeometry(0.07, 0.07, 0.42, 12).translate(0, -0.79, 0), gm(0xd8dade, 0.15, 1)],
       link: [new THREE.BoxGeometry(0.035, 0.36, 0.05).rotateX(0.5).translate(0, -0.72, 0.09), gm(0x55585e, 0.4, 0.8)], foot: [new THREE.CylinderGeometry(0.2, 0.26, 0.09, 18).translate(0, 0.045, 0), gm(0x1c1d20, 0.7, 0.4)],
       door: [new THREE.BoxGeometry(0.34, 0.025, 0.8).translate(0.17, 0, 0), gm(0x3a3c40, 0.5, 0.5)] };
-    this.gearParts = Object.fromEntries(Object.entries(GP).map(([k, [g, m]]) => { const im = new THREE.InstancedMesh(g, m, 512); im.count = 0; im.frustumCulled = false; im.castShadow = true; this.group.add(im); return [k, im]; }));
+    this.gearParts = Object.fromEntries(Object.entries(GP).map(([k, [g, m]]) => { const im = new THREE.InstancedMesh(g, m, 512); im.count = 0; im.visible = false; im.castShadow = true; this.group.add(im); return [k, im]; }));
     for (const M of Object.values(this.models)) Object.defineProperty(M, 'gear', { get() { return this._gear ||= gearSpots(this); }, configurable: true });     // (worked out the first time the ship is drawn)
     this.gearAnim = new Map();   // ship id → how far its gear is down, 0..1
     this.anim = new Map();      // ship id → ramp openness 0..1
@@ -64,8 +68,16 @@ export class ShipView {
   // list: [{ id, model, c (render space ground point under the centre), facing, pitch?, roll?, colour, rampDown }]
   putGear(k, m) { const im = this.gearParts[k], i = this.gearN[im.uuid] = (this.gearN[im.uuid] || 0); if (i >= 512) return; im.setMatrixAt(i, m); this.gearN[im.uuid]++; }
   gearOf(id) { return this.gearAnim.get(id); }
+  // a model's hull for tier t (TIERS), made a part at a time over a few frames; null until it's all there (it's drawn whole meanwhile)
+  farOf(M, t) {
+    if (!M.hullPrims.length) return null; const W = (M.far ||= [])[t] ||= { geos: [], meshes: null }; if (W.meshes) return W.meshes;
+    while (W.geos.length < M.hullPrims.length) { if (performance.now() - this._t0 > 3) return null; const g = M.hullPrims[W.geos.length].geometry; if (!g.boundingSphere) g.computeBoundingSphere();
+      W.geos.push(g.boundingSphere.radius < TIERS[t][2] ? null : coarse(g, TIERS[t][1])); }
+    W.meshes = this.mk(M.hullPrims.map((pr, k) => W.geos[k] && { ...pr, geometry: W.geos[k] }).filter(Boolean)); for (const { im } of W.meshes) im.castShadow = false;
+    return W.meshes;
+  }
   update(list, dt) {
-    const n = {}, no = {}; this.gearN = {}; this.gearSeen = new Set(); this.cockSeen = false;
+    const n = {}, nr = {}, no = {}; this.gearN = {}; this.gearSeen = new Set(); this.cockSeen = false; this._t0 = performance.now();
     for (const s of list) {
       const M = this.models[s.model || 'shuttle']; if (!M || this.hidden?.(s)) continue;
       if (M.ord) { const P = M.ord.pylons, gone = s.msl == null ? 0 : Math.max(0, P.length - s.msl); let k = no[s.model] || 0;       // (the first `gone` have left their pylons)
@@ -74,7 +86,9 @@ export class ShipView {
         for (let j = gone; j < P.length && k < MAX * P.length; j++, k++) { this._m.copy(this._r).multiply(this._t.makeTranslation(P[j].x - M.L.W / 2, P[j].y, P[j].z - M.L.D / 2)); for (const { im, tinted } of M.ord.ims) { im.setMatrixAt(k, this._m); if (tinted) im.setColorAt(k, this._c); } }
         no[s.model] = k; }
       if (this.cock?.id === s.id) { this.drawCockpit(M, s); continue; }       // (the ship you're flying, seen from its seat: drawn on its own, cut open ahead of you behind a windscreen) if (this.viewer && Math.hypot(s.c[0] - this.viewer[0], s.c[2] - this.viewer[2]) > 2400) continue;     // (too far to see)
-      const i = n[s.model || 'shuttle'] = (n[s.model || 'shuttle'] ?? 0); if (i >= MAX) continue;
+      const far = this.viewer ? Math.hypot(s.c[0] - this.viewer[0], s.c[1] - this.viewer[1], s.c[2] - this.viewer[2]) : 0, tier = far > TIERS[1][0] ? 1 : far > TIERS[0][0] ? 0 : -1;
+      const hull = (tier >= 0 && !this.damage?.has?.(s.id) && (this.farOf(M, tier) || (tier > 0 && this.farOf(M, 0)))) || M.hull, hk = hull === M.hull ? s.model || 'shuttle' : (s.model || 'shuttle') + '/' + (hull === M.far[0]?.meshes ? 0 : 1);
+      const i = n[hk] = (n[hk] ?? 0), ir = nr[s.model || 'shuttle'] = (nr[s.model || 'shuttle'] ?? 0); if (i >= MAX || ir >= MAX) continue;
       const { W, D } = M.L;
       this._e.set(-(s.pitch || 0), s.facing, s.roll || 0);
       this._m.compose(new THREE.Vector3(...s.c), this._q.setFromEuler(this._e), new THREE.Vector3(1, 1, 1)).multiply(new THREE.Matrix4().makeTranslation(-W / 2, 0, -D / 2));
@@ -84,11 +98,11 @@ export class ShipView {
       a += Math.max(-dt / 2.5, Math.min(dt / 2.5, (s.rampDown ? 1 : 0) - a)); this.anim.set(s.id, a);
       // a ship that's been hit is drawn from its own dented, scorched copy (render/damage.js); the rest share the instanced hulls
       if (!this.damage?.draw(s.id, this._m, performance.now() / 1000)) {
-        for (const { im, tinted } of M.hull) { im.setMatrixAt(i, this._m); if (tinted) im.setColorAt(i, this._c); }
+        for (const { im, tinted } of hull) { im.setMatrixAt(i, this._m); if (tinted) im.setColorAt(i, this._c); }
         const q = new THREE.Quaternion().slerp(M.raise, 1 - a), h = M.hinge;
         this._r.copy(this._m).multiply(new THREE.Matrix4().makeTranslation(h.x, h.y, h.z)).multiply(new THREE.Matrix4().makeRotationFromQuaternion(q)).multiply(new THREE.Matrix4().makeTranslation(-h.x, -h.y, -h.z));
-        for (const { im, tinted } of M.ramp) { im.setMatrixAt(i, this._r); if (tinted) im.setColorAt(i, this._c); }
-        n[s.model || 'shuttle']++;
+        for (const { im, tinted } of M.ramp) { im.setMatrixAt(ir, this._r); if (tinted) im.setColorAt(ir, this._c); }
+        n[hk]++; nr[s.model || 'shuttle']++;
       }
       // the gear: down on the ground, or when it's been asked for; up and stowed in the hull otherwise
       let g = this.gearAnim.get(s.id) ?? (s.gear ?? 1); g += Math.max(-dt / 2.2, Math.min(dt / 2.2, (s.gear ?? 1) - g)); this.gearAnim.set(s.id, g); this.gearSeen.add(s.id);
@@ -106,12 +120,10 @@ export class ShipView {
       }
     }
     if (!this.cockSeen) this.endCockpit();
-    for (const im of Object.values(this.gearParts)) { im.count = this.gearN[im.uuid] || 0; im.instanceMatrix.needsUpdate = true; }
+    for (const im of Object.values(this.gearParts)) { im.count = this.gearN[im.uuid] || 0; settle(im); }
     for (const id of [...this.gearAnim.keys()]) if (!this.gearSeen.has(id)) this.gearAnim.delete(id);
-    for (const [model, M] of Object.entries(this.models)) for (const { im, tinted } of [...M.hull, ...M.ramp]) {
-      im.count = n[model] || 0; im.instanceMatrix.needsUpdate = true; if (tinted && im.instanceColor) im.instanceColor.needsUpdate = true;
-    }
-    for (const [model, M] of Object.entries(this.models)) if (M.ord) for (const { im, tinted } of M.ord.ims) { im.count = no[model] || 0; im.instanceMatrix.needsUpdate = true; if (tinted && im.instanceColor) im.instanceColor.needsUpdate = true; }
+    const put = (list, c) => { for (const { im, tinted } of list) { im.count = c; settle(im); if (c && tinted && im.instanceColor) im.instanceColor.needsUpdate = true; } };
+    for (const [model, M] of Object.entries(this.models)) { put(M.hull, n[model] || 0); put(M.ramp, nr[model] || 0); if (M.far) M.far.forEach((W, t) => { if (W?.meshes) put(W.meshes, n[model + '/' + t] || 0); }); if (M.ord) put(M.ord.ims, no[model] || 0); }
   }
   rampOpen(id) { return (this.anim.get(id) ?? 1) > 0.98; }
   // The pilot's view (main.js cockpit view): whatever of the hull stands ahead of your eye is cut away, and a windscreen stands there instead,
