@@ -53,8 +53,8 @@ export class CityInteriors {
       const meshes = mb.build(); for (const m of meshes) { m.castShadow = true; m.receiveShadow = true; }
       if (pv) meshes.push(pv.build());
       this.group.add(...meshes);
-      this.world.addStructure(rec); this.cityView.hideTier(b.id, true);
-      this.live.set(id, { rec, meshes, pv }); built++;
+      this.world.addStructure(rec); b.live = true; this.cityView.hideTier(b.id, true);
+      this.live.set(id, { rec, meshes, pv, cb: b }); built++;
     }
     const lx = pos[0] - this.s.cx, lz = pos[2] - this.s.cz;
     for (const [id, L] of this.live) {
@@ -63,7 +63,7 @@ export class CityInteriors {
       const t = L.rec, [cu, cv] = c.toLocal(...this.s.toWorld((t.rect[0] + t.rect[2]) / 2, (t.rect[1] + t.rect[3]) / 2));
       if (Math.hypot(cu - u, cv - v) < FAR) continue;
       this.decor(L, null); for (const m of L.meshes) { this.group.remove(m); m.geometry?.dispose(); }
-      this.world.removeStructure(t); this.world.cols.delete(t.key); this.cityView.hideTier(id, false); this.live.delete(id);
+      this.world.removeStructure(t); this.world.cols.delete(t.key); L.cb.live = false; this.cityView.hideTier(id, false); this.live.delete(id);
     }
   }
 }

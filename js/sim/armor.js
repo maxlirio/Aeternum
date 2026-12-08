@@ -202,7 +202,7 @@ export class Armor {
       if (hit) I.hurt(t.M, 34 + Math.random() * 14, V.side, [tp[0] - V.pos[0], tp[2] - V.pos[2]]); }
     else if (hit) { I.int += 0.25; this.hooks.hitPlayer?.(Math.round(16 + Math.random() * 8), `a ${I.F.b.name} tank's machine gun`, V.pos); }
   }
-  sees(a, b) { const I = this.I; for (let k = 1; k < 8; k++) { const f = k / 8, x = a[0] + (b[0] - a[0]) * f, z = a[2] + (b[2] - a[2]) * f, y = a[1] + (b[1] - a[1]) * f; if (I.ground(x, z) > y - 0.2) return false; } return true; }
+  sees(a, b) { const I = this.I; for (let k = 1; k < 8; k++) { const f = k / 8, x = a[0] + (b[0] - a[0]) * f, z = a[2] + (b[2] - a[2]) * f, y = a[1] + (b[1] - a[1]) * f; if (I.ground(x, z) > y - 0.2) return false; } return I.citySees(a, b); }
 
   // ---- your tank: drive as you say, the turret after the point you're looking at, the guns when you fire them
   stepYours(V, dt) {

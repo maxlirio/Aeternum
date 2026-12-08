@@ -384,6 +384,30 @@ async function start(fresh) {
   cam.yaw = ctrl.facing;
   const roomLight = new THREE.PointLight(0xffe2c0, 0, 14, 1.6); scene.add(roomLight);
   const headLamp = new THREE.PointLight(0xfff0d8, 0, 9, 1.4); scene.add(headLamp);
+  // The lamp on your helmet: it comes on by itself as the light goes, and shines where you look. A real lamp on the brow (housing, lens, its
+  // mount), put on the head joint of whatever body you have; the light itself is a spot from it.
+  const helm = { light: new THREE.SpotLight(0xeaf2ff, 0, 60, 1.02, 1, 1.25), k: 0, body: null, lamp: null, lens: null, head: null };
+  helm.light.castShadow = false; scene.add(helm.light, helm.light.target);
+  function helmLamp(dt, dark) {
+    if (helm.body !== avatar.object) {      // (a new body: its head, and the lamp on it)
+      helm.body = avatar.object; helm.head = null; helm.lamp?.removeFromParent(); helm.lamp = null;
+      avatar.object.traverse(o => { if (!helm.head && o.isBone && /^head$/i.test(o.name)) helm.head = o; });
+      if (helm.head) { avatar.object.updateWorldMatrix(true, true);
+        const g = new THREE.Group(), dark = new THREE.MeshStandardMaterial({ color: 0x1b1d20, metalness: 0.6, roughness: 0.45 }), lensM = new THREE.MeshStandardMaterial({ color: 0xdfe8f2, emissive: 0xeaf2ff, emissiveIntensity: 0, roughness: 0.2 });
+        const house = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.025, 0.036, 14).rotateX(Math.PI / 2), dark), lens = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.017, 0.004, 14).rotateX(Math.PI / 2), lensM), mount = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.012, 0.03), dark), cell = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.02, 0.016), dark);
+        lens.position.z = 0.019; mount.position.set(0, -0.022, -0.008); cell.position.set(0, 0.004, -0.026); g.add(house, lens, mount, cell); for (const m of g.children) m.castShadow = true;
+        const bq = avatar.object.getWorldQuaternion(new THREE.Quaternion()), hq = helm.head.getWorldQuaternion(new THREE.Quaternion()), hp = helm.head.getWorldPosition(new THREE.Vector3());
+        const at = hp.clone().add(new THREE.Vector3(0, 0.218, 0.112).applyQuaternion(bq)); g.position.copy(helm.head.worldToLocal(at)); g.quaternion.copy(hq.invert().multiply(bq)); g.scale.setScalar(1 / (helm.head.getWorldScale(new THREE.Vector3()).x || 1));
+        helm.head.add(g); helm.lamp = g; helm.lens = lensM; }
+    }
+    const on = dark > 0.5 && avatar.object.visible && !(flight && cockpitView) && ctrl.mode !== 'pilot';
+    helm.k += ((on ? 1 : 0) - helm.k) * Math.min(1, dt * 5); const k = helm.k < 0.01 ? 0 : helm.k;
+    helm.light.intensity = 42 * k * THREE.MathUtils.smoothstep(dark, 0.5, 0.85); if (helm.lens) helm.lens.emissiveIntensity = 6 * k; if (!k) return;
+    const P = helm.lamp ? helm.lamp.getWorldPosition(new THREE.Vector3()) : new THREE.Vector3(...toRender(ctrl.pos[0], ctrl.pos[1] + 1.7, ctrl.pos[2])), cd = camera.getWorldDirection(new THREE.Vector3()), bf = new THREE.Vector3(0, 0, 1).applyQuaternion(avatar.object.getWorldQuaternion(new THREE.Quaternion()));
+    // (the way your head's turned: the way you look when that's ahead of you, the way you face when the view's swung round to look back at you)
+    const d = cd.dot(bf) > 0.15 ? cd : bf.setY(Math.max(-0.5, Math.min(0.3, cd.y))).normalize();
+    helm.light.position.copy(P).addScaledVector(d, 0.06); helm.light.target.position.copy(P).addScaledVector(d, 30).setY(P.y + d.y * 30 - 4);      // (dipped a little: the ground in front of you is what you need to see) helm.light.target.updateMatrixWorld();
+  }
   const lightPool = new LightPool(scene, 3); let lightTick = 0;      // (render/lightpool.js: three real point lights, shared out each frame among everything that asks for one)
   // ---- residents
   ui.loading('Waking the town…', 0.68); await tick();
@@ -2007,7 +2031,7 @@ async function start(fresh) {
   let aloft = false;      // (flying more than 300 m up: set each frame)
   const roughY = (x, z) => Math.max(rawHeight(planet, x, z), planet.seaLevel);      // (how high you are, flying: the land's own shape, which costs nothing; landY asks for the towns, rivers and roads round it)
   const battleY = heightCache(landY, 0.5), farY = heightCache(landY, 12, 400);      // (world/heightcache.js: what the battle stands on, and what its aircraft look ahead at)
-  const infantry = new Infantry({ ground: battleY, resolve: (x, z, y) => world.resolve(x, z, y + 0.05, 0.3, 1.7, true), hooks: { hitPlayer: (d, by, from) => hurtPlayer(d, by, from), hard: (o, d, far) => world.rayHard(o, d, far, 0.3, 0.5) } }), infantryView = new InfantryView(scene, root, planet, toRender);      // (sim/infantry.js: the war on foot along the same line)
+  const infantry = new Infantry({ ground: battleY, resolve: (x, z, y) => world.resolve(x, z, y + 0.05, 0.3, 1.7, true), hooks: { hitPlayer: (d, by, from) => hurtPlayer(d, by, from), hard: (o, d, far) => world.rayHard(o, d, far, 0.2, 0.5) } }), infantryView = new InfantryView(scene, root, planet, toRender);      // (sim/infantry.js: the war on foot along the same line)
   // what a hull drives on besides the land: the rocks lying about, and the rock standing out of a steep hillside
   const armorRocks = (x, z, R, fn) => { const f = q => fn({ x: q.x, z: q.z, r: q.r, g: q.g, top: q.top, flat: q.shape === 'slab' || q.deep !== undefined }); rocksNear(planet, x, z, R, f); ledgesNear(planet, x, z, R, f); };
   // everything else solid a hull meets: buildings, outposts, trees, cars and wrecks (the world's own collision, less the line's works and the hulls, which sim/armor.js does itself)
@@ -2077,6 +2101,7 @@ async function start(fresh) {
         for (let x = 1.6; x < b.w - 1.2; x += 6) { add(x, 0.85, [0, -1]); add(x, b.d - 0.85, [0, 1]); } for (let z = 3; z < b.d - 2.6; z += 6) { add(0.85, z, [-1, 0]); add(b.w - 0.85, z, [1, 0]); } } }
     return out; };
   // Can a man at a see a man at b past what's built (eye to chest)? Each building the line crosses: over its top, or (when one of them's inside it) out through a window
+  infantry.hooks.cityLos = (a, b) => world.citySight(a, b);
   { let lk = null, list = [];
     infantry.hooks.los = (a, b) => { const q = battleTown(); if (!q?.buildings) return true; if (lk !== q.key) { lk = q.key; list = q.buildings.filter(B => B.type !== 'ship').map(B => { const [x, z] = centreOfB(q, B); return { B, x, z, r: Math.hypot(B.w, B.d) / 2 + 0.2 }; }); }
       const ex = b[0] - a[0], ez = b[2] - a[2], L2 = ex * ex + ez * ez || 1e-9;
@@ -3222,6 +3247,7 @@ async function start(fresh) {
     const camW = [camera.position.x + origin[0], camera.position.y + origin[1], camera.position.z + origin[2]];
     const wx = params.has('weather') ? { ...weatherAt(planet, t), ...JSON.parse(params.get('weather')) } : weatherAt(planet, t);
     const skyState = sky.update(t, new THREE.Vector3(rp[0], rp[1], rp[2]), camera.position, wx, ctrl.pos[1] - altRef);
+    try { helmLamp(dt, 1 - skyState.day); } catch (e) { console.warn('helmet lamp', e); }
     if (cloudW && !flight && ctrl.pos[1] < cloudOf(planet).deck + 40) {      // fell off a deck, down into the clouds: you come round back on your town's deck, hurt
       const n = homeS.nodes[0], [fx, fz] = homeS.toWorld(n.u + 3, n.v + 3); ctrl.pos = [fx, homeS.h + 0.3, fz]; ctrl.vel = [0, 0, 0]; ride = null; ctrl.mode = 'walk';
       player.hp = Math.max(10, (player.hp ?? 100) - 45); store.touchPlayer(); ui.toast('You fell into the clouds. Someone fished you out with a skimmer: you wake back in town, bruised.', 'bad', 9000);

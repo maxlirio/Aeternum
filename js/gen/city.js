@@ -138,6 +138,18 @@ export function districtAt(city, u, v, i, j) {
 // A block: { i, j, rect, district, buildings: [{ id, style, tiers:[{ r:[u0,v0,u1,v1], y0, y1 }], crown?, label }],
 //            props: [{ k, u, v, y, rot, s? }], pads: [...], bridges: [{ r, y0, y1 }] }
 // Building heights are metres above the city ground (city.h + CURB).
+// What stands on a tower's top (drawn by render/city.js, solid in player/collision.js): its world's own form ('form0' its main, 'form1' its
+// second: gen/forms.js, scaled to the roof) on most of them, else the tower's own generic crown. → { kind, t (the top tier), s, w, d } or null
+export const CROWN_H = { spire: 0.35, pyramid: 0.12, dome: 0.5, ring: 0.18, antenna: 0.3, pad: 1, crown: 0.08, blade: 0.2, vault: 0.5 };
+export function crownOf(planet, B, bd) {
+  const seed = parseInt(bd.id.replace(/\D/g, '').slice(-6), 10) % 997 / 997 + (B.i * 31 + B.j * 17) % 13;
+  const t = bd.tiers.at(-1), w = t.r[2] - t.r[0], d = t.r[3] - t.r[1], s = Math.min(w, d), W = formsOf(planet);
+  const own = bd.crown !== 'vault' && bd.crown !== 'pad' && s > 8 && s < 70 && (seed % 1) < (bd.crown ? 0.75 : 0.35) ? (((seed * 7) % 1) < 0.7 ? 'form0' : 'form1') : null;
+  const kind = own && (own === 'form0' ? W.main : W.second).kind !== 'flat' ? own : bd.crown; if (!kind) return null;
+  return { kind, t, s, w, d, style: kind === 'form0' ? W.main : kind === 'form1' ? W.second : null };
+}
+// the style of a world's form as it's drawn on a 30 m roof (the crown is this, scaled)
+export const crownForm = (S, k) => ({ ...S, w: 30, d: 30, floors: 1, seed: 7 + k.length, j: 1, jt: 1, tone: 1 });
 export function cityBlock(city, i, j) {
   const m = cacheFor(city), key = i + ',' + j;
   let b = m.get(key);

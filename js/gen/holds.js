@@ -11,6 +11,7 @@
 import { STYLES, blocksNear, CURB } from './city.js';
 import { sitesNear } from './outposts.js';
 import { towerOf } from './towers.js';
+import { formLip, formLipOut } from './formshape.js';
 
 export { MAX_GAP };
 export const STEP_A = 0.45;       // spacing of holds along a row (m)
@@ -131,8 +132,9 @@ function makeTownFace(world, b, side) {
     }
     rows.push(...spans.values());
   }
-  rows.push({ y: F * H + 0.7, kind: 'top' });    // the parapet
-  const f = { key: `t:${b.key}:${side}`, o: toW(...def.o), t: dir(...def.t), n: dir(...def.n), w: def.L, y0: base, y1: base + F * H + 0.7, town: b, label: b.owner,
+  const fd = world.formDef?.(b), lip = fd ? formLip(fd.F) : 0.7;     // (a building with a form has no parapet: its coping, and the form on it)
+  rows.push({ y: F * H + lip, kind: 'top' });    // the parapet
+  const f = { key: `t:${b.key}:${side}`, o: toW(...def.o), t: dir(...def.t), n: dir(...def.n), w: def.L, y0: base, y1: base + F * H + lip, town: b, formed: !!fd, topOut: fd ? formLipOut(fd.F) : 0, label: b.owner,
     rows: fill(rows).map(r => ({ ...r, y: base + r.y })) };
   { const clear = []; f.openings = []; for (const wl of plan.walls) if (wl.exterior && wl.side === def.sd) for (const o of wl.openings) { const a0 = Math.min(lat(o.a), lat(o.b)), a1 = Math.max(lat(o.a), lat(o.b)); clear.push([a0, a1]); f.openings.push({ a0, a1, y0: base + wl.k * H + o.y0, y1: base + wl.k * H + o.y1, door: o.kind !== 'window' }); } f.pipes = pipesOf(f, 0, clear); }
   f.next = () => townFace(world, b, (side + 1) % 4);
@@ -257,7 +259,7 @@ export function holdsNear(world, f, a, y, ra, ry, fn) {
     for (const h of at) {
       if (sp && !sp.some(([s0, s1]) => h >= s0 + 0.07 && h <= s1 - 0.07)) continue;      // (a sill is only under its window)
       if (row.kind === 'top' && h > CORNER_BAND + ins && h < f.w - CORNER_BAND - ins) continue;      // (the top is reached only from the corner)
-      const p = pointOn(f, h, row.y, -ins), n = f.n;
+      const p = pointOn(f, h, row.y, row.kind === 'top' ? (f.topOut || 0) - ins : -ins), n = f.n;
       if (!f.tower && row.kind !== 'top' && row.kind !== 'ground') { if (world.solidAt(p[0] + n[0] * 0.32, row.y + 0.15, p[2] + n[1] * 0.32, 0.05)) continue; }   // someone else's wall is in the way
       fn({ p, n, a: h, y: row.y, kind: row.kind, face: f });
     }
@@ -270,7 +272,7 @@ export function holdsNear(world, f, a, y, ra, ry, fn) {
     for (const h of [ins + 0.05, f.w - ins - 0.05]) {
       if (Math.abs(h - a) > ra) continue;
       const p = pointOn(f, h, hy, -ins), n = f.n;
-      if (!f.tower && world.solidAt(p[0] + n[0] * 0.32, hy + 0.15, p[2] + n[1] * 0.32, 0.05)) continue;
+      if (!f.tower && !(f.formed && hy > f.y1 - 0.5) && world.solidAt(p[0] + n[0] * 0.32, hy + 0.15, p[2] + n[1] * 0.32, 0.05)) continue;      // (under its own coping isn't in anyone's way)
       fn({ p, n, a: h, y: hy, kind: 'corner', face: f });
     }
     // beside the arris, a foot pressed flat on the wall (a smear: nothing a hand can take, but a climber on an arete keeps the far foot there,

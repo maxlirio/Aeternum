@@ -14,18 +14,37 @@ import { towerOf } from '../gen/towers.js';
 import { deckAt, railHold } from '../gen/surface.js';
 import { sitesNear } from '../gen/outposts.js';
 import { hulkPush, hulkTop, hulkSolid } from '../gen/hulk.js';
-import { getCity, blocksNear, CURB, bridgesOf, cityBlock as cityBlockOf } from '../gen/city.js';
+import { formFor } from '../gen/forms.js';
+import { formShape, formKey, formReach, groundIn, ceilIn, solidIn, pushIn, rayIn } from '../gen/formshape.js';
+import { getCity, blocksNear, CURB, bridgesOf, cityBlock as cityBlockOf, crownOf, crownForm, CROWN_H } from '../gen/city.js';
 
 const inBox = (b, u, v, m = 0) => b[6] ? Math.hypot(u - (b[0] + b[2]) / 2, v - (b[1] + b[3]) / 2) <= (b[2] - b[0]) / 2 + m : u >= b[0] - m && u <= b[2] + m && v >= b[1] - m && v <= b[3] + m;
 // The megacity's solids as city-local boxes [u0, v0, u1, v1, y0, y1] (absolute heights):
 // every building tier, each block's kerb slab, the landing pads. Cached on the block.
-function cityBoxes(c, B) {
+function cityBoxes(c, B, planet) {
   if (B.col) return B.col;
   const base = c.h + CURB, out = [];
+  // what crowns each tower (gen/city.js crownOf): the generic ones as boxes and rounds that follow their shape in slices; a world's own form
+  // as that form's shape (gen/formshape.js), scaled to the roof (B.crowns, asked like a town building's)
+  B.crowns = [];
+  if (planet) for (const b of B.buildings) { const K = crownOf(planet, B, b); if (!K) continue; const { kind, t, s, w, d } = K, cu = (t.r[0] + t.r[2]) / 2, cv = (t.r[1] + t.r[3]) / 2, y = base + t.y1;
+    if (K.style) { B.crowns.push({ cu, cv, y, k: s / 30, F: crownForm(K.style, kind), G: undefined }); continue; }
+    const h = Math.max(1, s * CROWN_H[kind] * (kind === 'antenna' ? 3 : 1) + (kind === 'spire' ? s * 0.6 : 0)), sl = (f0, f1, r, round = 1, rv = r) => out.push([cu - r * (round ? s : w), cv - rv * (round ? s : d), cu + r * (round ? s : w), cv + rv * (round ? s : d), y + h * f0, y + h * f1, round]);
+    if (kind === 'spire') for (let i = 0; i < 5; i++) sl(i / 5, (i + 1) / 5, 0.42 * (1 - (i + 0.35) / 5));
+    else if (kind === 'pyramid') for (let i = 0; i < 4; i++) { const r = 0.5 * (1 - (i + 0.35) / 4); out.push([cu - r * s, cv - r * s, cu + r * s, cv + r * s, y + h * i / 4, y + h * (i + 1) / 4, 0]); }
+    else if (kind === 'dome') for (let i = 0; i < 4; i++) sl(i / 4, (i + 1) / 4, 0.5 * Math.sqrt(1 - ((i + 0.3) / 4) ** 2));
+    else if (kind === 'ring') sl(0.5 - Math.min(0.5, 0.06 * s / h), 0.5 + Math.min(0.5, 0.06 * s / h), 0.47);
+    else if (kind === 'antenna') sl(0, 1, 0.05);
+    else if (kind === 'pad') sl(0, 0.06, 0.6);
+    else if (kind === 'crown') sl(0, 1, 0.47);
+    else if (kind === 'blade') out.push([cu - 0.06 * s, cv - 0.35 * s, cu + 0.06 * s, cv + 0.35 * s, y, y + h, 0]);
+    else if (kind === 'vault') { out.push([t.r[0], t.r[1], t.r[2], t.r[3], y, y + h * 0.3, 0]); out.push([cu - w * 0.36, cv - d * 0.36, cu + w * 0.36, cv + d * 0.36, y + h * 0.3, y + h * 0.5, 0]); }
+  }
   if (B.district) out.push([...B.rect, c.h - 1, base]);
   for (const b of B.buildings) for (const t of b.tiers) {
-    if (b.enter && t === b.tiers[0] && b.real !== null) continue;      // walk-in buildings are structures of their own (world/cityreal.js)
-    out.push([...t.r, base + t.y0, base + t.y1, t.shape ? 1 : 0]);    // [6] = 1: round (the circle in the rect)
+    // a walk-in building is a structure of its own while you're near it (world/cityreal.js: its walls, its doors); till then, and once you've
+    // gone, its box stands for it like any other's, so nothing is seen or shot through it from a street away ([7]: the building, live or not)
+    out.push([...t.r, base + t.y0, base + t.y1, t.shape ? 1 : 0, b.enter && t === b.tiers[0] ? b : null]);    // [6] = 1: round (the circle in the rect)
   }
   for (const p of B.pads) out.push([...p.r, base + p.y - 1.2, base + p.y]);
   // skybridges (owned by this block or sent across from the blocks before it): deck, glass sides, roof
@@ -41,6 +60,7 @@ function cityBoxes(c, B) {
 export const STEP = 0.5;
 const SPACE = 20000;    // above this, nothing on the ground is worth asking about: you go by too fast
 const GRID = 16;
+const REACH = 7;        // how far past its walls a building's form can stand (gen/forms.js: a cap's rim, an eave, a horn): it's looked for this far out
 
 export class CollisionWorld {
   constructor(planet, s, doorPassable) {
@@ -53,19 +73,20 @@ export class CollisionWorld {
     this.owner = new WeakMap();  // building -> the town whose frame it's in (not there: this.s)
     this.towns = new Map();      // other town -> its own grid, made when first needed
     this.loose = [];             // another town's ship, which can be anywhere: [{ b, x, z, r }]
-    for (const b of s.buildings) this.index(b, true);
+    this.formed = new WeakSet();   // the buildings of towns: the ones their world's form stands on
+    for (const b of s.buildings) { this.formed.add(b); this.index(b, true); }
   }
   townOf(b) { return this.owner.get(b) || this.s; }
   gridAt(x, z) {                 // the other town whose ground this is, if any
     const q = settlementNear(this.planet, x, z); if (!q || q === this.s) return null;
     let T = this.towns.get(q);
-    if (!T) { this.towns.set(q, T = { s: q, grid: new Map() }); for (const b of q.buildings) { this.owner.set(b, q); this.index(b, true, T.grid); } }
+    if (!T) { this.towns.set(q, T = { s: q, grid: new Map() }); for (const b of q.buildings) { this.owner.set(b, q); this.formed.add(b); this.index(b, true, T.grid); } }
     return T;
   }
   index(b, add, grid = this.grid) {
     const [x0, z0, x1, z1] = b.rect;
-    for (let gx = Math.floor((x0 - 1) / GRID); gx <= Math.floor((x1 + 1) / GRID); gx++)
-      for (let gz = Math.floor((z0 - 1) / GRID); gz <= Math.floor((z1 + 1) / GRID); gz++) {
+    for (let gx = Math.floor((x0 - REACH) / GRID); gx <= Math.floor((x1 + REACH) / GRID); gx++)
+      for (let gz = Math.floor((z0 - REACH) / GRID); gz <= Math.floor((z1 + REACH) / GRID); gz++) {
         const k = gx + ',' + gz, cell = grid.get(k) || grid.set(k, []).get(k);
         if (add) cell.push(b); else { const i = cell.indexOf(b); if (i >= 0) cell.splice(i, 1); }
       }
@@ -99,6 +120,48 @@ export class CollisionWorld {
     const s = this.townOf(b); return [u * s.cos - v * s.sin, u * s.sin + v * s.cos];
   }
 
+  // The form that stands on a building (gen/forms.js: a dome, turrets, a spire, a cap, tiers of eaves), as render/forms.js draws it: a town's
+  // building by its world, a country one by its design. → { F, top, door } or null (a plain box; a ship; a ring; a megacity's walk-in block)
+  formDef(b) {
+    if (b._fd !== undefined) return b._fd; let fd = null;
+    try { const plan = b.plan || buildingPlan(this.planet, this.townOf(b), b), dr = plan.doors[plan.entrance], door = dr ? { x: dr.x, w: dr.width } : { x: plan.w / 2, w: 1.2 };
+      if (b.design) { if (b.design.form) fd = { F: b.design.form, top: b.design.h, door }; }
+      else if (this.formed.has(b) && !b.skin && this.planet) { const F = formFor(this.planet, b.key, b.type, plan.w, plan.d, plan.F); if (F) fd = { F, top: plan.F * plan.H, door }; }
+    } catch { fd = null; }
+    if (fd) fd.reach = formReach(fd.F);
+    Object.defineProperty(b, '_fd', { value: fd, writable: true, enumerable: false }); return fd;
+  }
+  // its shape (gen/formshape.js) when the point (building-local) is near enough for it to matter; null otherwise, and for a building burnt or brought down
+  formAt(b, lx, lz, m = 0) {
+    const fd = this.formDef(b); if (!fd) return null; const R = fd.reach + m; if (lx < -R || lz < -R || lx > b.w + R || lz > b.d + R) return null;
+    if (this.colliders(b).noForm) return null;
+    return formShape(fd.F, fd.top, fd.door, fd.key ||= formKey(fd.F, fd.top, fd.door));      // (kept by gen/formshape.js, the ones lately used: not here, or a flight over a hundred towns would keep every roof it passed)
+  }
+  // The first of any building's form a ray from o along d (unit, world) meets within far. → { t, p, n, b } or null. (What a hand finds: player/moves.js FormClimb)
+  formRay(o, d, far) {
+    let best = null; const seen = new Set();
+    for (const f of [0, 0.5, 1]) for (const b of this.near(o[0] + d[0] * far * f, o[2] + d[2] * far * f)) { if (seen.has(b)) continue; seen.add(b);
+      const [lx, lz] = this.toB(b, o[0], o[2]), G = this.formAt(b, lx, lz, far); if (!G) continue;
+      const [ex, ez] = this.toB(b, o[0] + d[0], o[2] + d[2]), h = rayIn(G, [lx, o[1] - this.baseOf(b), lz], [ex - lx, d[1], ez - lz], best ? best.t : far); if (!h) continue;
+      const [nx, nz] = this.fromBVec(b, h.n[0], h.n[2]); best = { t: h.t, p: [o[0] + d[0] * h.t, o[1] + d[1] * h.t, o[2] + d[2] * h.t], n: [nx, h.n[1], nz], b }; }
+    return best;
+  }
+  // What a climber on a form meets along a ray: the form itself, or the plain wall of the building it stands on (a foot goes on that; a hand
+  // wants the form). → { t, p, n, b, form } or null
+  surfRay(o, d, far) {
+    if (!this.s || !this.grid) return null;      // (a world with no towns in it)
+    let best = this.formRay(o, d, far); if (best) best.form = true;
+    const seen = new Set();
+    for (const f of [0, 1]) for (const b of this.near(o[0] + d[0] * far * f, o[2] + d[2] * far * f)) { if (seen.has(b) || !this.formDef(b)) continue; seen.add(b);
+      const [lx, lz] = this.toB(b, o[0], o[2]), [ex, ez] = this.toB(b, o[0] + d[0], o[2] + d[2]), dl = [ex - lx, d[1], ez - lz], ol = [lx, o[1] - this.baseOf(b), lz];
+      for (const w of this.colliders(b).walls) { let t0 = 0, t1 = best ? best.t : far, ax = -1, sg = 0, ok = true;
+        for (const [k, lo, hi] of [[0, w[0], w[2]], [1, w[4], w[5]], [2, w[1], w[3]]]) { if (Math.abs(dl[k]) < 1e-9) { if (ol[k] < lo || ol[k] > hi) { ok = false; break; } continue; }
+          let u0 = (lo - ol[k]) / dl[k], u1 = (hi - ol[k]) / dl[k], g = -1; if (u0 > u1) { [u0, u1] = [u1, u0]; g = 1; } if (u0 > t0) { t0 = u0; ax = k; sg = g; } if (u1 < t1) t1 = u1; if (t0 > t1) { ok = false; break; } }
+        if (!ok || ax < 0) continue; const nl = [0, 0, 0]; nl[ax] = sg; const [nx, nz] = this.fromBVec(b, nl[0], nl[2]);
+        const hx = ol[0] + dl[0] * t0, hz = ol[2] + dl[2] * t0, arris = Math.min(Math.hypot(hx, hz), Math.hypot(hx - b.w, hz), Math.hypot(hx, hz - b.d), Math.hypot(hx - b.w, hz - b.d)) < 0.5;      // (by the building's corner: an edge a hand can take)
+        best = { t: t0, p: [o[0] + d[0] * t0, o[1] + d[1] * t0, o[2] + d[2] * t0], n: [nx, nl[1], nz], b, form: false, arris }; } }
+    return best;
+  }
   // a town's buildings rebuilt from their plans (it's been burnt since: sim/planetwar.js)
   forget(s) { for (const b of s.buildings || []) this.cols.delete(b.key); }
   colliders(b) {
@@ -127,7 +190,7 @@ export class CollisionWorld {
         add(cur, o.a, -1); if (o.door !== -2) add(o.a, o.b, o.door); cur = o.b;
       }
       add(cur, a1, -1);
-      if (wl.exterior && wl.k === plan.F - 1 && !b.footing && low == null && !HL) { // roof parapet
+      if (wl.exterior && wl.k === plan.F - 1 && !b.footing && low == null && !HL && !this.formDef(b)) { // roof parapet (a building with a form has its form up there)
         const top = plan.F * plan.H;
         walls.push(alongX ? [a0, cc - t, a1, cc + t, top, top + 0.7, -1] : [cc - t, a0, cc + t, a1, top, top + 0.7, -1]);
       }
@@ -139,7 +202,7 @@ export class CollisionWorld {
     // window openings (a round goes through one where a wall would stop it): [x0, z0, x1, z1, y0, y1], building-local, with the wall and the opening they are
     const wins = [];
     for (let wi = 0; wi < plan.walls.length; wi++) { const wl = plan.walls[wi], alongX = wl.z0 === wl.z1, t = wl.t / 2 + 0.06, cc = alongX ? wl.z0 : wl.x0; for (const o of wl.openings) if (o.kind === 'window' && wl.y0 + o.y1 <= (low ?? 1e9) && !(HL && (out('w' + wi + ':' + cellOf(S.walls[wi].cuts, (o.a + o.b) / 2) + ':0') || out('w' + wi + ':' + cellOf(S.walls[wi].cuts, (o.a + o.b) / 2) + ':1')))) wins.push(alongX ? [o.a, cc - t, o.b, cc + t, wl.y0 + o.y0, wl.y0 + o.y1, wl, o] : [cc - t, o.a, cc + t, o.b, wl.y0 + o.y0, wl.y0 + o.y1, wl, o]); }
-    c = { b, plan, walls, props, soft, wins };
+    c = { b, plan, walls, props, soft, wins, noForm: low != null || !!HL?.flat };
     this.cols.set(b.key, c);
     return c;
   }
@@ -149,7 +212,25 @@ export class CollisionWorld {
     const c = this.city;
     if (Math.abs(x - c.cx) > c.R + 400 || Math.abs(z - c.cz) > c.R + 400) return;
     const [u, v] = c.toLocal(x, z);
-    blocksNear(c, u, v, r, B => { for (const box of cityBoxes(c, B)) if (u > box[0] - r && u < box[2] + r && v > box[1] - r && v < box[3] + r) fn(box, u, v); });
+    blocksNear(c, u, v, r, B => { for (const box of cityBoxes(c, B, this.planet)) if (!box[7]?.live && u > box[0] - r && u < box[2] + r && v > box[1] - r && v < box[3] + r) fn(box, u, v); });
+  }
+  // The megacity's form crowns near (x, z): fn(G (the shape, in its own 30 m frame), lx, lz (the point in that frame), K (the crown: y its foot, k its scale))
+  crownNear(x, z, r, fn, y = Infinity) {
+    const c = this.city; if (!c || y < c.h + 6 || Math.abs(x - c.cx) > c.R + 400 || Math.abs(z - c.cz) > c.R + 400) return;      // (y: how high what's asking reaches; nothing's crowned lower than that)
+    const [u, v] = c.toLocal(x, z);
+    blocksNear(c, u, v, r + 12, B => { cityBoxes(c, B, this.planet); for (const K of B.crowns) { const m = K.k * 26 + r; if (Math.abs(u - K.cu) > m || Math.abs(v - K.cv) > m) continue;
+      if (K.G === undefined) K.G = formShape(K.F, 0, { x: 15, w: 2 }); if (K.G) fn(K.G, (u - K.cu) / K.k + 15, (v - K.cv) / K.k + 15, K); } });
+  }
+  // Is the line from a to b (world points) clear of the megacity's buildings? Sampled every 2 m (nothing there is narrower); the walk-in ones near
+  // you, which are real walls with windows and doors, are asked as structures.
+  citySight(a, b) {
+    const c = this.city; if (!c || Math.abs(a[0] - c.cx) > c.R + 400 || Math.abs(a[2] - c.cz) > c.R + 400) return true;
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), n = Math.max(2, Math.ceil(L / 2));
+    for (let i = 1; i < n; i++) { const f = i / n, x = a[0] + (b[0] - a[0]) * f, y = a[1] + (b[1] - a[1]) * f, z = a[2] + (b[2] - a[2]) * f; let hit = false;
+      this.cityNear(x, z, 0, (box, u, v) => { if (!hit && y > box[4] && y < box[5] && inBox(box, u, v)) hit = true; }); if (hit) return false; }
+    const d = [(b[0] - a[0]) / L, (b[1] - a[1]) / L, (b[2] - a[2]) / L];
+    for (let t = 0.4; t < L - 0.3; t += 0.2) if (this.solidAt(a[0] + d[0] * t, a[1] + d[1] * t, a[2] + d[2] * t, 0.02, false)) return false;
+    return true;
   }
   inside(b, lx, lz, m = 0) { return lx >= -m && lz >= -m && lx <= b.w + m && lz <= b.d + m; }
 
@@ -165,12 +246,14 @@ export class CollisionWorld {
     if (this.carBoxes) for (const V of this.carBoxes) { if (!V.roof || Math.abs(x - V.x) > V.reach || Math.abs(z - V.z) > V.reach) continue; const dx = x - V.x, dz = z - V.z, top = V.y + V.h; if (top <= yFeet + STEP && top > best && Math.abs(dx * V.fx + dz * V.fz) < V.hl && Math.abs(dx * V.fz - dz * V.fx) < V.hw) { best = top; where = { car: true, roof: true, V }; } }
     if (this.flora) sitesNear(this.planet, x, z, 6, S => { if (Math.abs(S.x - x) > S.clear + 60 || Math.abs(S.z - z) > S.clear + 60) return; for (const it of S.items) { if (!/watchtower/.test(it.k) || Math.abs(it.x - x) > 4 || Math.abs(it.z - z) > 4) continue; const T = towerOf(this.planet, it); if (!T?.deck) continue; const top = it.y + T.deck.y, c = Math.cos(it.rot || 0), s = Math.sin(it.rot || 0), dx = x - it.x, dz = z - it.z; if (top <= yFeet + STEP && top > best && Math.abs(dx * c - dz * s) < T.deck.half && Math.abs(dx * s + dz * c) < T.deck.half) { best = top; where = { deck: true, roof: true }; } } });
     this.cityNear(x, z, 0, (box, u, v) => { if (box[5] <= yFeet + STEP && box[5] > best && inBox(box, u, v)) { best = box[5]; where = { city: true, roof: box[5] - box[4] > 2 }; } });
+    this.crownNear(x, z, 0, (G, lx, lz, K) => { const h = K.y + K.k * groundIn(G, lx, lz, (yFeet + STEP - K.y) / K.k); if (h > best) { best = h; where = { city: true, roof: true, form: true }; } }, yFeet + STEP);
     // the tops of the stones: stood on as the land is (no where: steep is steep, on stone as on a hillside)
     let rock = null;
     if (this.flora) { const on = q => { if (q.g + q.top <= best) return; const h = rockSurface(q, x, z); if (h > best && h <= yFeet + STEP) { best = h; rock = q; } }; rocksNear(this.planet, x, z, 0, on); ledgesNear(this.planet, x, z, 0, on); }
     if (this.hulks) for (const H of this.hulks) { const h = hulkTop(H, x, z, yFeet + STEP); if (h > best) { best = h; where = { hulk: true }; rock = null; } }      // (stood on, as it lies)
     for (const b of this.near(x, z)) {
       const [lx, lz] = this.toB(b, x, z);
+      { const G = this.formAt(b, lx, lz); if (G) { const h = this.baseOf(b) + groundIn(G, lx, lz, yFeet - this.baseOf(b) + STEP); if (h > best) { best = h; where = { b, k: this.colliders(b).plan.F - 1, roof: true, form: true }; } } }      // (on its form: a dome's shoulder, a tier of eaves, a ziggurat's step)
       if (!this.inside(b, lx, lz, 0.05)) continue;
       const { plan } = this.colliders(b);
       const ly = yFeet - this.baseOf(b);
@@ -207,8 +290,10 @@ export class CollisionWorld {
     if (yFeet > SPACE) return Infinity;
     let c = Infinity;
     this.cityNear(x, z, 0, (box, u, v) => { if (box[4] >= yFeet + 0.3 && inBox(box, u, v)) c = Math.min(c, box[4]); });
+    this.crownNear(x, z, 0, (G, lx, lz, K) => { c = Math.min(c, K.y + K.k * ceilIn(G, lx, lz, (yFeet + 0.3 - K.y) / K.k)); }, yFeet + 3);
     for (const b of this.near(x, z)) {
       const [lx, lz] = this.toB(b, x, z);
+      { const G = this.formAt(b, lx, lz); if (G) c = Math.min(c, this.baseOf(b) + ceilIn(G, lx, lz, yFeet - this.baseOf(b) + 0.3)); }
       if (!this.inside(b, lx, lz)) continue;
       const { plan } = this.colliders(b);
       const ly = yFeet - this.baseOf(b);
@@ -245,6 +330,7 @@ export class CollisionWorld {
         else { const d = Math.sqrt(d2); pu = du / d * (r - d); pv = dv / d * (r - d); }
         x += pu * C.cos - pv * C.sin; z += pu * C.sin + pv * C.cos; moved = true;
       });
+      this.crownNear(x, z, r, (G, lx, lz, K) => { const q = pushIn(G, lx, lz, r / K.k, (yFeet + STEP + 0.06 - K.y) / K.k, (yFeet + h - K.y) / K.k); if (!q) return; const pu = q[0] * K.k, pv = q[1] * K.k; x += pu * C.cos - pv * C.sin; z += pu * C.sin + pv * C.cos; moved = true; }, yFeet + h);
       // vehicles standing or passing: their own boxes, turned with them (set each frame by main.js; empty while you're driving one)
       if (this.carBoxes) for (const V of this.carBoxes) {
         const dx = x - V.x, dz = z - V.z; if (Math.abs(dx) > V.reach + r || Math.abs(dz) > V.reach + r || yFeet > V.y + V.h - 0.12 || yFeet + h < V.y) continue;
@@ -266,6 +352,7 @@ export class CollisionWorld {
       }
       for (const b of this.near(x, z)) {
         let [lx, lz] = this.toB(b, x, z);
+        { const G = this.formAt(b, lx, lz, r); if (G) { const ly = yFeet - this.baseOf(b), q = pushIn(G, lx, lz, r, ly + STEP + 0.06, ly + h); if (q) { lx += q[0]; lz += q[1]; const [wx, wz] = this.fromBVec(b, q[0], q[1]); x += wx; z += wz; moved = true; } } }      // (its form: turrets, piers, a dome's side, an eave at head height)
         if (!this.inside(b, lx, lz, r + 0.5)) continue;
         const c = this.colliders(b), ly = yFeet - this.baseOf(b);
         const test = (box, isDoor) => {
@@ -376,9 +463,11 @@ export class CollisionWorld {
     if (ground && y < surfaceHeight(this.planet, x, z) + 0.15) return true;
     let hit = false;
     this.cityNear(x, z, pad, (box, u, v) => { if (!hit && y > box[4] - pad && y < box[5] + pad && inBox(box, u, v, pad)) hit = true; });
+    if (!hit && pad <= 2) this.crownNear(x, z, pad, (G, lx, lz, K) => { if (!hit && solidIn(G, lx, (y - K.y) / K.k, lz, Math.min(pad, 0.1) / K.k)) hit = true; }, y + pad);
     if (hit) return true;
     for (const b of this.near(x, z)) {
       const [lx, lz] = this.toB(b, x, z);
+      if (pad <= 2) { const G = this.formAt(b, lx, lz, pad); if (G && solidIn(G, lx, y - this.baseOf(b), lz, Math.min(pad, 0.1))) return true; }      // (not for a craft asking what's within 8 m of where it's going: the building itself answers that)
       if (!this.inside(b, lx, lz, pad + 0.5)) continue;
       const c = this.colliders(b), ly = y - this.baseOf(b);
       if (pad < 0.05 && c.wins.some(w => ly > w[4] && ly < w[5] && lx > w[0] && lx < w[2] && lz > w[1] && lz < w[3])) continue;      // (a point in a window opening: a round's way through)

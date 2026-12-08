@@ -177,6 +177,9 @@ const FORM = {
         return [cx + X * (hx + (ex - hx) * u), y + rise * (1 - u) * (1 - u) * 1.0 - 0.15 + up * corner * u * u * u + lift, cz + Z * (hz + (ez - hz) * u)]; };
       O.param('roof', f(0.22), S(6), S(48), true); O.param('dark', f(0), S(4), S(48));
       O.param('trim', (u, v) => { const p = f(0)(1, v); return [p[0], p[1] + u * 0.22, p[2]]; }, 1, S(48), true);
+      O.box('wall', cx - hx, y, cz - hz, cx + hx, y + rise + 0.05, cz + hz);      // (the storey's walls carried up behind the roof to its crest: nothing open under it)
+      // the roof's crest carried in level to the storey that stands on it (over the last, closed right across): a walk round each tier
+      { const g = f(0.22), last = k === tiers - 1, to = last ? 0 : 0.7; O.param('roof', (u, v) => { const p = g(0, v), q = 1 - u * (1 - to); return [cx + (p[0] - cx) * q, p[1], cz + (p[2] - cz) * q]; }, last ? 2 : 1, S(48)); }
       const nh = 1.7 + 0.6 * tall; hx *= 0.72; hz *= 0.72; const yb = y + rise - 0.2;
       if (k < tiers - 1) { O.box('wall', cx - hx, yb, cz - hz, cx + hx, yb + nh, cz + hz); for (const s of [-1, 1]) { O.poly('glass', [[cx - hx * 0.6, yb + 0.5, cz + s * (hz + 0.02)], [cx + hx * 0.6, yb + 0.5, cz + s * (hz + 0.02)], [cx + hx * 0.6, yb + nh - 0.35, cz + s * (hz + 0.02)], [cx - hx * 0.6, yb + nh - 0.35, cz + s * (hz + 0.02)]][s > 0 ? 'slice' : 'reverse']()); } y = yb + nh; }
       else { y = yb; }
@@ -247,6 +250,7 @@ const FORM = {
     const b = m * 0.8, H = (w + d) * 0.45 * tall + 6, tw = F.twist * Math.PI;
     const f = (u, v) => { const a = v * TAU + tw * u, k = b * (1 - 0.55 * u), c = Math.cos(a - tw * u), s = Math.sin(a - tw * u), X = sq(c, 6) * k, Z = sq(s, 6) * k, ca = Math.cos(tw * u), sa = Math.sin(tw * u); return [cx + X * ca - Z * sa, top + u * H, cz + X * sa + Z * ca]; };
     O.param('roof', f, S(24), S(36));
+    { const ring = []; for (let i = 0; i < 24; i++) ring.push(f(1, i / 24)); O.poly('roof', ring.reverse()); }      // (its top closed: a deck under the mast)
     for (let y = 3; y < H - 1; y += 3.2) { const u = y / H; O.param('glass', (q, v) => { const p = f(u + q * 1.6 / H, v), dx = p[0] - cx, dz = p[2] - cz, l = Math.hypot(dx, dz) || 1; return [p[0] + dx / l * 0.1, p[1], p[2] + dz / l * 0.1]; }, 1, S(36)); }
     O.lathe('metal', cx, cz, [[b * 0.4, top + H - 0.1], [b * 0.3, top + H + 0.3], [0.06, top + H + 0.4], [0.03, top + H + 4], [0, top + H + 4.1]], 10);
   },

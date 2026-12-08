@@ -390,11 +390,15 @@ export class Infantry {
   near(p, q) { return Math.hypot(p[0] - q[0], p[2] - q[2]); }
   // the ground in the way? sampled along the line at chest height
   sees(a, b, Ma = null, Mb = null) { for (let k = 1; k < 6; k++) { const f = k / 6, x = a[0] + (b[0] - a[0]) * f, z = a[2] + (b[2] - a[2]) * f, y = a[1] + 1.4 + (b[1] - a[1]) * f; if (this.ground(x, z) > y - 0.3) return false; }
+    if (!this.town && this.hooks.cityLos) return this.citySees([a[0], a[1] + 1.4, a[2]], [b[0], b[1] + 1.15, b[2]]);      // (among the megacity's towers: they're in the way)
     if (!this.town || !this.hooks.los) return true;
     // in a town, what's built is in the way too (hooks.los: eye to chest past its buildings, through a window or over a roof); asked once for each pair of places
     const q = Math.round, k = q(a[0]) + ',' + q(a[1] * 0.6) + ',' + q(a[2]) + (Ma?.post ? 'p' + Ma.post.id : '') + '|' + q(b[0]) + ',' + q(b[1] * 0.6) + ',' + q(b[2]) + (Mb?.post ? 'p' + Mb.post.id : ''); let v = this.losMemo.get(k);
     if (v === undefined) { if (this.losMemo.size > 60000) this.losMemo.clear(); v = !!this.hooks.los([a[0], a[1] + 1.4, a[2]], [b[0], b[1] + 1.15, b[2]]); this.losMemo.set(k, v); }
     return v; }
+  // past the megacity's buildings (hooks.cityLos: point to point); asked once for each pair of places
+  citySees(a, b) { if (!this.hooks.cityLos) return true; const q = Math.round, k = 'c' + q(a[0]) + ',' + q(a[1]) + ',' + q(a[2]) + '|' + q(b[0]) + ',' + q(b[1]) + ',' + q(b[2]); let v = (this.losMemo ??= new Map()).get(k);
+    if (v === undefined) { if (this.losMemo.size > 60000) this.losMemo.clear(); v = !!this.hooks.cityLos(a, b); this.losMemo.set(k, v); } return v; }
   // the next corner on his way through the streets to g (g itself once it's in plain sight); the way's found again when what he's going for changes, and every few seconds
   navNext(M, g, dt) {
     const [a0, s0] = this.local(M.pos), [a1, s1] = this.local(g); M.pathT -= dt;

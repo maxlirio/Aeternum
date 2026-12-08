@@ -920,6 +920,36 @@ suites.voyages = async () => {
     let near = 1e9, out = 0, prev = null, big = 0; for (let t = 0; t < 400; t += 0.5) { const q = patrolsAt('bastion', home, t)[0], d = Math.hypot(q.c[0] - home.x, q.c[2] - home.z); out = Math.max(out, d); if (q.ground) near = Math.min(near, q.c[1] - home.y); if (prev) big = Math.max(big, Math.hypot(q.c[0] - prev[0], q.c[1] - prev[1], q.c[2] - prev[2])); prev = q.c; }
     check(out > 1500, `a fighter flies ${Math.round(out)} m out`); check(near < 70, 'and stands on the deck between'); check(big < 110, `without a jump (${big.toFixed(1)} m)`); }
 };
+// A building's form (gen/forms.js: a dome, turrets, a spire, tiers of eaves) is solid where it's drawn, isn't in the rooms, stops a round, and can be climbed
+suites.forms = async () => {
+  const { CollisionWorld } = await import('../js/player/collision.js'), { Controller } = await import('../js/player/controller.js'), { formsOf } = await import('../js/gen/forms.js'), { solidIn } = await import('../js/gen/formshape.js');
+  const seen = new Map();
+  for (let n = 1; n < 120 && seen.size < 9; n++) { let p; try { p = realPlanet([n * 7919 + 1, n * 31 + 5], HOMEWORLD); } catch { continue; } if (p.genome?.noGround) continue; const kind = formsOf(p).main.kind; if (kind === 'flat' || seen.has(kind)) continue;
+    const s = getSettlement(p, 0, 0), world = new CollisionWorld(p, s, () => false); world.flora = false; const b = s.buildings.find(q => world.formDef(q)?.F.kind === kind && q.type !== 'house') || s.buildings.find(q => world.formDef(q)?.F.kind === kind); if (!b) continue; seen.set(kind, { p, s, world, b }); }
+  check(seen.size >= 8, `${seen.size} kinds of form found on the first worlds (${[...seen.keys()].join(', ')})`);
+  let solid = 0, drawn = 0, inRoom = 0, stopped = 0, shots = 0, climbed = 0, tried = 0; const low = [];
+  for (const [kind, { s, world, b }] of seen) {
+    const fd = world.formDef(b), base = world.baseOf(b), G = world.formAt(b, 0, 0), toW = (lx, lz) => s.toWorld(b.O[0] + b.ex[0] * lx + b.ez[0] * lz, b.O[1] + b.ex[1] * lx + b.ez[1] * lz);
+    // every part of it that's drawn is solid there: the middle of each triangle, a hand's breadth in
+    for (let t = 0; t < G.P.length / 9; t += 7) { const o = t * 9, c = [0, 1, 2].map(k => (G.P[o + k] + G.P[o + 3 + k] + G.P[o + 6 + k]) / 3); if (c[0] > 0.2 && c[0] < b.w - 0.2 && c[2] > 0.2 && c[2] < b.d - 0.2 && c[1] < fd.top - 0.3) continue; drawn++; const [x, z] = toW(c[0], c[2]); if (world.solidAt(x, base + c[1] - 0.03, z, 0.06, false) || world.solidAt(x, base + c[1] + 0.03, z, 0.06, false)) solid++; }
+    // none of it in the rooms
+    for (let x = 0.6; x < b.w - 0.5; x += 0.9) for (let z = 0.6; z < b.d - 0.5; z += 0.9) for (let y = 0.8; y < fd.top - 0.6; y += 1.1) if (solidIn(G, x, y, z, 0)) inRoom++;
+    // a round fired at the highest of it from the street is stopped by it
+    { let hy = -1, hx = 0, hz = 0; for (let i = 0; i < G.P.length; i += 3) if (G.P[i + 1] > hy) { hy = G.P[i + 1]; hx = G.P[i]; hz = G.P[i + 2]; } const ty = (fd.top + hy) / 2, [tx, tz] = toW(b.w / 2, b.d / 2), [ox, oz] = toW(b.w / 2, -28), o = [ox, base + 1.5, oz], d = [tx - ox, base + ty - o[1], tz - oz], l = Math.hypot(...d); shots++; if (world.rayHard(o, d.map(v => v / l), l + 20, 0.15, 0.5) != null) stopped++; }
+    // and there's a way up: from somewhere at its foot, hands and feet to its roof or onto the form over it
+    tried++; let best = -1e9; const W = b.w, D = b.d, starts = [];
+    for (const q of [1.1, 1.9]) starts.push([-q, -q, 1, 1], [W + q, -q, -1, 1], [-q, D + q, 1, -1], [W + q, D + q, -1, -1], [0.2, -q, 0, 1], [W - 0.2, -q, 0, 1], [0.2, D + q, 0, -1], [-q, 0.2, 1, 0], [W + q, D - 0.2, -1, 0]);
+    for (const [lx, lz, dx, dz] of starts) { if (best > fd.top - 0.1) break; const [x, z] = toW(lx, lz), [x1, z1] = toW(lx + dx, lz + dz), f = Math.atan2(x1 - x, z1 - z), g = world.groundAt(x, z, base + 1.5).h; if (g > base + 1.2) continue; const r = world.resolve(x, z, g + 0.02), c = new Controller(world, [r[0], g, r[1]]); c.facing = f;
+      for (let i = 0; i < 200 && c.mode !== 'wall'; i++) c.step(1 / 60, { fwd: 1, right: 0, run: false, jump: i % 20 === 5, jumpHeld: true, yaw: f });
+      for (let i = 0; i < 60 * 150 && c.mode === 'wall'; i++) { c.step(1 / 60, { fwd: 1, right: 0, run: false, jump: false, yaw: c.facing }); best = Math.max(best, c.pos[1] - base); if (c.wall?.blocked && i % 300 === 299 && !c.wall.moving && c.wall.state === 'hold') break; }
+      check(c.pos.every(Number.isFinite), `${kind}: the climb keeps its place`); }
+    if (best > fd.top - 0.1) climbed++; else low.push(`${kind} ${best.toFixed(1)}/${fd.top}`);
+  }
+  check(solid >= 0.97 * drawn, `what's drawn of a form is solid (${solid}/${drawn} places)`);
+  check(inRoom === 0, `and none of it stands in the rooms (${inRoom})`);
+  check(stopped === shots, `a round at a building's form is stopped by it (${stopped}/${shots})`);
+  check(climbed >= tried - 1, `${climbed}/${tried} forms are climbed from the street to the roof or above it${low.length ? ' (not: ' + low.join('; ') + ')' : ''}`);
+};
 suites.climb = async () => {
   const { riverAt: climbRiver } = await import('../js/gen/rivers.js'), { groundFeel: climbFeel } = await import('../js/gen/land.js');
   const { CollisionWorld } = await import('../js/player/collision.js');
@@ -1618,7 +1648,8 @@ suites.climbing = async () => {
   // town buildings: climb a real building at home, onto its roof
   { const b = s.buildings.find(q => q.type === 'hab' || q.type === 'office'), pl = W.colliders(b).plan, [x, z] = s.toWorld(b.O[0] + b.ex[0] * 0.6 - b.ez[0] * 0.6, b.O[1] + b.ex[1] * 0.6 - b.ez[1] * 0.6), [dx, dz] = (() => { const [a, e] = s.toWorld(b.O[0] + b.ex[0] * 0.6 + b.ez[0], b.O[1] + b.ex[1] * 0.6 + b.ez[1]); return [a - x, e - z]; })(), l = Math.hypot(dx, dz);
     const yb = W.baseOf(b), cl = Climber.grab(W, x, yb, z, dx / l, dz / l);
-    if (check(cl, `a ${b.type} in town can be grabbed`)) { const st = run(cl, up(Math.atan2(dx, dz)), () => false, 200); good(st, 'town'); check(cl.done?.kind === 'walk' && cl.done.pos[1] > yb + pl.F * pl.H - 1, `climbed the ${b.type} onto its roof (${cl.done?.kind}, ${st.T.toFixed(0)} s)`); } }
+    if (check(cl, `a ${b.type} in town can be grabbed`)) { const st = run(cl, up(Math.atan2(dx, dz)), () => false, 200); good(st, 'town'); // (a building with its world's form over the roof: the wall climb ends with the hands on its coping, and the form's own climb takes over there, player/moves.js FormClimb: suites.forms)
+      const formed = !!W.formDef(b); check(formed ? cl.pelvis[1] > yb + pl.F * pl.H - 1.6 : cl.done?.kind === 'walk' && cl.done.pos[1] > yb + pl.F * pl.H - 1, `climbed the ${b.type} ${formed ? 'to its coping' : 'onto its roof'} (${cl.done?.kind}, ${st.T.toFixed(0)} s)`); } }
 };
 suites.aircombat = async () => {
   const { AirWar, raidAt, raidIndex } = await import('../js/sim/aircombat.js');

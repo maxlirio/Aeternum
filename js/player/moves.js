@@ -212,6 +212,198 @@ export class RockClimb {
   }
 }
 
+// ---- up a building's form (gen/forms.js: a turret, a dome, a spire, a pier, a root, a tier of eaves): hand over hand on the surface as it's
+// drawn. Every hand and foot is put where a ray from just outside meets the form (CollisionWorld.surfRay: the form's own triangles; a foot may
+// also go on the plain wall under it), so the body follows any shape; where the surface runs out there's a top to pull onto, or an eave
+// overhead to reach out to the edge of and go over. Same interface as player/climber.js Climber.
+const F_OFF = 1.3, F_FAR = 2.8;
+export class FormClimb {
+  static grab(world, pos, facing) { const c = new FormClimb(world); return c.take(pos, facing) ? c : null; }
+  // from a wall's top, under an eave or against the foot of a dome (player/climber.js has nothing above to stand on): onto the form over it
+  static above(world, feet, facing, hand) { let c = new FormClimb(world); if (c.take([feet[0], hand[1] - 1.0, feet[2]], facing, 1.25, [feet[0], feet[1] + BODY.hipHeight, feet[2]])) return c; c = new FormClimb(world); c.n = [-Math.sin(facing), 0, -Math.cos(facing)]; c.pv = [feet[0], feet[1] + BODY.hipHeight, feet[2]]; c.mountFrom = c.pv.slice(); return c.tryLip(hand) ? c : null; }
+  constructor(world) { this.world = world; this.t = 0; this.done = null; this.effort = 1; this.blocked = null; this.state = 'mount'; this.mountT = 0; this.form = true; this.order = ['lh', 'rf', 'rh', 'lf']; this.next = 0; this.moving = null; }
+  take(pos, facing, back = 0.35, from = null) {
+    const f = [Math.sin(facing), 0, Math.cos(facing)], W = this.world, o = y => [pos[0] - f[0] * back, y, pos[2] - f[2] * back];
+    const hA = W.surfRay(o(pos[1] + 1.25), f, 1.35 + back), hB = W.surfRay(o(pos[1] + 1.8), f, 1.65 + back), h = hB?.form ? hB : hA?.form ? hA : null; if (!h || !hB) return false;
+    const l = Math.hypot(h.n[0], h.n[2]); if (l < 0.55) return false;                                   // (a slope you'd walk, or a ceiling)
+    const n = [h.n[0] / l, 0, h.n[2] / l]; if (n[0] * f[0] + n[2] * f[2] > -0.3) return false;      // (facing it)
+    this.n = n; this.c = [h.p[0] + n[0] * F_OFF, h.p[2] + n[2] * F_OFF]; this.y = pos[1] + BODY.hipHeight;
+    return this.place(pos[1], from || [pos[0], pos[1] + BODY.hipHeight, pos[2]]);
+  }
+  // the four limbs onto the surface from where the body is: hands high, feet low (a foot with nothing under it hangs)
+  place(feetY, from) {
+    this.limb = { lh: { y: feetY + BODY.hipHeight + 0.75 }, rh: { y: feetY + BODY.hipHeight + 0.5 }, lf: { y: feetY + 0.35 }, rf: { y: feetY + 0.12 } };
+    for (const k in this.limb) { const L = this.limb[k], hand = k[1] === 'h'; let q = this.find(this.rest(k), L.y, hand);
+      if (!q && hand) for (let y = L.y - 0.1; y > feetY + 1.2 && !q; y -= 0.1) { q = this.find(this.rest(k), y, true); if (q) L.y = y; }
+      if (!q && hand) return false;
+      L.free = !q; L.p = q ? q.p : null; L.hn = q ? q.n : this.n; L.f = 1; }
+    this.y = Math.min(this.limb.lh.y, this.limb.rh.y) - 0.62;
+    for (const k of ['lf', 'rf']) { const L = this.limb[k]; if (L.free) L.p = this.hang(k); L.from = L.p; }
+    for (const k of ['lh', 'rh']) this.limb[k].from = this.limb[k].p;
+    this.mountFrom = from; this.pv = from.slice(); this.state = 'mount'; this.mountT = 0; this.moving = null; this.settle(); return true;
+  }
+  get R() { return [this.n[2], 0, -this.n[0]]; }
+  rest(k) { return (k[0] === 'l' ? -1 : 1) * (k[1] === 'h' ? 0.24 : 0.13); }
+  hang(k) { const P = this.pelvisAt(), R = this.R, s = k[0] === 'l' ? -1 : 1; return [P[0] + R[0] * s * 0.12 - this.n[0] * 0.1, P[1] - LEG * 0.96, P[2] + R[2] * s * 0.12 - this.n[2] * 0.1]; }
+  // where the surface is, `s` to your right of the body's middle at height y: straight in from the line you hang along; where that finds nothing
+  // (a thing narrower than you are, or its side turning away), in toward its middle. → { p (a little proud of it), n, form } or null
+  find(s, y, hand) {
+    const n = this.n, R = this.R, W = this.world, o = [this.c[0] + R[0] * s, y, this.c[1] + R[2] * s]; let h = W.surfRay(o, [-n[0], 0, -n[2]], F_FAR);
+    if (!h || Math.abs(h.t - F_OFF) > 0.55) { const ax = this.c[0] - n[0] * (F_OFF + 0.3) - o[0], az = this.c[1] - n[2] * (F_OFF + 0.3) - o[2], l = Math.hypot(ax, az) || 1, h2 = W.surfRay(o, [ax / l, 0, az / l], F_FAR); if (h2 && (!h || Math.abs(h2.t - F_OFF) < Math.abs(h.t - F_OFF))) h = h2; }
+    if (!h || Math.abs(h.t - F_OFF) > 0.95 || (hand && !h.form && !h.arris) || h.n[1] < -0.75) return null;
+    const m = hand ? 0.05 : 0.1; return { p: [h.p[0] + h.n[0] * m, h.p[1] + Math.max(0, h.n[1]) * m, h.p[2] + h.n[2] * m], n: h.n, form: h.form };
+  }
+  get facing() { return Math.atan2(-this.n[0], -this.n[2]); }
+  get feet() { const P = this.pv || this.pelvisAt(); return [P[0], P[1] - BODY.hipHeight, P[2]]; }
+  // the body hangs off the surface at the hips, clear of the most of it from the knees to the chest
+  pelvisAt(y = this.y) {
+    const n = this.n, W = this.world; let t = Infinity; for (const dy of [0, -0.55, 0.45]) { const h = W.surfRay([this.c[0], y + dy, this.c[1]], [-n[0], 0, -n[2]], F_FAR); if (h && h.t < t) t = h.t; }
+    if (t === Infinity) t = F_OFF; t = clamp(t, F_OFF - 0.9, F_OFF + 0.6);
+    return [this.c[0] - n[0] * (t - 0.34), y, this.c[1] - n[2] * (t - 0.34)];
+  }
+  // the hips where every limb reaches them (as on a stone: RockClimb.settle), and the body's line turned to the surface under its hands and feet
+  settle() {
+    const L = this.limb, A = (ARM + BODY.palm) * 0.93, Lg = LEG * 0.95, on = ['lh', 'rh', 'lf', 'rf'].filter(k => !L[k].free);
+    if (!this.moving) {
+      let nx = 0, nz = 0, cx = 0, cz = 0; for (const k of on) { const w = k[1] === 'h' ? 1 : 0.6, hl = Math.hypot(L[k].hn[0], L[k].hn[2]); if (hl > 0.2) { nx += L[k].hn[0] / hl * w; nz += L[k].hn[2] / hl * w; } cx += L[k].p[0]; cz += L[k].p[2]; }
+      nx = nx * 0.6 + this.n[0] * on.length * 0.4; nz = nz * 0.6 + this.n[2] * on.length * 0.4; const l = Math.hypot(nx, nz); if (l > 1e-3) this.n = [nx / l, 0, nz / l];
+      cx /= on.length; cz /= on.length; this.c = [cx + this.n[0] * F_OFF, cz + this.n[2] * F_OFF];
+    }
+    const across = (p, y) => { const P = this.pelvisAt(y); return Math.hypot(p[0] - P[0], p[2] - P[2]); }, feet = ['lf', 'rf'].filter(k => !L[k].free);
+    let y = this.y;
+    for (let it = 0; it < 2; it++) {
+      const up = p => Math.sqrt(Math.max(0.05, A * A - across(p, y) ** 2)), dn = p => Math.sqrt(Math.max(0.05, Lg * Lg - across(p, y) ** 2));
+      const lo = Math.max(L.lh.p[1] - BODY.shoulderUp - up(L.lh.p), L.rh.p[1] - BODY.shoulderUp - up(L.rh.p), feet.length ? Math.max(...feet.map(k => L[k].p[1])) + BODY.hipDown + 0.3 : -Infinity);
+      const hi = Math.min(Math.min(L.lh.p[1], L.rh.p[1]) - BODY.shoulderUp + 0.1, ...feet.map(k => L[k].p[1] + BODY.hipDown + dn(L[k].p)));
+      y = lo <= hi ? lo * 0.35 + hi * 0.65 : lo;
+    }
+    this.y = y;
+  }
+  fall(input, slipped) { const n = this.n, P = this.pv; this.done = { kind: 'fall', slipped, pos: [P[0] + n[0] * 0.2, P[1] - BODY.hipHeight, P[2] + n[2] * 0.2], vel: slipped ? [n[0], -0.5, n[2]] : [n[0] * (input.jump ? 2.5 : 1), input.jump ? 2 : 0.2, n[2] * (input.jump ? 2.5 : 1)], facing: this.facing }; }
+  step(dt, input) {
+    this.t += dt; this.blocked = null; this.effort = 0.3;
+    const want = this.state === 'swing' || this.state === 'top' ? null : this.pelvisAt(); if (want) { const k = 1 - Math.exp(-dt * 9); this.pv = lerp3(this.pv, want, this.state === 'mount' ? 1 : k); }
+    if (this.state === 'mount') { this.mountT += dt; this.effort = 1; if (this.mountT > 0.4) this.state = 'hold'; return; }
+    if (this.state === 'top') { this.top.t += dt; this.effort = 1; if (this.top.t >= this.top.dur) this.done = { kind: 'walk', pos: this.top.m.to.slice(), facing: this.facing }; return; }
+    if (this.state === 'swing') { const S = this.swing; S.t += dt; this.effort = 1; { const u = (S.bars ? Math.min(1, S.t / S.dur) : ease(Math.min(1, S.t / S.dur))) * S.L; let i = 1; while (i < S.cum.length - 1 && S.cum[i] < u) i++; const sp = S.cum[i] - S.cum[i - 1] || 1; this.pv = lerp3(S.path[i - 1], S.path[i], clamp((u - S.cum[i - 1]) / sp, 0, 1)); }
+      if (S.t >= S.dur) { if (S.m) { this.top = { t: 0, dur: 1.1, m: S.m }; this.state = 'top'; } else { this.c = S.c; if (!this.place(S.feetY, this.pv.slice())) this.fall(input, true); else { this.state = 'hold'; } } } return; }
+    if (input.drop || input.jump) return this.fall(input, false);
+    if (input.exhausted) { this.slip = (this.slip || 0) + dt; if (this.slip > 4) return this.fall(input, true); }
+    const pace = (input.run ? 1.4 : 1) * (input.tired ? 0.45 : 1), Lm = this.limb, W = this.world, n = this.n;
+    if (this.moving) {
+      const L = Lm[this.moving]; L.f = Math.min(1, L.f + dt / L.dur); this.effort = 1;
+      L.p = add(lerp3(L.from, L.to, ease(L.f)), [n[0], 0, n[2]], Math.sin(L.f * Math.PI) * 0.12);
+      if (L.f >= 1) { L.p = L.to; this.moving = null; }
+      this.settle(); return;
+    }
+    for (const k of ['lf', 'rf']) if (Lm[k].free) Lm[k].p = this.hang(k);
+    if (!input.fwd && !input.right) return;
+    // down onto whatever's just under your feet (the roof beside a turret, the ground)
+    if (input.fwd < 0 && !input.right) { const P = this.pv, fy = Math.min(Lm.lf.p[1], Lm.rf.p[1]) - 0.1, g = W.groundAt(P[0] + n[0] * 0.12, P[2] + n[2] * 0.12, fy + 0.3).h;
+      if (fy - g < 0.45) { const q = W.resolve(P[0] + n[0] * 0.12, P[2] + n[2] * 0.12, g + 0.02); this.done = { kind: 'walk', pos: [q[0], g, q[1]], facing: this.facing }; return; }
+      if (this.stepOff(0)) return; }
+    if (input.fwd > 0 && !input.right && this.levelOff()) return;
+    const side = input.right ? Math.sign(input.right) * 0.36 : 0;
+    for (let tries = 0; tries < 4; tries++) {
+      const k = this.order[this.next % 4]; this.next++;
+      const L = Lm[k], hand = k[1] === 'h', other = Lm[k[0] === 'l' ? 'r' + k[1] : 'l' + k[1]], st = hand ? 0.5 : 0.42;
+      let y = (input.fwd > 0 ? Math.max(L.free ? -1e9 : L.y, other.free ? -1e9 : other.y) : input.fwd < 0 ? Math.min(L.y, other.y) : L.y) + input.fwd * st; if (y < -1e8) y = Math.min(Lm.lh.y, Lm.rh.y) - 1.1;
+      if (!hand) y = Math.min(y, Math.min(Lm.lh.y, Lm.rh.y) - 1.0); else y = Math.max(y, Math.max(Lm.lf.free ? -1e9 : Lm.lf.y, Lm.rf.free ? -1e9 : Lm.rf.y) + 0.9);
+      if (hand && input.fwd < 0) y = Math.max(y, L.y - st);
+      let q = this.find(this.rest(k) + side, y, hand);
+      if (!q && hand && input.fwd > 0) for (let yy = y - 0.1; yy > L.y + 0.04 && !q; yy -= 0.1) { q = this.find(this.rest(k) + side, yy, true); if (q) y = yy; }      // (as high as the surface goes)
+      if (q && hand && q.n[1] > 0.8 && input.fwd > 0 && this.startTop(q.p)) return;                                                                         // (it's laid back enough to stand on)
+      if (!q) { if (!hand) { if (!L.free && input.fwd > 0 && Math.min(Lm.lh.y, Lm.rh.y) - L.y > 1.75) { L.free = true; L.p = this.hang(k); } continue; }
+        if (input.fwd > 0 && !side) { if (this.startTop(null) || this.tryLip(L.p)) return; this.blocked ||= 'nothing to stand on up there'; }
+        else { if (side && this.stepOff(Math.sign(side))) return; this.blocked = 'no hold in reach'; } continue; }
+      if (!L.free && Math.hypot(q.p[0] - L.p[0], q.p[1] - L.p[1], q.p[2] - L.p[2]) < 0.06) continue;
+      L.from = L.p; L.to = q.p; L.hn = q.n; L.y = q.p[1]; L.free = false; L.f = 0; L.dur = (hand ? 0.26 : 0.22) / pace; this.moving = k; this.blocked = null; return;
+    }
+    if (input.fwd > 0 && !side && !this.blocked) { if (this.startTop(null) || this.tryLip(Lm.lh.p)) return; this.blocked = 'nothing to stand on up there'; }
+  }
+  // nothing built between two places at chest and at knee height above y (a way a body can go: not through a wall into the room behind it)
+  open(ax, az, bx, bz, y) { const W = this.world, L = Math.hypot(bx - ax, bz - az), k = Math.max(2, Math.ceil(L / 0.12)); for (let i = 0; i <= k; i++) { const f = i / k, x = ax + (bx - ax) * f, z = az + (bz - az) * f; if (W.solidAt(x, y + 1.25, z, 0.04, false) || W.solidAt(x, y + 0.55, z, 0.04, false)) return false; } return true; }
+  // somewhere to stand that isn't a room's floor behind the wall you're on: a roof, a form's own ledge, the ground
+  standAt(x, z, yMax) { const q = this.world.groundAt(x, z, yMax), w = q.where; return w && w.b && !w.roof && !w.form ? -Infinity : q.h; }
+  // coming up level with a roof or a ledge just in past what you're on: onto it
+  levelOff() {
+    const W = this.world, n = this.n, R = this.R, P = this.pv, fy = P[1] - BODY.hipHeight; this.lowFy = Math.min(this.lowFy ?? fy, fy); let best = null, bd = Infinity;
+    for (const o of [-0.55, -0.9, -1.3]) for (const a of [0, 0.5, -0.5, 0.9, -0.9]) {
+      const x = P[0] + R[0] * a + n[0] * o, z = P[2] + R[2] * a + n[2] * o, g = this.standAt(x, z, fy + 0.8); if (g < fy - 0.2 || g > fy + 1.3 || g < this.lowFy + 0.8 || W.ceilingAt(x, z, g) < g + 1.8) continue;
+      const r = W.resolve(x, z, g + 0.02); if (Math.hypot(r[0] - x, r[1] - z) > 0.1 || W.solidAt(x, g + 1.0, z, 0.2, false)) continue; const d = Math.hypot(a, o); if (d < bd) { bd = d; best = [x, g, z]; } }
+    if (!best) return false; const dx = P[0] - best[0], dz = P[2] - best[2], l = Math.hypot(dx, dz) || 1;
+    this.top = { t: 0, dur: 0.9, m: { from: [P[0], fy, P[2]], to: best, E: [best[0] + dx / l * 0.45, best[1], best[2] + dz / l * 0.45], n: [dx / l, 0, dz / l], lead: 'rf', key: 'lvl' + best[0].toFixed(1) + best[2].toFixed(1) } }; this.state = 'top'; return true;
+  }
+  // off it onto something to stand on beside you (a roof next to the turret you're on, a ledge): to the side you're pressing, or (0) anywhere near
+  stepOff(side) {
+    const W = this.world, n = this.n, R = this.R, P = this.pv, fy = P[1] - BODY.hipHeight; let best = null, bd = Infinity;
+    for (const [a, o] of side ? [[side * 0.6, 0], [side * 0.85, 0], [side * 0.6, -0.35], [side * 0.85, -0.5], [side * 0.6, 0.3]] : [[0, 0.5], [0, 0.8], [0.6, 0], [-0.6, 0], [0.6, -0.4], [-0.6, -0.4], [0.5, 0.5], [-0.5, 0.5]]) {
+      const x = P[0] + R[0] * a + n[0] * o, z = P[2] + R[2] * a + n[2] * o, g = this.standAt(x, z, fy + 0.7); if (g < fy - 0.45 || g > fy + 0.75 || W.ceilingAt(x, z, g) < g + 1.8) continue;
+      const r = W.resolve(x, z, g + 0.02); if (Math.hypot(r[0] - x, r[1] - z) > 0.12 || !this.open(P[0], P[2], x, z, Math.max(g, fy))) continue; const d = Math.abs(g - fy) + Math.hypot(a, o) * 0.3; if (d < bd) { bd = d; best = [x, g, z]; } }
+    if (!best) return false; const dx = P[0] - best[0], dz = P[2] - best[2], l = Math.hypot(dx, dz) || 1;
+    this.top = { t: 0, dur: 0.7, m: { from: [P[0], fy, P[2]], to: best, E: [(P[0] + best[0]) / 2, best[1], (P[2] + best[2]) / 2], n: [dx / l, 0, dz / l], lead: 'rf', key: 'off' + best[0].toFixed(1) + best[2].toFixed(1) } }; this.state = 'top'; return true;
+  }
+  // over the top: at p (a laid-back place your hand's on), or in past where the surface ends above your hands
+  startTop(p) {
+    const W = this.world, n = this.n, Lm = this.limb, hy = Math.max(Lm.lh.y, Lm.rh.y), P = this.pv, feet = [P[0], P[1] - BODY.hipHeight, P[2]];
+    const e = p || (() => { const h = W.surfRay([this.c[0], hy - 0.03, this.c[1]], [-n[0], 0, -n[2]], F_FAR); return h ? h.p : null; })(); if (!e) return false;
+    for (const d of p ? [0.05, 0.3, 0.55] : [0.4, 0.65, 0.9, 1.15]) { const x = e[0] - n[0] * d, z = e[2] - n[2] * d, g = this.standAt(x, z, hy + 0.9);
+      if (g < hy - 0.6 || g > hy + 0.95 || W.ceilingAt(x, z, g) < g + 1.8) continue; const r = W.resolve(x, z, g + 0.02); if (Math.hypot(r[0] - x, r[1] - z) > 0.2 || !this.open(e[0] + n[0] * 0.3, e[2] + n[2] * 0.3, x, z, g)) continue;
+      this.top = { t: 0, dur: 1.0, m: { from: feet, to: [x, g, z], E: [e[0], g, e[2]], n: [n[0], 0, n[2]], lead: 'rf', key: 'form' + x.toFixed(1) + z.toFixed(1) } }; this.state = 'top'; return true; }
+    return false;
+  }
+  // Something overhead that stands out past you (an eave, a cornice, a cap's rim): out to its edge and onto it. From `hp` (a hand, under it) the
+  // edge is the first place going out with nothing overhead. You get there hand over hand along its underside where that's in reach all the way,
+  // or with a lunge where the edge is near; then over it to stand, or onto its outer face to climb on.
+  tryLip(hp) {
+    if (!hp) return false; const W = this.world, n = this.n, yLow = hp[1] - 1.6, at = d => [hp[0] + n[0] * d, hp[2] + n[2] * d], ceil = d => W.ceilingAt(...at(d), yLow);
+    let d = 0, found = false; for (d = 0.3; d <= 9; d += 0.15) if (ceil(d) === Infinity) { found = true; break; }
+    if (!found || ceil(0.2) === Infinity && ceil(0.5) === Infinity) return false;
+    const cy = ceil(d - 0.3); if (cy === Infinity) return false; const [ix, iz] = at(d - 0.3), g = W.groundAt(ix, iz, cy + 1.2).h, thin = g >= cy - 0.05 && g <= cy + 1.3, edgeY = thin ? g : cy;
+    // the way out to it
+    const path = [], hang = BODY.shoulderUp + ARM * 0.86;
+    if (!(d <= 2.5 && Math.abs(edgeY - hp[1]) <= 1.4)) {
+      let prev = ceil(0.2); if (prev > hp[1] + 1.25) return false;
+      for (let q = 0.2; q < d - 0.3; q += 0.25) { const c = ceil(q); if (c === Infinity || Math.abs(c - prev) > 0.7) return false; prev = c; const [x, z] = at(q + 0.25); path.push([x, c - hang, z]); }
+    }
+    const E = [...at(d - 0.08)]; E.splice(1, 0, edgeY); const from = this.pv.slice(); let S = null;
+    if (thin) {     // over it and stand, where there's somewhere to
+      const [sx, sz] = at(d - 0.85), gs = W.groundAt(sx, sz, g + 1.0).h, r = W.resolve(sx, sz, gs + 0.02);
+      if (Math.abs(gs - g) < 0.75 && gs >= g - 0.1 && W.ceilingAt(sx, sz, gs) > gs + 1.8 && Math.hypot(r[0] - sx, r[1] - sz) < 0.15) { const under = [E[0] + n[0] * 0.3, g - 1.72 + BODY.hipHeight, E[2] + n[2] * 0.3];
+        S = { to: under, m: { from: [under[0], under[1] - BODY.hipHeight, under[2]], to: [sx, gs, sz], E, n: [n[0], 0, n[2]], lead: 'rf', key: 'eave' + sx.toFixed(1) + sz.toFixed(1) } }; }
+    }
+    if (!S) {     // onto its outer face
+      const keep = { c: this.c, limb: this.limb, y: this.y, pv: this.pv, state: this.state, mountFrom: this.mountFrom, mountT: this.mountT, moving: this.moving }; let ok = false, c1 = null, fy = 0, to = null;
+      for (let yk = cy - 0.3; yk < cy + 4 && !ok; yk += 0.2) { const [ox, oz] = at(d + 1.0), h = W.surfRay([ox, yk, oz], [-n[0], 0, -n[2]], 1.9); if (!h || !h.form || Math.abs(h.n[1]) > 0.75) continue;
+        this.c = [h.p[0] + n[0] * F_OFF, h.p[2] + n[2] * F_OFF]; fy = yk + 0.35 - BODY.hipHeight - 0.75; if (this.place(fy, from)) { ok = true; c1 = this.c; to = this.pelvisAt(); } }
+      Object.assign(this, keep); if (!ok) return false; S = { to, c: c1, feetY: fy };
+    }
+    path.push(S.to); let L = 0, a = from; const cum = [0]; for (const q of path) { L += Math.hypot(q[0] - a[0], q[1] - a[1], q[2] - a[2]); cum.push(L); a = q; }
+    this.swing = { ...S, t: 0, dur: 0.35 + L * (path.length > 1 ? 0.55 : 0.22), from, path: [from, ...path], cum, L, bars: path.length > 1 };
+    if (!this.limb) this.limb = { lh: { p: E, y: E[1] }, rh: { p: E, y: E[1] }, lf: { free: true, y: 0 }, rf: { free: true, y: 0 } };
+    this.lipE = E; this.state = 'swing'; return true;
+  }
+  // a hand on the way out under an overhang: on its underside over the shoulder, one hand then the other reaching on ahead; the edge itself once it's in reach
+  barHand(pelvis, R, s) {
+    const S = this.swing, n = this.n, E = this.lipE, e = [E[0] + R[0] * s * 0.22, E[1] + 0.03, E[2] + R[2] * s * 0.22];
+    if (!S.bars || Math.hypot(e[0] - pelvis[0], e[2] - pelvis[2]) < 0.75) return e;
+    const ph = (S.t * 1.6 + (s > 0 ? 0.5 : 0)) % 1, out = 0.34 - 0.5 * ph, x = pelvis[0] + R[0] * s * 0.2 + n[0] * out, z = pelvis[2] + R[2] * s * 0.2 + n[2] * out, c = this.world.ceilingAt(x, z, pelvis[1] - 0.2);
+    return [x, c === Infinity ? pelvis[1] + 1.0 : c - 0.02 - (ph > 0.85 ? 0.1 : 0), z];
+  }
+  pose() {
+    if (this.state === 'top') return mantlePose(this.top.m, Math.min(1, this.top.t / this.top.dur)).pose;
+    const n = this.n, { R } = frame(n), mf = this.state === 'mount' ? ease(Math.min(1, this.mountT / 0.4)) : 1, sw = this.state === 'swing';
+    const pelvis = this.state === 'mount' ? lerp3(this.mountFrom, this.pelvisAt(), mf) : this.pv, lean = 0.18, upv = (() => { const f = [-n[0] * lean, 1, -n[2] * lean], l = len(f); return f.map(v => v / l); })(), limbs = {};
+    for (const k of ['lh', 'rh', 'lf', 'rf']) { const L = this.limb[k], hand = k[1] === 'h', s = k[0] === 'l' ? -1 : 1, joint = hand ? shoulderOf(pelvis, upv, R, s) : hipOf(pelvis, R, s);
+      let p = sw ? (hand ? this.barHand(pelvis, R, s) : [pelvis[0] + R[0] * s * 0.12, pelvis[1] - LEG * 0.96, pelvis[2] + R[2] * s * 0.12]) : L.free || !L.p ? [pelvis[0] + R[0] * s * 0.12 - n[0] * 0.1, pelvis[1] - LEG * 0.96, pelvis[2] + R[2] * s * 0.12 - n[2] * 0.1] : L.p;
+      p = within(p, joint, hand ? ARM + BODY.palm : LEG * 0.99);
+      if (mf < 1) p = lerp3(add(add(pelvis, R, s * (hand ? 0.25 : 0.12)), [0, hand ? 0.05 : -LEG, 0]), p, mf);
+      const held = hand && this.moving !== k && !sw;
+      limbs[k] = limb(p, n, held ? mf : 0, held ? holdAt(L.p, n, 'fc' + k + L.p[1].toFixed(2)) : null); limbs[k].moving = this.moving === k; }
+    return poseOf('hold', pelvis, n, lean, limbs, this.moving ? this.limb[this.moving].p : null);
+  }
+}
+
 // A slide: on your hip along the ground, the lead leg out in front, the other bent under you, a hand trailing on the ground behind,
 // leaning back; t: how long it's been going (it drops into it over the first moment). at: your feet, facing: the way you're going.
 export function slidePose(at, facing, t) {

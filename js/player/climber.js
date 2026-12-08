@@ -190,6 +190,7 @@ export class Climber {
       if (hand) { for (const F of feet) if (F.hold && h.p[1] - F.hold.p[1] < tuck) return; }
       else for (const H of hands) if (H.hold && H.hold.p[1] - h.p[1] < footTuck) return;
       if (hand && h.kind === 'corner' && up > 0 && !right && this.atCorner() && other.hold && h.p[1] > other.hold.p[1] + CORNER_STEP + 0.05) return;
+      if (hand && h.kind === 'top' && this.face.formed && up > 0 && !right && other.hold && other.hold.kind !== 'top' && h.p[1] > other.hold.p[1] + 0.6) return;      // (a coping's taken with the other hand just under it, or there's no pulling over it)
       if (hand && h.kind === 'corner' && other.hold?.kind === 'corner' && this.edgeTurn() && Math.abs(h.p[1] - other.hold.p[1]) < CORNER_STEP * 0.6) return;     // (never level: the two hands on an arete meet over the head)     // (up an arete the hands go one over the other, a step apart: the low one comes up past the high one, never the high one further off)
       const over = { [k]: endAt(k, h) }, sol = this.solve(this.ends(over));
       if (sol.slack > (hand ? -0.005 : 0.002)) return;     // (a foot coming up is what gives the hands room: it may leave them at full stretch for the moment)

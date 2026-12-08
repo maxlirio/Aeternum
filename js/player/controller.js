@@ -13,7 +13,7 @@
 import { underfoot } from '../gen/underfoot.js';
 import { riverAt } from '../gen/rivers.js';
 import { Climber } from './climber.js';
-import { mantlePose, vaultPose, RockClimb } from './moves.js';
+import { mantlePose, vaultPose, RockClimb, FormClimb } from './moves.js';
 export const GRAVITY = 9.81;
 // a jog, a sprint (the speeds the recorded gaits cover: player/adventurer.js GAITS), and a jump that's a person's: about 0.75 m at its height
 const WALK = 3.4, RUN = 7.0, JUMP = 3.85, MAX_SLOPE = 1.1; // rise/run ≈ 48°
@@ -140,6 +140,7 @@ export class Controller {
       // a wall too high for that: start climbing it; a stone too tall for it: up its side
       if (ml > 0.01 && this.grabWall()) return;
       if (ml > 0.01 && this.grabRock()) return;
+      if (ml > 0.01 && this.grabForm()) return;      // (what stands on and round a building: a turret, a dome, a pier)
       // and off the ground: a jump carries the way you were going (a sprint's a long one), out of a slide as fast as you were sliding
       this.vel[1] = JUMP * (this.slide ? 0.9 : 1); this.grounded = false; this.jumped = true; this.jumpedOff = true; this.slide = null;
     }
@@ -193,7 +194,7 @@ export class Controller {
     const ceil = w.ceilingAt(x, z, this.pos[1]), hh = this.slide ? 1.0 : 1.8;
     if (y + hh > ceil && this.vel[1] > 0) { y = ceil - hh; this.vel[1] = 0; }
     const g = w.groundAt(x, z, Math.max(y, this.pos[1]));
-    if (!this.grounded && input.jump && this.vel[1] > -16 && this.grabWall(true)) return;      // in the air, at a wall: catch it
+    if (!this.grounded && input.jump && this.vel[1] > -16 && (this.grabWall(true) || this.grabForm())) return;      // in the air, at a wall: catch it
     // deep water holds you up: you swim at the surface, and a fall into it is only a splash
     const wy = !g.where && w.planet ? this.waterAt(x, z, g.h) : null;
     if (wy !== null && y <= wy - SWIM_DEPTH + 0.02) { y += (wy - SWIM_DEPTH - y) * Math.min(1, 12 * dt); if (y < wy - SWIM_DEPTH - 1.2) y = wy - SWIM_DEPTH - 1.2; if (this.vel[1] < 0) this.vel[1] *= Math.exp(-dt * 9); if (this.vel[1] > -0.2) this.vel[1] = 0; this.grounded = true; this.swimming = true; }
@@ -214,6 +215,11 @@ export class Controller {
     this.mode = 'wall'; this.wall = c; this.vel = [0, 0, 0]; this.slide = null; return true;
   }
 
+  // onto a building's form in front of you (gen/forms.js): up it by its own surface
+  grabForm() {
+    if (!this.world.surfRay) return false; const c = FormClimb.grab(this.world, this.pos, this.facing); if (!c) return false;
+    this.mode = 'wall'; this.wall = c; this.vel = [0, 0, 0]; this.slide = null; return true;
+  }
   grabWall(moving = false) {
     const c = Climber.grab(this.world, this.pos[0], this.pos[1], this.pos[2], Math.sin(this.facing), Math.cos(this.facing), moving);
     if (!c) return false;
@@ -227,6 +233,15 @@ export class Controller {
   }
   stepWall(dt, input) {
     const w = this.wall; w.step(dt, input);
+    // at the top of a wall with a form over it and nowhere to stand: off the wall and onto the form (its foot, or out to its eave)
+    if (!w.form && !w.done && input.fwd > 0 && this.world.surfRay && w.face?.formed && (w.blocked === 'nothing to stand on up there' || w.blocked === 'no hold in reach above' && w.pelvis[1] > w.face.y1 - 2.2)) {
+      const hs = ['lh', 'rh'].map(k => w.limb[k]).filter(L => L.hold).sort((p, q) => q.hold.p[1] - p.hold.p[1]), hp = hs[0]?.hold.p, c = hp && FormClimb.above(this.world, w.feet || [w.pelvis[0], w.pelvis[1] - 0.95, w.pelvis[2]], Math.atan2(-w.normal[0], -w.normal[2]), hp);
+      if (c) { this.wall = c; return; } }
+    // ...and from the top of a root or a buttress, with the building's corner going on up beside it: onto the corner
+    if (w.form && !w.done && input.fwd > 0 && w.state === 'hold' && !w.moving && w.blocked === 'nothing to stand on up there') {
+      const P = w.feet, f0 = w.facing, R = [Math.cos(f0), -Math.sin(f0)];
+      for (const da of [0, 0.78, -0.78]) for (const sh of [0, 0.5, -0.5, 1, -1]) { const fx = Math.sin(f0 + da), fz = Math.cos(f0 + da), c = Climber.grab(this.world, P[0] + R[0] * sh, P[1], P[2] + R[1] * sh, fx, fz, true);
+        if (c && c.limb.lh.hold.p[1] > P[1] + 1.2) { this.wall = c; return; } } }
     this.climbing = w.effort >= 1; this.speed = 0; this.grounded = false; this.where = null;
     if (w.done) {
       this.mode = 'walk'; this.wall = null; this.pos = w.done.pos.slice(); this.facing = w.done.facing;

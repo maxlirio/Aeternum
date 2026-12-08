@@ -12,7 +12,7 @@ import { materials } from './materials.js';
 import { weather } from './grime.js';
 import { formsOf } from '../gen/forms.js';
 import { drawForm } from './forms.js';
-import { getCity, cityBlock, cityExtent, blockRect, lineAt, lineWidth, lineKind, PITCH, CURB, STYLES, STYLE, blockExists, bridgesOf, liftsOf } from '../gen/city.js';
+import { getCity, cityBlock, cityExtent, blockRect, lineAt, lineWidth, lineKind, PITCH, CURB, STYLES, STYLE, blockExists, bridgesOf, liftsOf, crownOf, crownForm, CROWN_H } from '../gen/city.js';
 
 const SECTOR = 4;                       // blocks per sector edge
 const PROP_R = 260;                     // street furniture drawn within this
@@ -194,7 +194,7 @@ function formCrowns(planet, g, H) {
   const W = formsOf(planet);
   for (const [k, S] of [['form0', W.main], ['form1', W.second]]) {
     if (!FORM_TOP[S.kind]) continue;
-    const by = drawForm({ ...S, w: 30, d: 30, floors: 1, seed: 7 + k.length, j: 1, jt: 1, tone: 1 }, 0, { x: 15, w: 2 }, 0.3), pos = [], nor = [], col = [], roof = S.colour.map(v => Math.min(1, v * 1.15));
+    const by = drawForm(crownForm(S, k), 0, { x: 15, w: 2 }, 0.3), pos = [], nor = [], col = [], roof = S.colour.map(v => Math.min(1, v * 1.15));
     const C = { roof, wall: [0.78, 0.76, 0.72], trim: [0.5, 0.42, 0.34], dark: [0.16, 0.15, 0.14], glass: [0.1, 0.13, 0.17], metal: [0.85, 0.72, 0.42] };
     let top = 1; for (const B of Object.values(by)) for (let i = 1; i < B.pos.length; i += 3) top = Math.max(top, B.pos[i]);
     for (const [slot, B] of Object.entries(by)) for (let i = 0; i < B.pos.length; i += 3) { pos.push(B.pos[i] / 30 - 0.5, B.pos[i + 1] / top, B.pos[i + 2] / 30 - 0.5); nor.push(B.nor[i] * top / 30, B.nor[i + 1], B.nor[i + 2] * top / 30); col.push(...(C[slot] || C.wall)); }
@@ -202,7 +202,6 @@ function formCrowns(planet, g, H) {
     g[k] = geo; H[k] = top / 30;
   }
 }
-const CROWN_H = { spire: 0.35, pyramid: 0.12, dome: 0.5, ring: 0.18, antenna: 0.3, pad: 1, crown: 0.08, blade: 0.2, vault: 0.5 };
 
 export class CityView {
   constructor(planet, propLib = null) {
@@ -276,9 +275,9 @@ export class CityView {
         const seed = parseInt(bd.id.replace(/\D/g, '').slice(-6), 10) % 997 / 997 + (i * 31 + j * 17) % 13;
         for (const t of bd.tiers) (t.shape ? (shaped[t.shape] ||= []) : tiers).push([t.r, base + t.y0, t.y1 - t.y0, bd.style, seed, bd.enter && t === bd.tiers[0] ? bd.id : null, bd.floor, bd.bay]);
         // most towers wear their world's own crown (its forms, gen/forms.js) in place of the generic ones; the rest keep theirs
-        const tt = bd.tiers.at(-1), ws = Math.min(tt.r[2] - tt.r[0], tt.r[3] - tt.r[1]), own = bd.crown !== 'vault' && bd.crown !== 'pad' && ws > 8 && ws < 70 && (seed % 1) < (bd.crown ? 0.75 : 0.35) ? (((seed * 7) % 1) < 0.7 ? 'form0' : 'form1') : null, kind = own && this.crowns[own] ? own : bd.crown;
+        const K = crownOf(this.planet, B, bd), kind = K?.kind;
         if (kind) {
-          const t = tt, w = t.r[2] - t.r[0], d = t.r[3] - t.r[1], s = Math.min(w, d);
+          const { t, w, d, s } = K;
           (crowns[kind] ||= []).push([t.r, base + t.y1, s * this.crownH[kind] * (kind === 'antenna' ? 3 : 1) + (kind === 'spire' ? s * 0.6 : 0), kind === 'vault' ? [w, d] : [s, s]]);
         }
         if (bd.top > 120) {   // aircraft-warning lights: the crown's tip, else the roof's four corners
