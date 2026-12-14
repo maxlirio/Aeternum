@@ -19,11 +19,15 @@ function pathGap(trip, along, p, T) {
 }
 export class RoadLife {
   constructor() { this.cars = new Map(); }           // id → { d (seconds behind), r (0 stopped .. 1 at pace) }
-  delayOf = id => this.cars.get(id)?.d || 0;
+  // how far behind its schedule a car is at this.now (the clock the frame's positions are asked at, set by whoever asks): what it had when last
+  // stepped, and what it's lost since at the pace it was left at. A car held at a light loses exactly the time that's passed, so it stays exactly
+  // where it stopped (counted a frame late, in frames of uneven length, it shook back and forth by the difference)
+  now = null;
+  delayOf = id => { const c = this.cars.get(id); return c ? c.d + (this.now != null && c.t != null ? (1 - c.r) * Math.max(0, Math.min(0.5, this.now - c.t)) : 0) : 0; };
   rateOf = id => this.cars.get(id)?.r ?? 1;
   // list: the cars near you, each { id, pos, facing, speed, type, stop? (metres to a stop line it
   // must obey) }; people: [[x, y, z]] in the road, the cars will brake for them.
-  step(dt, list, people = []) {
+  step(dt, list, people = [], t = null) {
     const groups = new Map();
     for (const v of list) { const g = v.id.slice(0, v.id.lastIndexOf(':')); (groups.get(g) || groups.set(g, []).get(g)).push(v); }
     const seen = new Set();
@@ -46,10 +50,11 @@ export class RoadLife {
       }
       // the speed from which it could still stop in the room it has; it can't brake harder than a car can
       const pace = Math.max(1, v.speed), safe = D === Infinity ? pace : Math.sqrt(2 * PLAN_DECEL * Math.max(0, D - 0.4)), want = Math.min(1, safe / pace), c = this.cars.get(v.id) || { d: 0, r: 1 };
-      c.r = want < c.r ? Math.max(want, c.r - MAX_DECEL / pace * dt) : Math.min(want, c.r + ACCEL / pace * dt);
-      c.d += (1 - c.r) * dt;
+      const el = t != null && c.t != null ? Math.max(0, Math.min(0.5, t - c.t)) : t != null ? 0 : dt;      // (by the clock, since it was last looked at)
+      c.d += (1 - c.r) * el; if (t != null) c.t = t;
+      c.r = want < c.r ? Math.max(want, c.r - MAX_DECEL / pace * el) : Math.min(want, c.r + ACCEL / pace * el);
       this.cars.set(v.id, c);
     }
-    for (const [id, c] of this.cars) if (!seen.has(id)) { c.d -= CATCH_UP * dt; c.r = 1; if (c.d <= 0) this.cars.delete(id); }
+    for (const [id, c] of this.cars) if (!seen.has(id)) { c.d -= CATCH_UP * dt; c.r = 1; if (t != null) c.t = t; if (c.d <= 0) this.cars.delete(id); }
   }
 }

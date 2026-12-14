@@ -2965,6 +2965,7 @@ async function start(fresh) {
     // (a lighter's a solid thing: fly into one and you've hit it)
     if (flight && !docking) for (const a of tenders) { const dx = flight.pos[0] - a.c[0], dy = flight.pos[1] - (a.c[1] + 1.5 - (a.load ? 1.6 : 0)), dz = flight.pos[2] - a.c[2], R = a.r + (a.load ? 1.5 : 0) + Math.max(2, flight.L.W * 0.4), d = Math.hypot(dx, dy, dz); if (d < R && d > 0.01) { const k = (R - d) / d; flight.pos[0] += dx * k; flight.pos[1] += dy * k; flight.pos[2] += dz * k; const sp = flight.airspeed; if (sp > 6) { flight.impact = Math.max(flight.impact || 0, sp); flight.vel[0] *= 0.3; flight.vel[1] *= 0.3; flight.vel[2] *= 0.3; } } }
     else if (!flight && !ride) for (const a of tenders) { const dx = ctrl.pos[0] - a.c[0], dz = ctrl.pos[2] - a.c[2], top = a.c[1] + 4, low = a.c[1] - (a.load ? 4.4 : 0.2), R = a.load ? 3 : 4.5, d = Math.hypot(dx, dz); if (d < R && d > 0.01 && ctrl.pos[1] < top && ctrl.pos[1] + 1.8 > low) { ctrl.pos[0] += dx / d * (R - d); ctrl.pos[2] += dz / d * (R - d); } }
+    cityTraffic.life.now = t;      // (sim/roadlife.js: every car's wait is read as of this frame's clock)
     const traffic = trafficNear(planet, s, t, ctrl.pos[0], ctrl.pos[2], 1400, cityTraffic.life.delayOf);
     stepCrashes(dt, t, wx0 => wx0, traffic); lastTraffic = traffic;
     vehView.update(traffic.filter(v => !trafficGone.has(v.id)).map(v => ({ ...v, pos: toRender(...v.pos) })).concat(vehicles.filter(v => !wrecks.get(v.id)?.hits?.length && !(wrecks.get(v.id)?.burnt > 0) && (!ride || v.id !== ride.v.id) && Math.abs(v.pos[0] - ctrl.pos[0]) < 400 && Math.abs(v.pos[2] - ctrl.pos[2]) < 400).map(v => ({ ...v, pos: toRender(...v.pos) }))
@@ -3053,7 +3054,8 @@ async function start(fresh) {
         }
       }
     }
-    const riders = trafficNear(planet, s, t, ctrl.pos[0], ctrl.pos[2], 160, cityTraffic.life.delayOf).filter(v => !v.parked && !trafficGone.has(v.id)).map(v => {   // the riders of passing traffic (seated, a little behind the bike's centre); a car wrecked or taken has no one driving it on
+    // (from the very list the vehicles were drawn from this frame: asked again here, after a car held at a light has had its wait added to, they'd sit a frame's worth off it and shake)
+    const riders = traffic.filter(v => !v.parked && !trafficGone.has(v.id) && (v.pos[0] - ctrl.pos[0]) ** 2 + (v.pos[2] - ctrl.pos[2]) ** 2 < 160 * 160).map(v => {   // the riders of passing traffic (seated, a little behind the bike's centre); a car wrecked or taken has no one driving it on
       const fx = Math.sin(v.facing), fz = Math.cos(v.facing);
       const T = typeOf(v); return { id: v.id, age: 30, pose: 'sit', moving: false, facing: v.facing, pos: toRender(v.pos[0] + fx * T.seat[0], v.pos[1] + T.seat[1] - 0.5, v.pos[2] + fz * T.seat[0]) };
     });
