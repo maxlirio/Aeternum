@@ -20,6 +20,8 @@ const SPEC = {
 };
 export const ARMOR = SPEC;
 const ROCKET = { kind: 'rocket', vel: 115, dmg: 520, R: 2.4, he: 95 };
+// what a shoulder launcher throws (gen/weapons.js: a make's `launcher`): a rocket flies flat and breaks armour; a grenade round is lobbed and bursts wide
+export const LAUNCH = { rocket: ROCKET, grenade: { kind: 'grenade', vel: 62, dmg: 150, R: 4.2, he: 125 } };
 const G = 9.81, WANT = { tank: 2, apc: 1 };
 const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
 
@@ -96,7 +98,8 @@ export class Armor {
   control(V, { fwd, right, aim, fire, mg }) { V.drive = { fwd, right }; V.aimPt = aim; V.fire = fire; V.mgOn = mg; }
 
   step(dt, you) {
-    const I = this.I; if (!I.F) return; this.t += dt; this.you = you;
+    const I = this.I; if (!I.F) { if (this.rounds.length) this.stepRounds(dt, you); return; }      // (no line being fought here: what's been fired still flies, and bursts)
+    this.t += dt; this.you = you;
     // each side keeps its armour up (theirs only while the director lets it: sim/infantry.js)
     for (const side of ['ours', 'theirs']) { if ((this.respawn[side] -= dt) > 0) continue; const foeOfYou = you?.side === 'ours' ? 'theirs' : 'ours';
       if (side === foeOfYou && I.cap() < 1 && Math.random() < 0.7) { this.respawn[side] = 5; continue; } const sg = side === 'ours' ? -1 : 1;
@@ -335,6 +338,13 @@ export class Armor {
     this.rounds.push({ p: from.slice(), v: dir.map(x => x / l * ROCKET.vel), side, by, from: null, ...ROCKET, age: 0 });
     this.events.push({ type: 'launch', p: from.slice(), by });
   }
+  // a round out of a shoulder launcher (LAUNCH[what]), from `from` toward `to`; err: how far it may wander
+  launch(what, from, to, side, by, err = 0) {
+    const S = LAUNCH[what] || ROCKET, dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2], L = Math.hypot(dx, dy, dz) || 1, j = () => (Math.random() - 0.5) * 2 * err;
+    const dir = [dx / L + j(), dy / L + j() * 0.5 + (S.kind === 'grenade' ? 0.06 : 0), dz / L + j()], l = Math.hypot(...dir);
+    this.rounds.push({ p: from.slice(), v: dir.map(x => x / l * S.vel), side, by, from: null, ...S, age: 0 });
+    this.events.push({ type: 'launch', p: from.slice(), by });
+  }
   // a blast near hulls (a grenade, a shell landing): a little through the deck, more the closer
   splash(p, R, dmg, by) { for (const V of this.list) { if (V.dead || by === V.side) continue; const d = I_near(V.pos, p); if (d < R + V.T.L / 2) { const k = Math.max(0, 1 - Math.max(0, d - V.T.L / 3) / R); if (k > 0) this.damage(V, dmg * k * (V.kind === 'tank' ? 0.12 : 0.5), by, null); } } }      // (a blast beside a tank does little to it: it takes a round into it)
 
@@ -349,6 +359,7 @@ export class Armor {
       const m = I.onRay(o, dir, best); if (m && m.M.hp > 0) { best = m.along; hit = { M: m.M }; }
       if (you?.alive && !you.tank && R.side !== you.side) { const px = you.pos[0] - o[0], py = you.pos[1] + 1 - 0.45 * (you.low || 0) - o[1], pz = you.pos[2] - o[2], al = px * dir[0] + py * dir[1] + pz * dir[2]; if (al > 0 && al < best && Math.hypot(px - dir[0] * al, py - dir[1] * al, pz - dir[2] * al) < 0.45) { best = al; hit = { you: true }; } }
       for (let k = 1; k <= 4; k++) { const d = best * k / 4, x = o[0] + dir[0] * d, z = o[2] + dir[2] * d; if (I.ground(x, z) > o[1] + dir[1] * d) { best = d; hit = { ground: true }; break; } }
+      if (R.age > 0.04) { const w2 = this.hooks.hard?.(o, dir, best); if (w2 != null && w2 < best) { best = w2; hit = { wall: true }; } }      // (a wall, a roof, a tree, a rock: whatever's built or standing stops it)
       const p = [o[0] + dir[0] * best, o[1] + dir[1] * best, o[2] + dir[2] * best];
       if (hit) { this.impact(R, p, dir, hit, you); continue; }
       R.p = p; if (R.age < 4) keep.push(R);
@@ -362,8 +373,8 @@ export class Armor {
     this.events.push({ type: 'blast', p, R: R.R, kind: R.kind, onHull: !!hit.V });
     // the blast: men, you, the works
     for (const M of I.men) { if (M.hp <= 0) continue; const d = I.near(M.pos, p) + Math.max(0, Math.abs(M.pos[1] + 0.8 - p[1]) - 1); if (d < R.R) { const shelter = M.duck > 0.5 && M.goal?.C && I.coverBetween([p[0], p[1] + 0.3, p[2]], [M.pos[0], M.pos[1] + 0.6, M.pos[2]]); const kill = I.hurt(M, (R.he * (1 - d / R.R) + 12) * (shelter ? 0.35 : 1) * (hit.M === M ? 3 : 1), by, [M.pos[0] - p[0], M.pos[2] - p[2]]); if (R.by === 'player' && kill) this.events.push({ type: 'yourHit', kill: true }); } else if (d < R.R * 3) M.sup = Math.min(1, M.sup + 0.45); }
-    if (you?.alive && !you.tank) { const d = I.near(you.pos, p); if (hit.you || d < R.R) { const dmg = Math.round(hit.you ? R.he * 0.9 : (R.he * 0.6) * (1 - d / R.R) + 6); I.int += dmg / 45; this.hooks.hitPlayer?.(dmg, R.by === 'player' ? 'your own round' : R.kind === 'rocket' ? 'a launcher round' : `a ${I.F.b.name} ${R.kind === 'shell' ? 'tank shell' : 'cannon round'}`, p); } else if (d < R.R * 4) I.int += 0.3; }
-    I.damageCover(p, R.R, R.he * 2.2); I.cutWire(p, R.R * 0.6);
+    if (you?.alive && !you.tank) { const d = I.near(you.pos, p); if (hit.you || d < R.R) { const dmg = Math.round(hit.you ? R.he * 0.9 : (R.he * 0.6) * (1 - d / R.R) + 6); I.int += dmg / 45; this.hooks.hitPlayer?.(dmg, R.by === 'player' ? 'your own round' : R.kind === 'rocket' ? 'a launcher round' : `a ${I.F?.b.name || ''} ${R.kind === 'shell' ? 'tank shell' : 'cannon round'}`, p); } else if (d < R.R * 4) I.int += 0.3; }
+    if (I.F) { I.damageCover(p, R.R, R.he * 2.2); I.cutWire(p, R.R * 0.6); }
     if (!hit.V) this.splash(p, R.R, R.he, by);
   }
 }

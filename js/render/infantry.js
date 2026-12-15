@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { lib, poseCrowd } from '../player/mixamo.js';
 import { buildRig, applyPose, holdLong } from '../player/avatar.js';
-import { armParts } from './weapons.js';
+import { armParts, advParts } from './weapons.js';
 import { townSurface } from './materials.js';
 
 const MAX = 64, SIDES = { ours: { suit: 0x4a5236, pad: 0x2a2c22, hair: 0x3a4030, accent: 0x9aa070 }, theirs: { suit: 0x5e4436, pad: 0x2e2420, hair: 0x4a3a30, accent: 0xb06a40 } };
@@ -18,7 +18,10 @@ export class InfantryView {
     const white = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8 });
     this.rig = buildRig({ suit: white, pad: white, skin: white, hair: white, accent: white });
     this.meshes = this.rig.parts.map(({ mesh, kind }) => { const im = new THREE.InstancedMesh(mesh.geometry, white, MAX); im.count = 0; im.castShadow = true; im.frustumCulled = false; im.userData.kind = kind; this.group.add(im); return im; });
-    this.guns = armParts(planet, 'carbine').map(p => { const im = new THREE.InstancedMesh(p.geometry, p.material, MAX); im.count = 0; im.castShadow = true; im.frustumCulled = false; this.group.add(im); return im; });
+    // each side's rifle: one of the makes (gen/weapons.js), by the nation that issues it; the old pattern carbine stands in until its model's in
+    const inst = parts => parts.map(p => { const im = new THREE.InstancedMesh(p.geometry, p.material, MAX); im.count = 0; im.castShadow = true; im.frustumCulled = false; this.group.add(im); return im; });
+    this.gunSets = { ours: inst(armParts(planet, 'carbine')), theirs: inst(armParts(planet, 'carbine')) }; this.gunMake = {};
+    this.issue = (side, adv) => { if (this.gunMake[side] === adv) return; this.gunMake[side] = adv; advParts(adv).then(parts => { if (!parts || this.gunMake[side] !== adv) return; for (const im of this.gunSets[side]) { this.group.remove(im); im.dispose(); } this.gunSets[side] = inst(parts); }).catch(e => console.warn('soldiers\' guns', e)); };
     // tracers: short bright streaks along each shot
     this.tr = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
     this.tr.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX * 6), 3)); this.tr.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(MAX * 6), 3)); this.tr.frustumCulled = false; this.group.add(this.tr);
@@ -109,7 +112,7 @@ export class InfantryView {
   }
   update(I, dt, t) {
     if (!I.F) { this.group.visible = false; if (this.line) this.line.visible = false; return; } this.group.visible = true;
-    if (this.builtFor !== I.F) { this.builtFor = I.F; this.build(I); } this.line.visible = true; this.works(I);
+    if (this.builtFor !== I.F) { this.builtFor = I.F; this.build(I); { const a = issuedBy(I.F.a?.name), b0 = issuedBy(I.F.b?.name), b = b0 === a ? ISSUED[(ISSUED.indexOf(a) + 3) % ISSUED.length] : b0; this.issue('ours', a); this.issue('theirs', b); } } this.line.visible = true; this.works(I);
     const rig = this.rig, n = Math.min(MAX, I.men.length);
     for (let i = 0; i < n; i++) {
       const M = I.men[i], L = SIDES[M.side], h = hashId(M.id); let ph = this.gait.get(M.id) || 0; if (M.moving) ph += dt * 6.2; this.gait.set(M.id, ph);
@@ -121,9 +124,9 @@ export class InfantryView {
       rig.root.updateMatrixWorld(true);
       for (const im of this.meshes) { const part = rig.parts[this.meshes.indexOf(im)]; im.setMatrixAt(i, part.mesh.matrixWorld); im.setColorAt(i, this.col.setHex(im.userData.kind === 'skin' ? SKIN[h % SKIN.length] : L[im.userData.kind])); }
       this.m.copy(rig.gunSock.matrixWorld); if (M.hp <= 0) this.m.makeTranslation(0, -100, 0); else if (M.climb) this.m.copy(rig.torso.matrixWorld).multiply(SLUNG);      // (on a ladder: slung across his back)
-      for (const im of this.guns) im.setMatrixAt(i, this.m);
+      for (const sd in this.gunSets) for (const im of this.gunSets[sd]) im.setMatrixAt(i, sd === M.side ? this.m : GONE);
     }
-    for (const im of this.meshes.concat(this.guns)) { im.count = n; im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; }
+    for (const im of this.meshes.concat(this.gunSets.ours, this.gunSets.theirs)) { im.count = n; im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; }
     // tracers: a streak a third of the way along, moving out; the muzzle flash at the start
     const tp = this.tr.geometry.attributes.position, tc = this.tr.geometry.attributes.color, fp = this.flash.geometry.attributes.position; let k = 0;
     for (const S of I.shots) { if (k >= MAX) break; const age = (I.t - S.t) / 0.25, f0 = Math.min(1, age * 1.4), f1 = Math.min(1, f0 + 0.18), A = S.from, B = S.to, a = this.toRender(A[0] + (B[0] - A[0]) * f0, A[1] + (B[1] - A[1]) * f0, A[2] + (B[2] - A[2]) * f0), b = this.toRender(A[0] + (B[0] - A[0]) * f1, A[1] + (B[1] - A[1]) * f1, A[2] + (B[2] - A[2]) * f1), c = S.side === 'ours' ? [1, 0.85, 0.5] : [1, 0.55, 0.35], w = 1 - age;
@@ -191,6 +194,10 @@ export function soldierPose(rig, M, ph, now = 0, mv = null) {
   // hit: thrown back a little at the shoulders
   if (M.flinch > 0) { const k = Math.min(1, M.flinch / 0.28); rig.torso.rotation.x -= 0.45 * k; rig.torso.rotation.z = (((M.id.length * 7) % 2) ? 0.2 : -0.2) * k; }
 }
+const GONE = new THREE.Matrix4().makeTranslation(0, -1000, 0);
+// the rifles nations issue (gen/weapons.js makes): a nation's is picked by its name, so it's always the same one
+const ISSUED = ['rf_varga_line', 'rf_halden_battle', 'rf_kestrel_assault', 'rf_brakk_trench', 'rf_tern_ranger', 'c_halden_m4x', 'c_tern_skirmisher', 'c_ilmari_frontier', 'rf_varga_bullpup', 'e_sidra_beam_rifle', 'e_grell_plasma_rifle'];
+export const issuedBy = name => { let h = 0; for (const ch of String(name || '')) h = (Math.imul(h, 31) + ch.charCodeAt(0)) >>> 0; return ISSUED[h % ISSUED.length]; };
 const FALL = 0.55, SLUNG = new THREE.Matrix4().compose(new THREE.Vector3(0.04, 0.22, -0.17), new THREE.Quaternion().setFromEuler(new THREE.Euler(-1.3, 0, 0.5)), new THREE.Vector3(1, 1, 1));
 const hashId = s => { let h = 7; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0; return h; };
 function mergeGeo(list) {

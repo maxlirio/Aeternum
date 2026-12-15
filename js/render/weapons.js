@@ -171,4 +171,19 @@ function advObject(A, W) {
   M.then(scene => { g.add(scene.clone(true)); g.userData.ready = true; }).catch(e => console.warn('weapon model', W.id, e));
   return g;
 }
+// a make's parts as plain geometry in the hand's frame (the middle of the palm at the origin, +z down the bore), each with its material: for
+// drawing many of one gun at once (render/infantry.js). → Promise<[{ geometry, material }]>
+const advFlat = new Map();
+export function advParts(adv) {
+  const W = ARMS_BY_MODEL[adv]; if (!W) return Promise.resolve(null); let P = advFlat.get(adv); if (P) return P;
+  let M = advMade.get(W.id); if (!M) advMade.set(W.id, M = new GLTFLoader().loadAsync(new URL(`../../assets/weapons/${W.id}.glb`, import.meta.url).href).then(q => { q.scene.traverse(o => { if (o.isMesh) { o.castShadow = true; o.frustumCulled = false; } }); return q.scene; }));
+  P = M.then(scene => { scene.updateMatrixWorld(true); const inv = scene.matrixWorld.clone().invert(), g0 = W.grip || [0, 0, 0], out = [], m4 = new THREE.Matrix4(), v = new THREE.Vector3(), n3 = new THREE.Matrix3();
+    scene.traverse(o => { if (!o.isMesh) return; const G = o.geometry, pos = G.attributes.position, nor = G.attributes.normal, uv = G.attributes.uv, n = pos.count, P3 = new Float32Array(n * 3), N3 = nor ? new Float32Array(n * 3) : null, U2 = uv ? new Float32Array(n * 2) : null;
+      m4.multiplyMatrices(inv, o.matrixWorld); n3.getNormalMatrix(m4);
+      for (let i = 0; i < n; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(m4); P3[i * 3] = v.x - g0[0]; P3[i * 3 + 1] = v.y - g0[1]; P3[i * 3 + 2] = v.z - g0[2]; if (N3) { v.fromBufferAttribute(nor, i).applyMatrix3(n3).normalize(); N3[i * 3] = v.x; N3[i * 3 + 1] = v.y; N3[i * 3 + 2] = v.z; } if (U2) { U2[i * 2] = uv.getX(i); U2[i * 2 + 1] = uv.getY(i); } }
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(P3, 3)); if (N3) g.setAttribute('normal', new THREE.BufferAttribute(N3, 3)); if (U2) g.setAttribute('uv', new THREE.BufferAttribute(U2, 2)); if (G.index) g.setIndex(G.index.clone());
+      for (const m of [].concat(o.material)) out.push({ geometry: g, material: m }); });
+    return out; });
+  advFlat.set(adv, P); return P;
+}
 export function armObject(planet, id) { { const A = armsOf(id), W = A?.adv && typeof document !== 'undefined' ? ARMS_BY_MODEL[A.adv] : null; if (W) return advObject(A, W); } const g = new THREE.Group(), P = armParts(planet, id); for (const p of P) { const m = new THREE.Mesh(p.geometry, p.material); m.castShadow = true; g.add(m); } g.userData.meta = P.meta; return g; }

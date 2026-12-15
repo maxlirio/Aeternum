@@ -8,6 +8,8 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { captureRest, applyClimbPose, solveLimb } from './limbik.js';
 import { captureHand } from './grasp.js';
 import { armObject, gripsReady, gripOf } from '../render/weapons.js';
+import { Holder } from './hold/grip.js';
+import { ARMS } from '../gen/weapons.js';
 import { WEAPONS } from '../sim/processes/combat.js';
 import { loadMixamo, clipFor, infoOf } from './mixamo.js';
 import { adventurerContact } from './contact.js';
@@ -22,6 +24,10 @@ export async function loadAdventurer(url = './assets/adventurer.glb') {
   for (const id of ['sprint', 'rifle_back', 'strafe_l', 'strafe_r', 'rifle_aim', 'rifle_fire', 'rifle_draw', 'bayonet', 'slash', 'hook', 'grenade', 'hit_a', 'hit_b', 'punched', 'land_hard', 'jump_down', 'get_up', 'dazed', 'death_front', 'death_back', 'dying', 'prone_fire', 'fight_a', 'fight_b', 'nade_stand', 'nade_crouch', 'jump_run', 'jump_up', 'fall']) { const c = clipFor(id); if (c && !g.animations.some(a => a.name === id)) g.animations.push(c); }      // (the recorded takes: player/mixamo.js)
   root.traverse(o => { if (o.name && !by[o.name]) by[o.name] = o; if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false; } });
   root.traverse(o => { if (o.isBone) o.userData.q0 = o.quaternion.clone(); });
+  // the recorded takes joined to their stances (the character project's holder builds them from the pack's clips: a one-handed weapon's library cuts
+  // on the sword stance's feet, the knife stance and stab cut from their take, the two-handed cuts mirrored to the right hand); the body is put back after
+  { const p0 = []; root.traverse(o => { if (o.isBone) p0.push([o, o.position.clone()]); }); try { new Holder(root, g.animations); } catch (e) { console.warn('recorded takes', e); }
+    for (const [o, p] of p0) { o.position.copy(p); o.quaternion.copy(o.userData.q0); } root.updateMatrixWorld(true); }
   const skinned = []; root.traverse(o => { if (o.isSkinnedMesh) skinned.push(o); });
   const body = skinned.find(m => /body/i.test(m.name)) || skinned[0];
   const fing = (f, s) => ['01', '02', '03'].map(k => by[`${f}_${k}_${s}`]);
@@ -69,6 +75,21 @@ export async function loadAdventurer(url = './assets/adventurer.glb') {
   // the stored grips of what's held (r: the hand it's in, l: the other on it), and putting them on: a hand that holds a thing one-handed is turned so the
   // thing points as the stance means it to (the stances were made for a thing lying square in the hand; a stored grip lies it as a hand really holds it)
   const stored = { r: null, l: null }, _gq = new THREE.Quaternion();
+  // what's fought with how (the recorded takes of each kind of thing, those that are in the pack): its stance, and its blows in the order they're thrown
+  const FIGHT = { sword: { idle: 'sword_idle', blows: ['mx_stable_sword_inward_slash_sw', 'cut_lunge_sw', 'cut_double_sw', 'cut_combo_sw'] }, knife: { idle: 'knife_ready', blows: ['knife_stab', 'kv_stab_kn'] },
+    great: { idle: 'sword_guard_r', blows: ['cut_a_g', 'cut_b_g', 'cut_c_g'], two: true, hilt: true }, pole: { idle: 'kv_pole_thrust', still: true, blows: ['kv_pole_thrust'], two: true } };
+  const fightOf = id => { const A = ARMS[id]; if (!A || A.ranged) return null; const k = A.form === 'lance' ? 'pole' : A.two ? 'great' : A.form === 'blade' && A.reach < 1.75 ? 'knife' : 'sword', F = FIGHT[k];
+    const blows = F.blows.filter(n => clip(n)); return blows.length && clip(F.idle) ? { ...F, kind: k, blows } : null; };
+  // the left hand onto its stored grip on what the right hand holds (a greatsword's hilt, a hammer's haft): its socket where the thing wants it, the arm after it
+  const leftOn = k => { const gun = held.children[0], S = by.socket_hand_l; if (!gun || !stored.l || !S || !by.upperarm_l) return; root.updateMatrixWorld(true);
+    const gq = gun.getWorldQuaternion(new THREE.Quaternion()), gp = gun.getWorldPosition(new THREE.Vector3()), oq = new THREE.Quaternion().fromArray(stored.l.q), op = new THREE.Vector3().fromArray(stored.l.p);
+    const sq = gq.multiply(oq.invert()), sp = gp.sub(op.applyQuaternion(sq)), hqW = sq.clone().multiply(S.quaternion.clone().invert()), wl = by.hand_l.getWorldPosition(new THREE.Vector3()).lerp(sp.sub(S.position.clone().applyQuaternion(hqW)), k);
+    const shL = by.upperarm_l.getWorldPosition(new THREE.Vector3()), fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(root.getWorldQuaternion(new THREE.Quaternion())), left = new THREE.Vector3(fwd.z, 0, -fwd.x);
+    solveLimb(by.upperarm_l, by.lowerarm_l, by.hand_l, wl, shL.clone().addScaledVector(UP, -0.8).addScaledVector(left, 0.35).addScaledVector(fwd, 0.1));
+    const q0 = by.hand_l.getWorldQuaternion(new THREE.Quaternion()); setWorldQuat(by.hand_l, q0.slerp(hqW, k)); };
+  let fight = null, blowN = 0, laid = false, fightUp = null;      // (fightUp: the stance's arms and trunk over the legs' own gait, while you move)
+  // the thing in the hand: as its stored grip has it; or (laid) square in the hand with its grip point there, for when it's laid along the line between the two hands
+  const seat = on => { const gun = held.children[0]; if (!gun?.userData.meta?.adv || laid === on) return; laid = on; if (!on && stored.r) { gun.position.fromArray(stored.r.p); gun.quaternion.fromArray(stored.r.q); } else { gun.quaternion.identity(); gun.position.fromArray(gun.userData.meta.grip).multiplyScalar(-1); } };
   const closeHand = (G, k) => { if (!G) return; for (const n in G.fingers) { const b = by[n]; if (!b) continue; _gq.fromArray(G.fingers[n]); if (k >= 0.999) b.quaternion.copy(_gq); else b.quaternion.slerp(_gq, k); } };
   const squareHand = () => { const G = stored.r, h = by.hand_r; if (!G || !h || socket === h) return; root.updateMatrixWorld(true);
     const sw = socket.getWorldQuaternion(new THREE.Quaternion()), want = sw.multiply(_gq.fromArray(G.q).invert()).multiply(socket.quaternion.clone().invert()); setWorldQuat(h, want); };
@@ -189,10 +210,12 @@ export async function loadAdventurer(url = './assets/adventurer.glb') {
       // a long gun put away: the recorded put-back over the shoulder, the gun in the hand until it's there
       if (was?.ranged && was.two && !(W?.ranged && W.two) && clip('rifle_draw') && !this._stowing) { this._stowing = true; play('rifle_draw', { from: 3.3, to: 5.6, rate: 1.9, upper: true, done: () => { this._stowing = false; heldId = '__stowed'; this.setHeld(id); } }); return; }
       if (this._stowing) return;
-      heldId = id; held.clear();
+      heldId = id; held.clear(); laid = false; fight = id && id !== 'fists' ? fightOf(id) : null; blowN = 0;
       if (W?.ranged && W.two && !(was?.ranged && was.two) && clip('rifle_draw')) play('rifle_draw', { from: 0.5, to: 3.1, rate: 1.9, upper: true });      // (and one taken up: off the back, into the hands)
       long = !!(W && W.ranged && W.two);
-      aimIdle = W && id !== 'fists' && !(W.ranged && W.two) ? (W.ranged ? act.pistol_idle : act.sword_idle) || null : null; ranged = !!(W && W.ranged);      // (a long gun has no idle of its own: it's carried at your side, sideCarry)
+      const idleWas = aimIdle, stance = n => fight.still ? (act[n + ':held'] ||= mixer.clipAction(clip(n).clone())) : act[n];      // (a stance that's one held frame of a take has an action of its own: the take itself is played over it)
+      aimIdle = W && id !== 'fists' && !(W.ranged && W.two) ? (W.ranged ? act.pistol_idle : fight ? stance(fight.idle) : act.sword_idle) || null : null; if (idleWas && idleWas !== aimIdle) { idleWas.weight = 0; idleWas.stop(); } if (fight?.still && aimIdle) { aimIdle.timeScale = 0; aimIdle.time = 0; } else if (aimIdle) aimIdle.timeScale = 1;
+      if (fightUp) fightUp.weight = 0; fightUp = fight ? (upperActs[fight.idle + ':st'] ||= upperOf(fight.idle)) : null; if (fightUp && fight.still) { fightUp.timeScale = 0; fightUp.time = 0; } ranged = !!(W && W.ranged);      // (a long gun has no idle of its own: it's carried at your side, sideCarry)
       stored.r = stored.l = null;
       if (id && this.planet && W && id !== 'fists') { const gun = armObject(this.planet, id), adv = gun.userData.meta?.adv; held.add(gun);
         // a make with stored grips lies in the hand as its grip has it; one without, by its grip point in the middle of the palm
@@ -203,7 +226,9 @@ export async function loadAdventurer(url = './assets/adventurer.glb') {
     crouch(k) { crouchK = k; },
     punch() { side ^= 1; if (side && clip('hook')) { play('hook', { from: 0.45, to: 1.75, rate: 1.7, upper: true }); return; } const a = act.punch_jab || act.strike_straight_r_1; if (!a) return; oneShot = a; a.reset(); a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = false; a.weight = 1; a.timeScale = 1.2; a.play(); },
     // a blow with what's in your hand: fists, a blade (an inward slash), a long gun (the bayonet, or the muzzle, driven in)
-    melee(id) { const W = WEAPONS[id]; if (!W || id === 'fists') return this.punch(); if (W.ranged && W.two) play('bayonet', { from: 0.55, to: 2.5, rate: 1.6, still: true }); else play('slash', { from: 0.3, to: 1.9, rate: 1.5, upper: true }); },
+    melee(id) { const W = WEAPONS[id]; if (!W || id === 'fists') return this.punch(); if (W.ranged && W.two) play('bayonet', { from: 0.55, to: 2.5, rate: 1.6, still: true });
+      else if (fight) { const n = fight.blows[blowN++ % fight.blows.length]; play(n, { rate: 1.2, still: true }); }      // (the recorded take of its kind, the whole body in it, where you stand)
+      else play('slash', { from: 0.3, to: 1.9, rate: 1.5, upper: true }); },
     moveDir(a) { moveAng = a; },
     guard(on) { guard = !!on; },      // (fists up, squared up to someone: you step round them sideways)
     weights() { const o = {}; for (const A of mixer._actions) if (A.weight > 0.05 && mixer._isActiveAction(A)) o[A.getClip().name] = +A.weight.toFixed(2); if (window.__dbg) Object.assign(o, { _guard: guard, _ang: +moveAng.toFixed(2), _ranged: ranged, _gunUp: +gunUp.toFixed(2), _two: !!held.children[0]?.userData.meta?.two, _held: held.children.length }); return o; },      // (what's playing: for the tests)      // which way you're going, against the way you face (+ to your left)
@@ -244,6 +269,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb') {
       // a long gun ready (the recorded rifleman's stance, firing when you are); else the weapon's own idle
       { const up = long && gunUp > 0.3, want = up ? (firing > 0 ? act.rifle_fire : act.rifle_aim) || aimIdle : aimIdle; for (const A of [act.rifle_aim, act.rifle_fire, aimIdle]) if (A && A !== want) A.weight += (0 - A.weight) * Math.min(1, dt * 6);
         if (want && !pose) { want.play(); want.weight += ((speed < 0.3 ? 1 : 0) * (up ? 1 : 1 - gunUp) - want.weight) * Math.min(1, dt * 6); } }
+      if (fightUp) fightUp.weight += ((!pose && !climb && speed >= 0.3 ? 4 : 0) - fightUp.weight) * Math.min(1, dt * 8);
       firing = Math.max(0, firing - dt);
       // prone: down on your front, the rifle in front of you (the recorded take, its shots played while you fire)
       if (prone && !pose && !climb) { if (!takes.some(T => T.id === 'prone_fire' && !T.out)) play('prone_fire', { loop: true, rate: 0, still: true }); const P = takes.find(T => T.id === 'prone_fire' && !T.out); if (P) P.rate = proneFire > 0 ? 1 : 0; proneFire = Math.max(0, proneFire - dt); }
@@ -261,10 +287,14 @@ export async function loadAdventurer(url = './assets/adventurer.glb') {
       if (long && !pose && !climb && !busy && !drawing) sideCarry();      // (at your side; shoulderGun brings it up from there)
       if (ranged && !pose && !climb && gunUp > 0.02 && !busy && !drawing) shoulderGun(gunUp);
       // in a take with the whole body (flat on your front, the bayonet) the take's own hands hold a long gun: it lies from the right hand to the left
-      if (stored.r && !pose && !climb) { if (!long && !busy) squareHand(); closeHand(stored.r, 1); if (stored.l && long && gunUp > 0.05 && !busy && !drawing) closeHand(stored.l, Math.min(1, gunUp * 1.4)); }
+      const both = !!fight?.two && !pose && !climb;      // (a thing fought with in two hands: both on it, always)
+      const lay = both && !fight.hilt;      // (a pole lies along the line between the hands; a hilt or a haft is in the right hand, and the left comes to it)
+      seat(lay || (long && busy));
+      if (stored.r && !pose && !climb) { if (ranged && !long && !busy) squareHand(); closeHand(stored.r, 1); if (both) closeHand(stored.l, 1); if (stored.l && long && gunUp > 0.05 && !busy && !drawing) closeHand(stored.l, Math.min(1, gunUp * 1.4)); }
       held.quaternion.identity(); if (held.userData.slung) { held.position.set(0, 0, 0); held.userData.slung = false; }
-      if (long && busy && by.hand_l) { root.updateMatrixWorld(true); const r = by.hand_r.getWorldPosition(new THREE.Vector3()), l = by.hand_l.getWorldPosition(new THREE.Vector3()), d = l.sub(r), n = d.length();
-        if (n > 0.15 && n < 1) { d.normalize(); const X = new THREE.Vector3().crossVectors(UP, d).normalize(), Y = new THREE.Vector3().crossVectors(d, X), want = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(X, Y, d));
+      if (both && fight.hilt && stored.l) leftOn(1);
+      if ((long && busy || lay) && by.hand_l) { root.updateMatrixWorld(true); const r = (by.socket_hand_r || by.hand_r).getWorldPosition(new THREE.Vector3()), l = (by.socket_hand_l || by.hand_l).getWorldPosition(new THREE.Vector3()), d = l.sub(r), n = d.length();
+        if (n > 0.1 && n < 1.2) { d.normalize(); { const m = held.children[0]?.userData.meta; if (lay && m?.off && m.grip && m.off[2] < m.grip[2]) d.negate(); }      /* (the second hand behind the first on it, as on a greatsword's hilt: the thing points the other way along them) */ const X = new THREE.Vector3().crossVectors(UP, d).normalize(), Y = new THREE.Vector3().crossVectors(d, X), want = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(X, Y, d));
           held.quaternion.copy(socket.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(want)); } }
       if (pose === 'sit') {      // thighs level, shins down, hands on the knees
         const f = new THREE.Vector3(0, 0, 1).applyQuaternion(root.getWorldQuaternion(_q)), down = new THREE.Vector3(0, -1, 0);

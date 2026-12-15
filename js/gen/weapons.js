@@ -37,7 +37,7 @@ const BASE = {      // by family (and hands): [dmg, reach, every, kg, value, for
   carbine: [50, 140, 0.11, 3.2, 1800, 'long', { ranged: true, spread: 0.02, two: true, optic: true, zoom: 4, under: true }], rifle: [62, 220, 0.14, 3.9, 2500, 'long', { ranged: true, spread: 0.012, two: true }],
   shotgun: [90, 34, 0.85, 3.6, 900, 'scatter', { ranged: true, spread: 0.02, wide: 2.6, two: true }], marksman: [150, 420, 1.4, 6.0, 3600, 'long', { ranged: true, spread: 0.0016, two: true, scope: true, zoom: 8 }],
   heavy: [46, 180, 0.07, 9.5, 5400, 'heavy', { ranged: true, spread: 0.03, two: true }], energy1: [40, 85, 0.22, 0.9, 1300, 'pistol', { ranged: true, spread: 0.01, energy: true }],
-  energy: [60, 160, 0.13, 3.3, 2800, 'long', { ranged: true, spread: 0.016, two: true, energy: true, optic: true, zoom: 4 }], launcher: [170, 120, 2.2, 6.5, 4800, 'heavy', { ranged: true, spread: 0.02, two: true, wide: 1.2 }],
+  energy: [60, 160, 0.13, 3.3, 2800, 'long', { ranged: true, spread: 0.016, two: true, energy: true, optic: true, zoom: 4 }], launcher: [170, 300, 2.2, 6.5, 4800, 'heavy', { ranged: true, spread: 0.02, two: true }],      /* (what it throws does the work: sim/armor.js LAUNCH; dmg is only what the shop card says) */
   knife: [34, 1.6, 0.5, 0.3, 60, 'blade', {}], sword: [60, 2.0, 0.6, 1.2, 950, 'blade', {}], sword2: [86, 2.3, 1.0, 2.6, 1700, 'blade', { two: true }],
   blunt: [28, 1.9, 0.7, 0.9, 140, 'baton', { stun: 7 }], blunt2: [82, 2.1, 1.3, 4.4, 520, 'maul', { two: true }], axe: [50, 1.7, 0.8, 1.1, 180, 'axe', {}], axe2: [88, 2.2, 1.2, 3.8, 900, 'axe', { two: true }],
   pole: [46, 2.9, 0.85, 2.1, 560, 'lance', { two: true }], tool: [30, 1.6, 0.7, 1.2, 110, 'baton', {}],
@@ -48,6 +48,7 @@ for (const w of ARMS_DATA) {
   // its leaning: hits harder (a), cycles quicker (b), carries further and surer (c); better all round costs more
   const kd = 0.88 + 0.26 * a, ke = 1.1 - 0.22 * b, kr = 0.9 + 0.24 * c, q = (kd / ke) * (0.6 + 0.4 * kr), glow = /energy|plasma|arc|beam|vibro|shock|electro|stun/i.test(w.name + w.palette);
   ARMS[w.id] = { name: w.name, dmg: Math.round(dmg * kd), reach: extra.ranged ? Math.round(reach * kr / 5) * 5 : +(reach * (0.94 + 0.12 * c)).toFixed(2), every: +(every * ke).toFixed(3), kg: +(kg * (0.9 + 0.2 * h(74))).toFixed(1),
+    ...(w.family === 'launcher' ? { launcher: /rocket|missile/i.test(w.name) ? 'rocket' : 'grenade' } : {}),
     value: Math.max(40, Math.round(value * Math.pow(q, 2.2) / 10) * 10), form, ...extra, ...(extra.spread ? { spread: +(extra.spread * (1.15 - 0.3 * c)).toFixed(4) } : {}), ...(glow ? { glow: true } : {}), ...(glow && extra.ranged ? { energy: true } : {}), adv: w.id, family: w.family };
 }
 export const advOf = id => ARMS[id]?.adv || null;

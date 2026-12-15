@@ -361,7 +361,7 @@ async function start(fresh) {
   const fromRender = (x, y, z) => [x + origin[0], y + origin[1], z + origin[2]];
   const ledgeView = new LedgeView(); root.add(ledgeView.group);
   // you: the ADVENTURER body once it has loaded (the placeholder until then, or for good with ?body=placeholder)
-  if (params.get('body') !== 'placeholder') loadAdventurer(params.get('body') === 'bare' ? './assets/adventurer.glb' : './assets/adventurer_kit.glb').then(A => { const old = avatar; A.planet = planet; A.lib = propLib; A.setWorld(probe, fromRender); A.setContact?.(bodyContact); A.object.position.copy(old.object.position); A.object.quaternion.copy(old.object.quaternion); A.object.visible = old.object.visible; scene.remove(old.object); scene.add(A.object); avatar = A; window.__body = 'adventurer'; }).catch(e => console.warn('body', e));
+  if (params.get('body') !== 'placeholder') loadAdventurer(params.get('body') === 'bare' ? './assets/adventurer.glb' : './assets/soldier.glb').then(A => { const old = avatar; A.planet = planet; A.lib = propLib; A.setWorld(probe, fromRender); A.setContact?.(bodyContact); A.object.position.copy(old.object.position); A.object.quaternion.copy(old.object.quaternion); A.object.visible = old.object.visible; scene.remove(old.object); scene.add(A.object); avatar = A; window.__body = 'adventurer'; }).catch(e => console.warn('body', e));
   let inSpace = false, geoAtX = 0, geoAtZ = 0;
   const world = new CollisionWorld(planet, s, (b, id) => { const q = world.townOf(b), T = q === homeS ? homeTown : towns.full.get(q.key); return !!T?.doorView && T.doorView.isPassable(T.doorIndex.get(b.key + '#' + id)); });   // (a town not built yet keeps its doors shut)
   const b2w = (b, ...at) => buildingToWorld(world.townOf(b), b, ...at);
@@ -1696,11 +1696,11 @@ async function start(fresh) {
   const kit = () => { const F = fitted(kitOf(store.meta, player.inventory)); SHIELD = F.shield; shield = SHIELD; nades = F.nades; rockets = F.rockets; };
   const arm = () => { const F = fitted(kitOf(store.meta, player.inventory)); for (const id of F.weapons) if (!inventoryOf(player).some(q => q.id === id)) giveItem(player, id); if (F.hand) player.weapon = F.hand; store.touchPlayer(); kit(); return F; };
   // the carbine's underslung launcher: an anti-armour round where you're looking
-  function fireLauncher() {
+  function fireLauncher(what = 'rocket') {      // (what: sim/armor.js LAUNCH — a shoulder launcher's own round, or the underslung one's rocket)
     if (rockets <= 0) { sound.blip(260); return; }
     const o = camera.position.clone(), dir = new THREE.Vector3(); camera.getWorldDirection(dir); const wo = [o.x + origin[0], o.y + origin[1], o.z + origin[2]];
     const from = [ctrl.pos[0] + Math.sin(cam.yaw) * 0.7, ctrl.pos[1] + 1.42, ctrl.pos[2] + Math.cos(cam.yaw) * 0.7], to = [wo[0] + dir.x * 400, wo[1] + dir.y * 400, wo[2] + dir.z * 400];
-    rockets--; armor.rocket(from, to, 'ours', 'player', scoped() ? 0.0015 : 0.008); sound.rocket(from); lastFired = performance.now() / 1000;
+    rockets--; armor.launch(what, from, to, 'ours', 'player', scoped() ? 0.0015 : 0.008); sound.rocket(from); lastFired = performance.now() / 1000;
     cam.pitch = Math.max(-0.9, cam.pitch - 0.035); fx.shake = Math.max(fx.shake, 0.25); for (let i = 0; i < 6; i++) fx.smoke([ctrl.pos[0] - Math.sin(cam.yaw) * (0.8 + i * 0.3), ctrl.pos[1] + 1.3, ctrl.pos[2] - Math.cos(cam.yaw) * (0.8 + i * 0.3)], 0.6, [0, 0], 0.5, 0.35);
   }
   // a tank of your own side: climb in (E beside it), and out again
@@ -1814,6 +1814,7 @@ async function start(fresh) {
     if (W.ranged && W.two && !tankV && gunK < 0.8) { wantShot = true; return; } wantShot = false;
     const now = performance.now() / 1000; if (now - lastAttack < W.every) return; lastAttack = now;
     const t = clock.now(); if (W.ranged) { lastShotAt = t; scare(ctrl.pos, t); fauna?.scare(ctrl.pos[0], ctrl.pos[2], W.reach); }
+    if (W.launcher && !gunPost) { fireLauncher(W.launcher); avatar.fired?.(); return; }      // (a shoulder launcher: its round flies and bursts, sim/armor.js; nothing is hit by pulling the trigger)
     let target = null, hitPoint = null;
     // a long gun with an enemy close enough to touch, and you not sighting: the bayonet, not a shot (the recorded take)
     if (W.ranged && W.two && !aimHeld && infantry.F) { const fx = Math.sin(ctrl.facing), fz = Math.cos(ctrl.facing);
@@ -1981,13 +1982,18 @@ async function start(fresh) {
         o.frustumCulled = true; }); }
   }
   // what the armour does that you see and hear: its guns, the blasts, hits on it, it brewing up; engines and tracks; wrecks burning
+  // a burst among people who aren't soldiers (a launcher fired in a town, away from any line): whoever's in it is hit as by a round, near its middle as by a heavy one
+  function blastFolk(p, R) { const t = clock.now();
+    for (const a of agents) { if (String(a.id).startsWith('tr:') || !a.person || bodies.some(b => b.id === a.id)) continue; const q = Math.hypot(a.pos[0] - p[0], a.pos[2] - p[2]); if (q >= R * 1.4 || Math.abs(a.pos[1] - p[1]) > R + 2) continue;
+      const res = strike(ctx, a.person, q < R * 0.7 ? 'marksman' : 'pistol', t, []); if (!downAt.has(a.person.id)) downAt.set(a.person.id, { pos: a.pos.slice(), facing: a.facing }); if (res.killed) bodies.push({ id: a.person.id, person: a.person, pos: a.pos.slice(), facing: a.facing, until: t + planet.dayLength / 24 }); }
+    scare(p, t); fauna?.scare(p[0], p[2], 180); if (mayhem) mayhem.crime(t, 'an explosion', 1.4, p); }
   function armorFx(dt) {
     const me = ctrl.pos, dist = p => Math.hypot(p[0] - me[0], p[2] - me[2]);
     for (const e of armor.drain()) {
       if (e.type === 'fire') { sound.cannon(e.p, e.kind); const g = armor.gunDir(e.V); for (let i = 0; i < (e.kind === 'shell' ? 5 : 1); i++) fx.smoke([e.p[0] + g[0] * i * 0.6, e.p[1], e.p[2] + g[2] * i * 0.6], e.kind === 'shell' ? 0.9 : 0.4, [g[0] * 4, g[2] * 4], 0.6, 0.22); if (e.kind === 'shell') { fx.sparks(e.p, 10, 6, g); fx.burnLight(e.p, 6); }
         const d = dist(e.p); fx.shake = Math.max(fx.shake, e.V === tankV ? 0.5 : Math.max(0, (e.kind === 'shell' ? 0.45 : 0.15) - d / 300)); }
       if (e.type === 'launch') { sound.rocket(e.p); fx.smoke(e.p, 0.8, [0, 0], 0.5, 0.4); }
-      if (e.type === 'blast') { if (!e.onHull) damageBuildings(e.p, e.kind === 'ac' ? e.R * 0.4 : e.R * 1.6); fx.blast(e.p, e.R * 0.45); fx.dustRing(e.p, e.R * (e.kind === 'ac' ? 0.4 : 0.9)); if (e.onHull) fx.sparks(e.p, 18, 6); sound.boom(e.p, e.kind === 'ac' ? 2 : e.R); const d = dist(e.p); fx.shake = Math.max(fx.shake, Math.max(0, (e.kind === 'ac' ? 0.2 : 0.8) - d / 60)); if (d < 8 && !tankV) infantry.felt(0.3); }
+      if (e.type === 'blast') { if (!infantry.F) { try { wrecks.blastAt(e.p, e.R * 1.5); blastFolk(e.p, e.R); } catch (err) { console.warn('blast', err); } } if (!e.onHull) damageBuildings(e.p, e.kind === 'ac' ? e.R * 0.4 : e.R * 1.6); fx.blast(e.p, e.R * 0.45); fx.dustRing(e.p, e.R * (e.kind === 'ac' ? 0.4 : 0.9)); if (e.onHull) fx.sparks(e.p, 18, 6); sound.boom(e.p, e.kind === 'ac' ? 2 : e.R); const d = dist(e.p); fx.shake = Math.max(fx.shake, Math.max(0, (e.kind === 'ac' ? 0.2 : 0.8) - d / 60)); if (d < 8 && !tankV) infantry.felt(0.3); }
       if (e.type === 'hitV' && e.V === tankV) { chud.hurt(0, !e.pen); sound.hurt(!e.pen); fx.shake = Math.max(fx.shake, e.pen ? 0.6 : 0.3); }
       if (e.type === 'yourHitV') { chud.hit(e.kill); sound.hit(e.kill); if (!e.pen && !e.kill) chud.log(`It bounced: hit the ${e.V.T.name} in the side or the back`, ''); }
       if (e.type === 'yourHit') { chud.hit(e.kill); sound.hit(e.kill); }
@@ -2032,7 +2038,7 @@ async function start(fresh) {
   { const blast0 = infantry.blast.bind(infantry); infantry.blast = (p, R, ...rest) => { try { damageBuildings(p, R ?? 6); } catch (e) { console.warn(e); } return blast0(p, R, ...rest); }; }      // (a grenade, a shell, a rocket: whatever bursts in a street)
   infantry.hooks.built = (x, z, pad = 0.5, hull = false) => { const q = battleTown(); if (!q?.buildings) return false; const [u, v] = q.toLocal(x, z); for (const b of q.buildings) { if (bState(b) === 'flat') continue;      // (what's been flattened is gone over, on tracks or on foot)
     const du = u - b.O[0], dv = v - b.O[1], lx = du * b.ex[0] + dv * b.ex[1], lz = du * b.ez[0] + dv * b.ez[1]; if (lx > -pad && lz > -pad && lx < b.w + pad && lz < b.d + pad) return true; } return false; };
-  const armor = new Armor(infantry, { hitPlayer: (d, by, from) => hurtPlayer(d, by, from), knock: (vx, vz) => ctrl.knock(vx, vz, 2.5, 0.9), rocks: armorRocks, solid: armorSolid, fell: armorFell, ram: (...q) => armorRam(...q) }), armorView = new ArmorView(scene, toRender);      // (sim/armor.js: tanks and carriers on the same line)
+  const armor = new Armor(infantry, { hard: (o, d, far) => world.rayHard(o, d, far, 0.25, 0), hitPlayer: (d, by, from) => hurtPlayer(d, by, from), knock: (vx, vz) => ctrl.knock(vx, vz, 2.5, 0.9), rocks: armorRocks, solid: armorSolid, fell: armorFell, ram: (...q) => armorRam(...q) }), armorView = new ArmorView(scene, toRender);      // (sim/armor.js: tanks and carriers on the same line)
   // the dead of your line, each under a stone where they fell (render/memorials.js; solid, player/collision.js stones)
   const memorials = new MemorialView(); root.add(memorials.group);
   const syncStones = () => { const F = [...store.deltas].filter(([k]) => k.startsWith('fallen/')).map(([k, v]) => ({ key: k, ...v })).filter(f => Array.isArray(f.pos));
@@ -3173,7 +3179,7 @@ async function start(fresh) {
       if (infantryView.group.visible !== near) { infantryView.group.visible = near; if (infantryView.line) infantryView.line.visible = near; if (armorView.group) armorView.group.visible = near; }
       if (near) { if (infantryView.line) infantryView.line.visible = true; infantryView.update(infantry, dt, t); armorView.hide = tankV && scoped() ? tankV.id : null; armorView.update(armor, dt, ctrl.pos); }
       if (tankV && (tankV.dead || !infantry.F)) { const V = tankV; leaveTank(); if (V.dead) { hurtPlayer(35, 'your tank brewing up'); chud.log(`Your ${V.T.name} is knocked out: you bail out`, 'bad'); } }
-      if (infantry.F && near) armorFx(dt);
+      if (infantry.F && near || armor.rounds.length || armor.events.length) armorFx(dt);
       if (infantry.F && Math.random() < dt * 14) for (const P of infantry.props) if (P.kind === 'fire' && Math.hypot(P.pos[0] - ctrl.pos[0], P.pos[2] - ctrl.pos[2]) < 900) { fx.flame(P.pos, P.size); if (Math.random() < 0.5) fx.smoke([P.pos[0], P.pos[1] + P.size, P.pos[2]], P.size * 3, [2, 1], 0.05, 0.45); }
       if (groundRun?.endAt && clock.now() >= groundRun.endAt) { groundEnd(); battle = null; sortieHud.classList.add('hidden'); }
       for (const e of infantry.drain()) { if (!near) continue;

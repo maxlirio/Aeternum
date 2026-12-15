@@ -16,4 +16,7 @@ const data = list.map(w => ({ id: w.id, name: w.name, family: w.family, hands: w
 writeFileSync('js/gen/armsdata.js', `// Made by tools/pack-weapons.mjs from the character project's weapons (out/weapons/index.json). Do not edit: run the tool.\n// Each: where the main hand takes it (grip), the second hand (grip2), the muzzle, the stock's end, its box (lo, hi): metres, +z forward, +y up.\nexport const ARMS_DATA = ${JSON.stringify(data).replace(/\},\{/g, '},\n  {').replace(/^\[/, '[\n  ').replace(/\]$/, '\n]')};\n`);
 const grips = JSON.parse(readFileSync(join(SRC, 'game/grip/grips.json'), 'utf8')).filter(g => g.kind === 'grip').map(g => ({ weapon: g.weapon, hand: g.hand, p: g.offset.p, q: g.offset.q, fingers: g.fingers, spin: !!g.derived?.spin }));
 writeFileSync(join(OUT, 'grips.json'), JSON.stringify(grips));
+// the body with the recorded takes baked in (the moves page's own pack), and the holder (its clip builders: the takes joined to their stances)
+{ const pack = join(SRC, 'web/assets/packs/soldier.glb'); if (existsSync(pack)) { copyFileSync(pack, 'assets/soldier.glb'); console.log('body pack', (readFileSync(pack).length / 1e6).toFixed(1), 'MB'); }
+  mkdirSync('js/player/hold', { recursive: true }); copyFileSync(join(SRC, 'game/grip/grip.js'), 'js/player/hold/grip.js'); copyFileSync(join(SRC, 'game/grip/grips.json'), 'js/player/hold/grips.json'); }
 console.log(`${list.length} weapons, ${used.size} textures, ${(bytes / 1e6).toFixed(1)} MB; ${grips.length} stored grips (${new Set(grips.map(g => g.weapon)).size} weapons)`);
