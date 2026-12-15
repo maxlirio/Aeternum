@@ -102,6 +102,7 @@ import { slidePose } from './player/moves.js';
 import { FollowCamera } from './player/camera.js';
 import { createPlaceholderAvatar } from './player/avatar.js';
 import { loadAdventurer } from './player/adventurer.js';
+import { worn, setDye, lookOf, hasLook } from './game/outfits.js';
 import { SurfaceProbe } from './render/probe.js';
 import { LedgeView } from './render/ledges.js';
 import { ShipDamage } from './render/damage.js';
@@ -190,7 +191,8 @@ async function boot() {
     const saveKit = async () => { if (!hasSave) return; store.dirty.meta = true; store.touchPlayer(); try { await store.flush(); } catch (e) { console.warn('saving the armoury', e); } };
     const r = await ui.frontDoor({ hasSave, record: rec, tier: rec ? tierOf(rec.renown) : null, areas: AREAS, slots: SLOTS, itemsOf, kit: K, credits: () => P?.credits ?? 0,
       member: P ? { name: P.name, age: P.age, where: `${P.birthplaceName || ''}${P.planetName ? ', ' + P.planetName : ''}` } : null,
-      buy: async id => { const q = buyKit(K(), P, id); if (q.ok) await saveKit(); return q; }, fit: async (slot, id) => { if (fitKit(K(), slot, id)) await saveKit(); } });
+      buy: async id => { const q = buyKit(K(), P, id); if (q.ok) await saveKit(); return q; }, fit: async (slot, id) => { if (fitKit(K(), slot, id)) await saveKit(); },
+      dye: async (look, zone, id) => { if (setDye(K(), look, zone, id)) await saveKit(); }, body: './assets/soldier.glb' });
     if (r.a === 'area') { AREA = r.area; choice = hasSave ? 'continue' : 'new'; } else choice = r.a;
   }
   if (choice === 'restore') return restoreFlow();
@@ -361,7 +363,10 @@ async function start(fresh) {
   const fromRender = (x, y, z) => [x + origin[0], y + origin[1], z + origin[2]];
   const ledgeView = new LedgeView(); root.add(ledgeView.group);
   // you: the ADVENTURER body once it has loaded (the placeholder until then, or for good with ?body=placeholder)
-  if (params.get('body') !== 'placeholder') loadAdventurer(params.get('body') === 'bare' ? './assets/adventurer.glb' : './assets/soldier.glb').then(A => { const old = avatar; A.planet = planet; A.lib = propLib; A.setWorld(probe, fromRender); A.setContact?.(bodyContact); A.object.position.copy(old.object.position); A.object.quaternion.copy(old.object.quaternion); A.object.visible = old.object.visible; scene.remove(old.object); scene.add(A.object); avatar = A; window.__body = 'adventurer'; }).catch(e => console.warn('body', e));
+  // what you have on (game/outfits.js): the look you've fitted and its dyes; ?look=<id>&dyes=zone:hex,… puts one on for a test
+  const LOOK = (() => { const q = params.get('look'); if (q && hasLook(q)) return { ...worn({ owned: { ['outfit_' + q]: 1 }, loadout: { outfit: 'outfit_' + q } }), dyes: Object.fromEntries((params.get('dyes') || '').split(',').filter(Boolean).map(s => { const [k, v] = s.split(':'); return [k, '#' + v]; })) };
+    try { return worn(kitOf(store.meta, store.player?.inventory)); } catch (e) { console.warn('outfit', e); return worn(null); } })();
+  if (params.get('body') !== 'placeholder') loadAdventurer(params.get('body') === 'bare' ? './assets/adventurer.glb' : './assets/soldier.glb', params.get('body') === 'bare' ? null : LOOK).then(A => { const old = avatar; A.planet = planet; A.lib = propLib; A.setWorld(probe, fromRender); A.setContact?.(bodyContact); A.object.position.copy(old.object.position); A.object.quaternion.copy(old.object.quaternion); A.object.visible = old.object.visible; scene.remove(old.object); scene.add(A.object); avatar = A; window.__body = 'adventurer'; }).catch(e => console.warn('body', e));
   let inSpace = false, geoAtX = 0, geoAtZ = 0;
   const world = new CollisionWorld(planet, s, (b, id) => { const q = world.townOf(b), T = q === homeS ? homeTown : towns.full.get(q.key); return !!T?.doorView && T.doorView.isPassable(T.doorIndex.get(b.key + '#' + id)); });   // (a town not built yet keeps its doors shut)
   const b2w = (b, ...at) => buildingToWorld(world.townOf(b), b, ...at);
@@ -399,7 +404,7 @@ async function start(fresh) {
         lens.position.z = 0.019; mount.position.set(0, -0.022, -0.008); cell.position.set(0, 0.004, -0.026); g.add(house, lens, mount, cell); for (const m of g.children) m.castShadow = true;
         const bq = avatar.object.getWorldQuaternion(new THREE.Quaternion()), hq = helm.head.getWorldQuaternion(new THREE.Quaternion()), hp = helm.head.getWorldPosition(new THREE.Vector3());
         const at = hp.clone().add(new THREE.Vector3(0, 0.218, 0.112).applyQuaternion(bq)); g.position.copy(helm.head.worldToLocal(at)); g.quaternion.copy(hq.invert().multiply(bq)); g.scale.setScalar(1 / (helm.head.getWorldScale(new THREE.Vector3()).x || 1));
-        helm.head.add(g); helm.lamp = g; helm.lens = lensM; }
+        helm.head.add(g); helm.lamp = g; helm.lens = lensM; g.visible = LOOK.lamp !== false; }      // (the lamp's housing sits on a sealed helm; on any other head there's only its light)
     }
     const on = dark > 0.5 && avatar.object.visible && !(flight && cockpitView) && ctrl.mode !== 'pilot';
     helm.k += ((on ? 1 : 0) - helm.k) * Math.min(1, dt * 5); const k = helm.k < 0.01 ? 0 : helm.k;

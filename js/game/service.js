@@ -3,6 +3,7 @@
 // you do there pays: credits, to buy more with, and standing, which is what the world calls your name. Going down ends the deployment, not
 // you: you're carried out, and everything you own and have earned is still yours. Pure: no three.js, no store, no DOM.
 import { ARMS } from '../gen/weapons.js';
+import { WARDROBE, ISSUE_OUTFIT } from './outfits.js';
 
 export const TIERS = [
   { at: 0, name: 'Unknown', say: 'Nobody outside the street knows the name.' },
@@ -79,21 +80,21 @@ const CARRY = {
 const say = A => A.launcher ? (A.launcher === 'rocket' ? 'A shoulder launcher: rockets, flat and fast, that break armour.' : 'A shoulder launcher: grenade rounds, lobbed, that burst wide.') + ' Carries five rounds of its own.' : A.ranged ? `${A.dmg} a round, ${Math.round(60 / A.every)} a minute, good to ${A.reach} m${A.energy ? ', energy' : ''}${A.scope || A.optic ? ', sighted' : ''}.` : `${A.dmg} a blow, reach ${A.reach} m${A.stun ? ', stuns' : ''}${A.two ? ', two hands' : ''}.`;
 export const CATALOGUE = {
   ...Object.fromEntries(Object.entries(ARMS).map(([id, A]) => [id, { name: A.name, slot: slotOf(A), value: A.value, weapon: true, say: say(A) }])),
-  ...ARMOUR, ...CARRY,
+  ...ARMOUR, ...CARRY, ...WARDROBE,      // (the looks and the dyes: game/outfits.js)
 };
-export const SLOTS = [['primary', 'Primary'], ['sidearm', 'Sidearm'], ['melee', 'Blade or tool'], ['armour', 'Armour'], ['carry', 'Carried']];
-export const ISSUE = { rifle: 1, knife: 1, vest: 1, webbing: 1 };      // what everyone starts with
+export const SLOTS = [['primary', 'Primary'], ['sidearm', 'Sidearm'], ['melee', 'Blade or tool'], ['armour', 'Armour'], ['carry', 'Carried'], ['outfit', 'Outfit']];
+export const ISSUE = { rifle: 1, knife: 1, vest: 1, webbing: 1, [ISSUE_OUTFIT]: 1 };      // what everyone starts with
 for (const id of Object.keys(ISSUE)) CATALOGUE[id] = { ...CATALOGUE[id], value: 0, issue: true };
 export const itemsOf = slot => Object.entries(CATALOGUE).filter(([, C]) => C.slot === slot).map(([id, C]) => ({ id, ...C })).sort((a, b) => a.value - b.value);
 
 // your kit on the save: { owned: { id: 1 }, loadout: { slot: id | null } }. Anything you carry that's a weapon is yours (inventory: the
 // player's, so what was bought over a counter or taken off a field in a life counts too).
 export function kitOf(meta, inventory = null) {
-  const K = meta.kit ??= { owned: { ...ISSUE }, loadout: { primary: 'rifle', sidearm: null, melee: 'knife', armour: 'vest', carry: 'webbing' } };
+  const K = meta.kit ??= { owned: { ...ISSUE }, loadout: { primary: 'rifle', sidearm: null, melee: 'knife', armour: 'vest', carry: 'webbing', outfit: ISSUE_OUTFIT } };
   for (const id of Object.keys(ISSUE)) K.owned[id] ??= 1;
   if (inventory) for (const it of inventory) if (CATALOGUE[it.id]?.weapon) K.owned[it.id] = 1;
   for (const [slot] of SLOTS) { const id = K.loadout[slot]; if (id && (!K.owned[id] || CATALOGUE[id]?.slot !== slot)) K.loadout[slot] = null; }
-  K.loadout.armour ||= 'vest'; K.loadout.carry ||= 'webbing';
+  K.loadout.armour ||= 'vest'; K.loadout.carry ||= 'webbing'; K.loadout.outfit ||= ISSUE_OUTFIT;
   return K;
 }
 export const owns = (K, id) => !!K.owned[id];
@@ -101,11 +102,11 @@ export const owns = (K, id) => !!K.owned[id];
 export function buy(K, purse, id) {
   const C = CATALOGUE[id]; if (!C) return { ok: false, why: 'no such thing' }; if (K.owned[id]) return { ok: false, why: 'already yours' };
   if ((purse.credits ?? 0) < C.value) return { ok: false, why: `${C.value - (purse.credits ?? 0)} cr short` };
-  purse.credits = (purse.credits ?? 0) - C.value; K.owned[id] = 1; if (!K.loadout[C.slot]) K.loadout[C.slot] = id; return { ok: true };
+  purse.credits = (purse.credits ?? 0) - C.value; K.owned[id] = 1; if (C.slot !== 'dye' && !K.loadout[C.slot]) K.loadout[C.slot] = id; return { ok: true };
 }
 // fit a slot with something you own (null: leave it empty; armour and what you carry are never empty)
 export function fit(K, slot, id) {
-  if (id == null) { if (slot === 'armour' || slot === 'carry') return false; K.loadout[slot] = null; return true; }
+  if (id == null) { if (slot === 'armour' || slot === 'carry' || slot === 'outfit') return false; K.loadout[slot] = null; return true; }
   const C = CATALOGUE[id]; if (!C || C.slot !== slot || !K.owned[id]) return false; K.loadout[slot] = id; return true;
 }
 // what you go in with: the weapons in the order you'd reach for them, the shield your armour gives, what's on your belt

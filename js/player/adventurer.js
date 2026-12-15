@@ -13,14 +13,17 @@ import { ARMS } from '../gen/weapons.js';
 import { WEAPONS } from '../sim/processes/combat.js';
 import { loadMixamo, clipFor, infoOf } from './mixamo.js';
 import { adventurerContact } from './contact.js';
+import { wear } from './outfit.js';
 
 const GAITS = [['idle', 0], ['walk', 1.45], ['jog', 3.4], ['sprint', 7.05, 6.4]];      // (m/s each clip covers: measured from the feet at load, these if it can't be; and the speed it's the whole of the gait at, if not that: the recorded sprint is your run)
 const _v = new THREE.Vector3(), _q = new THREE.Quaternion(), _p = new THREE.Quaternion();
 function setWorldQuat(b, q) { b.parent.getWorldQuaternion(_p).invert(); b.quaternion.copy(_p).multiply(q); b.updateMatrixWorld(true); }
 function aim(bone, child, dir) { bone.getWorldPosition(_v); const c = child.getWorldPosition(new THREE.Vector3()).sub(_v).normalize(); _q.setFromUnitVectors(c, dir); bone.getWorldQuaternion(_p); setWorldQuat(bone, _q.multiply(_p).clone()); }
 
-export async function loadAdventurer(url = './assets/adventurer.glb') {
+// look: what's worn (game/outfits.js worn(): a look's file bound to this body's bones, and its dyes); null: the body as its file has it
+export async function loadAdventurer(url = './assets/adventurer.glb', look = null) {
   const [g] = await Promise.all([new GLTFLoader().loadAsync(url), loadMixamo().catch(e => console.warn('recorded clips', e)), gripsReady()]), root = g.scene, by = {};
+  if (look) try { await wear(root, look); } catch (e) { console.warn('outfit', e); }
   for (const id of ['sprint', 'rifle_back', 'strafe_l', 'strafe_r', 'rifle_aim', 'rifle_fire', 'rifle_draw', 'bayonet', 'slash', 'hook', 'grenade', 'hit_a', 'hit_b', 'punched', 'land_hard', 'jump_down', 'get_up', 'dazed', 'death_front', 'death_back', 'dying', 'prone_fire', 'fight_a', 'fight_b', 'nade_stand', 'nade_crouch', 'jump_run', 'jump_up', 'fall']) { const c = clipFor(id); if (c && !g.animations.some(a => a.name === id)) g.animations.push(c); }      // (the recorded takes: player/mixamo.js)
   root.traverse(o => { if (o.name && !by[o.name]) by[o.name] = o; if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false; } });
   root.traverse(o => { if (o.isBone) o.userData.q0 = o.quaternion.clone(); });

@@ -6,6 +6,7 @@ import { address, townOfKey } from '../gen/settlement.js';
 import { SKILLS, titleOf, roleFor, wageOf, assess } from '../gen/careers.js';
 import { LIFE_EVENTS } from '../sim/processes/life.js';
 import { ITEMS } from '../gen/items.js';
+import { Wardrobe } from './wardrobe.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html !== undefined) e.innerHTML = html; return e; };
@@ -39,7 +40,7 @@ export class UI {
   // and where to go next. A: { record, tier, member, credits, slots: [[key, label]], itemsOf(slot), kit() → { owned, loadout }, buy(id) → { ok, why },
   // fit(slot, id), areas }. → { a: 'area', area } | { a: 'new' } | { a: 'restore' }
   frontDoor(A) {
-    const e = esc, { hasSave, record, tier, member, areas } = A; let tab = A.slots[0][0], note = '';
+    const e = esc, { hasSave, record, tier, member, areas } = A; let tab = A.slots[0][0], note = ''; const wardrobe = new Wardrobe(A);      // (the 'outfit' slot is the wardrobe: ui/wardrobe.js)
     return new Promise(res => {
       const draw = () => {
         const K = A.kit(), cr = A.credits(), deeds = (record?.deeds || []).slice(0, 4);
@@ -52,18 +53,20 @@ export class UI {
           <h3>Where to?</h3>${areas.map(a => `<button data-a="area" data-k="${a.key}" ${a.ready ? '' : 'disabled'} class="area${a.key === 'war' ? ' primary' : ''}"><b>${e(a.name)}</b><small>${e(a.say)}${a.ready ? '' : ' · Not open yet.'}</small></button>`).join('')}`;
         p.querySelector('.card').innerHTML = `<div class="fam"><div class="famhead"><p class="fine">Aeternum</p><h1>${hasSave ? e(record.name) : 'Someone new'}</h1>${bar}</div>
           <div class="famcols"><div>${left}</div>
-          <div class="armoury"><h3>Armoury <span class="purse">${hasSave ? `${cr} cr` : ''}</span></h3><div class="slots">${fitted}</div><ul class="stock">${rows}</ul>${note ? `<p class="fine">${e(note)}</p>` : hasSave ? '' : `<p class="fine">Buying opens once you've begun.</p>`}</div></div>
+          <div class="armoury"><h3>Armoury <span class="purse">${hasSave ? `${cr} cr` : ''}</span></h3><div class="slots">${fitted}</div>${tab === 'outfit' ? wardrobe.html() : `<ul class="stock">${rows}</ul>`}${note ? `<p class="fine">${e(note)}</p>` : hasSave ? '' : `<p class="fine">Buying opens once you've begun.</p>`}</div></div>
           <div class="famfoot">${hasSave ? `<button data-a="new" class="ghost">Start over as someone new</button>` : ''}<button data-a="restore" class="ghost">Restore from backup…</button></div></div>`;
+        if (tab === 'outfit') wardrobe.mount(p);
       };
-      const p = this.panel('', 'title wide family'); draw();
+      const p = this.panel('', 'title wide family'); draw(); wardrobe.redraw = draw;
       p.addEventListener('click', async ev => {
+        if (tab === 'outfit' && !ev.target.closest('button[data-tab], button[data-a]')) { if (!ev.target.closest('button')?.disabled && await wardrobe.click(ev)) draw(); return; }
         const b = ev.target.closest('button'); if (!b || b.disabled) return; note = '';
         if (b.dataset.tab) { tab = b.dataset.tab; return draw(); }
         if (b.dataset.buy) { const r = await A.buy(b.dataset.buy); if (!r.ok) note = `Can't buy that: ${r.why}.`; return draw(); }
         if (b.dataset.fit !== undefined) { await A.fit(tab, b.dataset.fit || null); return draw(); }
         const a = b.dataset.a; if (!a) return;
         if (a === 'new' && hasSave && !confirm('Erase this character, their universe, everything they own and everything that happened?')) return;
-        res(a === 'area' ? { a, area: b.dataset.k } : { a });
+        wardrobe.dispose(); res(a === 'area' ? { a, area: b.dataset.k } : { a });
       });
     });
   }

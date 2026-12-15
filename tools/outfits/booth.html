@@ -1,0 +1,28 @@
+<!doctype html><meta charset="utf-8"><title>booth</title>
+<!-- A look on the body, alone, under plain light: for looking at it before it ships. ?look=<id>&dyes=zone:hex,zone:hex&yaw=<deg>&focus=full|torso|legs|head&clip=idle&t=0 -->
+<base href="/">
+<script type="importmap">{ "imports": { "three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/addons/" } }</script>
+<style>html,body{margin:0;background:#8d949b;overflow:hidden}canvas{display:block}</style>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { wear } from './js/player/outfit.js';
+import { lookOf } from './js/game/outfits.js';
+const q = new URLSearchParams(location.search);
+try {
+  const R = new THREE.WebGLRenderer({ antialias: true }); R.setPixelRatio(1); R.setSize(innerWidth, innerHeight); R.toneMapping = THREE.ACESFilmicToneMapping; R.shadowMap.enabled = true; document.body.append(R.domElement);
+  const S = new THREE.Scene(); S.background = new THREE.Color(0x8d949b);
+  S.add(new THREE.HemisphereLight(0xdfe8f2, 0x56504a, 1.5)); const sun = new THREE.DirectionalLight(0xfff4e2, 2.6); sun.position.set(2, 4, 3); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); Object.assign(sun.shadow.camera, { left: -1.5, right: 1.5, top: 2.5, bottom: -0.5 }); S.add(sun);
+  const fill = new THREE.DirectionalLight(0xbcd0ff, 0.9); fill.position.set(-3, 2, -2); S.add(fill);
+  const floor = new THREE.Mesh(new THREE.CircleGeometry(3, 48), new THREE.MeshStandardMaterial({ color: 0x80868c, roughness: 1 })); floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; S.add(floor);
+  const g = await new GLTFLoader().loadAsync('./assets/soldier.glb'); S.add(g.scene);
+  const look = q.get('look') || 'trooper', dyes = Object.fromEntries((q.get('dyes') || '').split(',').filter(Boolean).map(s => { const [k, v] = s.split(':'); return [k, '#' + v]; }));
+  window.__zones = (await wear(g.scene, { ...lookOf(look), dyes })).zones;
+  const mixer = new THREE.AnimationMixer(g.scene), c = g.animations.find(a => a.name === (q.get('clip') || 'idle')); if (c) { mixer.clipAction(c).play(); mixer.setTime(+(q.get('t') || 0) * c.duration); }
+  g.scene.updateMatrixWorld(true);
+  const F = { full: [0.92, 3.5], torso: [1.3, 1.5], legs: [0.5, 1.9], head: [1.62, 0.8], feet: [0.12, 0.9] }[q.get('focus') || 'full'];
+  const cam = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.05, 50), yaw = +(q.get('yaw') || 0) * Math.PI / 180;
+  cam.position.set(Math.sin(yaw) * F[1], F[0] + 0.15, Math.cos(yaw) * F[1]); cam.lookAt(0, F[0], 0);
+  await new Promise(r => setTimeout(r, 300)); R.render(S, cam); R.render(S, cam); document.title = 'READY';
+} catch (e) { document.title = 'ERROR ' + e.message; console.error(e); }
+</script>
