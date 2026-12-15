@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { captureRest, applyClimbPose, solveLimb } from './limbik.js';
 import { captureHand } from './grasp.js';
-import { armObject } from '../render/weapons.js';
+import { armObject, gripsReady, gripOf } from '../render/weapons.js';
 import { WEAPONS } from '../sim/processes/combat.js';
 import { loadMixamo, clipFor, infoOf } from './mixamo.js';
 import { adventurerContact } from './contact.js';
@@ -18,7 +18,7 @@ function setWorldQuat(b, q) { b.parent.getWorldQuaternion(_p).invert(); b.quater
 function aim(bone, child, dir) { bone.getWorldPosition(_v); const c = child.getWorldPosition(new THREE.Vector3()).sub(_v).normalize(); _q.setFromUnitVectors(c, dir); bone.getWorldQuaternion(_p); setWorldQuat(bone, _q.multiply(_p).clone()); }
 
 export async function loadAdventurer(url = './assets/adventurer.glb') {
-  const [g] = await Promise.all([new GLTFLoader().loadAsync(url), loadMixamo().catch(e => console.warn('recorded clips', e))]), root = g.scene, by = {};
+  const [g] = await Promise.all([new GLTFLoader().loadAsync(url), loadMixamo().catch(e => console.warn('recorded clips', e)), gripsReady()]), root = g.scene, by = {};
   for (const id of ['sprint', 'rifle_back', 'strafe_l', 'strafe_r', 'rifle_aim', 'rifle_fire', 'rifle_draw', 'bayonet', 'slash', 'hook', 'grenade', 'hit_a', 'hit_b', 'punched', 'land_hard', 'jump_down', 'get_up', 'dazed', 'death_front', 'death_back', 'dying', 'prone_fire', 'fight_a', 'fight_b', 'nade_stand', 'nade_crouch', 'jump_run', 'jump_up', 'fall']) { const c = clipFor(id); if (c && !g.animations.some(a => a.name === id)) g.animations.push(c); }      // (the recorded takes: player/mixamo.js)
   root.traverse(o => { if (o.name && !by[o.name]) by[o.name] = o; if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false; } });
   root.traverse(o => { if (o.isBone) o.userData.q0 = o.quaternion.clone(); });
@@ -66,6 +66,12 @@ export async function loadAdventurer(url = './assets/adventurer.glb') {
   const upperOf = n => { const c = clip(n); if (!c) return null; const A = mixer.clipAction(new THREE.AnimationClip(n + '_upper', c.duration, c.tracks.filter(t => UPPER.test(t.name.split('.')[0])))); A.play(); A.weight = 0; return A; };
   const aimA = { mid: upperOf('pistol_aim'), up: upperOf('pistol_aim_up'), down: upperOf('pistol_aim_down') };
   const socket = by.socket_hand_r || by.hand_r, held = new THREE.Group(); socket.add(held);
+  // the stored grips of what's held (r: the hand it's in, l: the other on it), and putting them on: a hand that holds a thing one-handed is turned so the
+  // thing points as the stance means it to (the stances were made for a thing lying square in the hand; a stored grip lies it as a hand really holds it)
+  const stored = { r: null, l: null }, _gq = new THREE.Quaternion();
+  const closeHand = (G, k) => { if (!G) return; for (const n in G.fingers) { const b = by[n]; if (!b) continue; _gq.fromArray(G.fingers[n]); if (k >= 0.999) b.quaternion.copy(_gq); else b.quaternion.slerp(_gq, k); } };
+  const squareHand = () => { const G = stored.r, h = by.hand_r; if (!G || !h || socket === h) return; root.updateMatrixWorld(true);
+    const sw = socket.getWorldQuaternion(new THREE.Quaternion()), want = sw.multiply(_gq.fromArray(G.q).invert()).multiply(socket.quaternion.clone().invert()); setWorldQuat(h, want); };
   const dirGaits = { back: act.rifle_back, l: act.strafe_l, r: act.strafe_r }; for (const A of Object.values(dirGaits)) if (A) { A.play(); A.weight = 0; A.timeScale = 0; }
   let dirPh = 0, guardUp = null; setTimeout(() => { guardUp = upperOf('strafe_l'); if (guardUp) guardUp.timeScale = 0; }, 0);
   const setGait = (speed, dt) => {      // the two clips either side of this speed, in step with it; going backwards with a long gun, or sideways with your fists up, their own clips
@@ -95,7 +101,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb') {
     // the butt in the pocket between the shoulder joint and the collarbone, the shoulder hitched up a little to meet it; the bore through it
     const pocket = sh.clone().addScaledVector(right, -0.075).addScaledVector(fwd, 0.08).addScaledVector(UP, 0.05);
     if (gun.userData.butt == null) { const b = new THREE.Box3(); gun.traverse(o => { if (o.isMesh) { o.geometry.computeBoundingBox(); b.union(o.geometry.boundingBox); } }); gun.userData.butt = Math.max(0.12, -b.min.z); }      // (the butt: how far the stock reaches back behind the grip)
-    const grip = pocket.clone().addScaledVector(D, gun.userData.butt + 0.01).addScaledVector(UP, -0.06);
+    const grip = pocket.clone().addScaledVector(D, gun.userData.butt + 0.01).addScaledVector(UP, -(gun.userData.drop ?? 0.06));
     // the gun's frame: +z down the bore, +y up
     const X = new THREE.Vector3().crossVectors(UP, D).normalize(), Y = new THREE.Vector3().crossVectors(D, X), Qg = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(X, Y, D));
     // the right hand turned so the gun lies that way, then the arm put so the palm's on the grip
@@ -105,7 +111,13 @@ export async function loadAdventurer(url = './assets/adventurer.glb') {
     solveLimb(by.upperarm_r, by.lowerarm_r, hand, wrist, sh.clone().addScaledVector(UP, -0.7).addScaledVector(right, 0.55).addScaledVector(fwd, -0.15));
     setWorldQuat(hand, hq1);
     // the left hand under the handguard: palm up against it, the fingers round it from the left and over the top
-    if (meta.off && by.upperarm_l && handAxes.l) { root.updateMatrixWorld(true); const o = gun.localToWorld(new THREE.Vector3(...meta.off)), A = handAxes.l;
+    // the left hand where its stored grip has it on this weapon (render/weapons.js gripOf): the socket put where the weapon wants it, the arm following
+    if (stored.l && by.upperarm_l && by.socket_hand_l) { root.updateMatrixWorld(true); const S = by.socket_hand_l, gq2 = gun.getWorldQuaternion(new THREE.Quaternion()), gp2 = gun.getWorldPosition(new THREE.Vector3());
+      const oq = new THREE.Quaternion().fromArray(stored.l.q), op = new THREE.Vector3().fromArray(stored.l.p), sq = gq2.clone().multiply(oq.clone().invert()), sp = gp2.clone().sub(op.clone().applyQuaternion(sq));      // (socket: weapon = socket × offset)
+      const hqW = sq.clone().multiply(S.quaternion.clone().invert()), wl0 = by.hand_l.getWorldPosition(new THREE.Vector3()), wl = wl0.clone().lerp(sp.clone().sub(S.position.clone().applyQuaternion(hqW)), k), hq0 = by.hand_l.getWorldQuaternion(new THREE.Quaternion());
+      solveLimb(by.upperarm_l, by.lowerarm_l, by.hand_l, wl, shL.clone().addScaledVector(UP, -1).addScaledVector(right, 0.1).addScaledVector(fwd, 0.2));
+      setWorldQuat(by.hand_l, hq0.slerp(hqW, k)); }
+    else if (meta.off && by.upperarm_l && handAxes.l) { root.updateMatrixWorld(true); const o = gun.localToWorld(new THREE.Vector3(...meta.off)), A = handAxes.l;
       const F = right.clone().multiplyScalar(0.55).addScaledVector(D, 0.3).addScaledVector(UP, 0.6).normalize(), N0 = UP.clone().multiplyScalar(0.8).addScaledVector(right, 0.35), N = N0.addScaledVector(F, -N0.dot(F)).normalize();
       const want = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(F, N, new THREE.Vector3().crossVectors(F, N))).multiply(A.frame.clone().invert());
       const hq0 = by.hand_l.getWorldQuaternion(new THREE.Quaternion()), hq = hq0.clone().slerp(want, k);
@@ -181,7 +193,10 @@ export async function loadAdventurer(url = './assets/adventurer.glb') {
       if (W?.ranged && W.two && !(was?.ranged && was.two) && clip('rifle_draw')) play('rifle_draw', { from: 0.5, to: 3.1, rate: 1.9, upper: true });      // (and one taken up: off the back, into the hands)
       long = !!(W && W.ranged && W.two);
       aimIdle = W && id !== 'fists' && !(W.ranged && W.two) ? (W.ranged ? act.pistol_idle : act.sword_idle) || null : null; ranged = !!(W && W.ranged);      // (a long gun has no idle of its own: it's carried at your side, sideCarry)
-      if (id && this.planet && W && id !== 'fists') held.add(armObject(this.planet, id));
+      stored.r = stored.l = null;
+      if (id && this.planet && W && id !== 'fists') { const gun = armObject(this.planet, id), adv = gun.userData.meta?.adv; held.add(gun);
+        // a make with stored grips lies in the hand as its grip has it; one without, by its grip point in the middle of the palm
+        if (adv) { stored.r = gripOf(adv, 'r'); stored.l = gripOf(adv, 'l'); if (stored.r) { gun.position.fromArray(stored.r.p); gun.quaternion.fromArray(stored.r.q); } else gun.position.fromArray(gun.userData.meta.grip).multiplyScalar(-1); } }
     },
     // k 0..1 how far the gun's up; pitch the camera's (+ looking down)
     aimGun(k, pitch) { gunUp = k; gunPitch = pitch; },
@@ -246,6 +261,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb') {
       if (long && !pose && !climb && !busy && !drawing) sideCarry();      // (at your side; shoulderGun brings it up from there)
       if (ranged && !pose && !climb && gunUp > 0.02 && !busy && !drawing) shoulderGun(gunUp);
       // in a take with the whole body (flat on your front, the bayonet) the take's own hands hold a long gun: it lies from the right hand to the left
+      if (stored.r && !pose && !climb) { if (!long && !busy) squareHand(); closeHand(stored.r, 1); if (stored.l && long && gunUp > 0.05 && !busy && !drawing) closeHand(stored.l, Math.min(1, gunUp * 1.4)); }
       held.quaternion.identity(); if (held.userData.slung) { held.position.set(0, 0, 0); held.userData.slung = false; }
       if (long && busy && by.hand_l) { root.updateMatrixWorld(true); const r = by.hand_r.getWorldPosition(new THREE.Vector3()), l = by.hand_l.getWorldPosition(new THREE.Vector3()), d = l.sub(r), n = d.length();
         if (n > 0.15 && n < 1) { d.normalize(); const X = new THREE.Vector3().crossVectors(UP, d).normalize(), Y = new THREE.Vector3().crossVectors(d, X), want = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(X, Y, d));

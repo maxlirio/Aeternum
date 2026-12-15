@@ -154,4 +154,21 @@ export function armParts(planet, id) {
 import { ARMS as armsTable } from '../gen/weapons.js';
 const armsOf = id => armsTable[id];
 
-export function armObject(planet, id) { const g = new THREE.Group(), P = armParts(planet, id); for (const p of P) { const m = new THREE.Mesh(p.geometry, p.material); m.castShadow = true; g.add(m); } g.userData.meta = P.meta; return g; }
+// ---- the hundred makes (gen/weapons.js: ARMS[id].adv), drawn from their own models (assets/weapons/<adv>.glb: every part its own mesh and
+// material), and the stored grips that go with them (assets/weapons/grips.json: where the weapon lies in each hand's socket, and how every
+// finger closes on it). A model comes in when it's first wanted; the group handed back fills when it has.
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { ARMS_BY_MODEL } from '../gen/weapons.js';
+const advMade = new Map(), GRIPS = new Map(); let gripsAsked = null;
+export const gripsReady = () => gripsAsked ||= fetch(new URL('../../assets/weapons/grips.json', import.meta.url)).then(r => r.ok ? r.json() : []).then(a => { for (const g of a) GRIPS.set(g.weapon + ':' + g.hand, g); return GRIPS; }).catch(e => { console.warn('stored grips', e); return GRIPS; });
+export const gripOf = (adv, hand) => GRIPS.get(adv + ':' + hand) || null;
+function advObject(A, W) {
+  const g = new THREE.Group(), grip = W.grip || [0, 0, 0], sub = (a, b) => a ? [a[0] - b[0], a[1] - b[1], a[2] - b[2]] : null;
+  // (the model's own frame: its origin at the top of the main grip, +z down the bore; meta is in that frame too)
+  g.userData.meta = { two: !!A.two, off: W.grip2 || (A.two && A.ranged ? [0, (W.lo?.[1] ?? -0.03) * 0.25, Math.min((W.hi?.[2] ?? 0.4) * 0.55, 0.34)] : null), tip: W.muzzle || [0, 0, W.hi?.[2] ?? 0.3], adv: W.id, grip };
+  g.userData.butt = Math.max(0.12, -(W.stock ? W.stock[2] : W.lo ? W.lo[2] : -0.2)); g.userData.drop = (W.muzzle ? W.muzzle[1] : 0.03) + 0.02;
+  let M = advMade.get(W.id); if (!M) advMade.set(W.id, M = new GLTFLoader().loadAsync(new URL(`../../assets/weapons/${W.id}.glb`, import.meta.url).href).then(q => { q.scene.traverse(o => { if (o.isMesh) { o.castShadow = true; o.frustumCulled = false; } }); return q.scene; }));
+  M.then(scene => { g.add(scene.clone(true)); g.userData.ready = true; }).catch(e => console.warn('weapon model', W.id, e));
+  return g;
+}
+export function armObject(planet, id) { { const A = armsOf(id), W = A?.adv && typeof document !== 'undefined' ? ARMS_BY_MODEL[A.adv] : null; if (W) return advObject(A, W); } const g = new THREE.Group(), P = armParts(planet, id); for (const p of P) { const m = new THREE.Mesh(p.geometry, p.material); m.castShadow = true; g.add(m); } g.userData.meta = P.meta; return g; }

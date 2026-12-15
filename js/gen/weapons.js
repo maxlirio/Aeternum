@@ -5,6 +5,7 @@
 import { Rng } from '../core/prng.js';
 import { derive, hashStr } from '../core/hash.js';
 import { cultureOf } from './culture.js';
+import { ARMS_DATA } from './armsdata.js';
 
 export const ARMS = {
   knife:      { name: 'Combat knife', dmg: 34, reach: 1.6, every: 0.5, kg: 0.3, value: 45, form: 'blade' },
@@ -23,6 +24,34 @@ export const ARMS = {
   shotgun:    { name: 'Scatter gun', dmg: 90, reach: 34, every: 0.9, kg: 3.6, value: 780, form: 'scatter', ranged: true, spread: 0.02, wide: 2.6, two: true },
   repeater:   { name: 'Field repeater', dmg: 44, reach: 170, every: 0.07, kg: 9, value: 5200, form: 'heavy', ranged: true, spread: 0.032, two: true, energy: true },
 };
+
+// ---- the hundred makes (js/gen/armsdata.js, from the character project: tools/pack-weapons.mjs). Each is a thing of its own to own: what it
+// does comes from what kind of thing it is (its family, how many hands, how long), with each make's own leaning (a little harder-hitting, or
+// quicker, or surer), and its price from how good that makes it. `adv`: the model it's drawn from (assets/weapons/<adv>.glb).
+const ISSUE_MODEL = { knife: 'b_combat_knife', machete: 'b_machete', hatchet: 'a_hand_axe', arcblade: 'b_energy_shortsword', maul: 'k_breaker_hammer', baton: 'k_shock_baton', spear: 'q_electro_spear',
+  pistol: 'p_varga_k9', revolver: 'r_morrow_6', pulsepistol: 'e_grell_plasma_pistol', carbine: 'e_sidra_beam_carbine', rifle: 'rf_varga_line', marksman: 'm_caldera_longbow', shotgun: 'sg_morrow_pump', repeater: 'h_halden_saw' };
+for (const [k, m] of Object.entries(ISSUE_MODEL)) ARMS[k].adv = m;
+const BASE = {      // by family (and hands): [dmg, reach, every, kg, value, form, extra]
+  pistol: [44, 60, 0.34, 1.0, 620, 'pistol', { ranged: true, spread: 0.012 }], revolver: [72, 70, 0.7, 1.4, 840, 'revolver', { ranged: true, spread: 0.009 }],
+  smg1: [26, 55, 0.07, 1.6, 980, 'pistol', { ranged: true, spread: 0.03 }], smg: [30, 85, 0.075, 2.6, 1350, 'long', { ranged: true, spread: 0.028, two: true }],
+  carbine: [50, 140, 0.11, 3.2, 1800, 'long', { ranged: true, spread: 0.02, two: true, optic: true, zoom: 4, under: true }], rifle: [62, 220, 0.14, 3.9, 2500, 'long', { ranged: true, spread: 0.012, two: true }],
+  shotgun: [90, 34, 0.85, 3.6, 900, 'scatter', { ranged: true, spread: 0.02, wide: 2.6, two: true }], marksman: [150, 420, 1.4, 6.0, 3600, 'long', { ranged: true, spread: 0.0016, two: true, scope: true, zoom: 8 }],
+  heavy: [46, 180, 0.07, 9.5, 5400, 'heavy', { ranged: true, spread: 0.03, two: true }], energy1: [40, 85, 0.22, 0.9, 1300, 'pistol', { ranged: true, spread: 0.01, energy: true }],
+  energy: [60, 160, 0.13, 3.3, 2800, 'long', { ranged: true, spread: 0.016, two: true, energy: true, optic: true, zoom: 4 }], launcher: [170, 120, 2.2, 6.5, 4800, 'heavy', { ranged: true, spread: 0.02, two: true, wide: 1.2 }],
+  knife: [34, 1.6, 0.5, 0.3, 60, 'blade', {}], sword: [60, 2.0, 0.6, 1.2, 950, 'blade', {}], sword2: [86, 2.3, 1.0, 2.6, 1700, 'blade', { two: true }],
+  blunt: [28, 1.9, 0.7, 0.9, 140, 'baton', { stun: 7 }], blunt2: [82, 2.1, 1.3, 4.4, 520, 'maul', { two: true }], axe: [50, 1.7, 0.8, 1.1, 180, 'axe', {}], axe2: [88, 2.2, 1.2, 3.8, 900, 'axe', { two: true }],
+  pole: [46, 2.9, 0.85, 2.1, 560, 'lance', { two: true }], tool: [30, 1.6, 0.7, 1.2, 110, 'baton', {}],
+};
+const baseOf = w => w.family === 'blade' ? (w.hands > 1 ? 'sword2' : w.len < 0.45 ? 'knife' : 'sword') : w.family === 'blunt' || w.family === 'axe' ? w.family + (w.hands > 1 ? '2' : '') : (w.family === 'smg' || w.family === 'energy') && w.hands === 1 ? w.family + '1' : w.family;
+for (const w of ARMS_DATA) {
+  const [dmg, reach, every, kg, value, form, extra] = BASE[baseOf(w)], h = k => hashStr(k, w.id) / 4294967296, a = h(71), b = h(72), c = h(73);
+  // its leaning: hits harder (a), cycles quicker (b), carries further and surer (c); better all round costs more
+  const kd = 0.88 + 0.26 * a, ke = 1.1 - 0.22 * b, kr = 0.9 + 0.24 * c, q = (kd / ke) * (0.6 + 0.4 * kr), glow = /energy|plasma|arc|beam|vibro|shock|electro|stun/i.test(w.name + w.palette);
+  ARMS[w.id] = { name: w.name, dmg: Math.round(dmg * kd), reach: extra.ranged ? Math.round(reach * kr / 5) * 5 : +(reach * (0.94 + 0.12 * c)).toFixed(2), every: +(every * ke).toFixed(3), kg: +(kg * (0.9 + 0.2 * h(74))).toFixed(1),
+    value: Math.max(40, Math.round(value * Math.pow(q, 2.2) / 10) * 10), form, ...extra, ...(extra.spread ? { spread: +(extra.spread * (1.15 - 0.3 * c)).toFixed(4) } : {}), ...(glow ? { glow: true } : {}), ...(glow && extra.ranged ? { energy: true } : {}), adv: w.id, family: w.family };
+}
+export const advOf = id => ARMS[id]?.adv || null;
+export const ARMS_BY_MODEL = Object.fromEntries(ARMS_DATA.map(w => [w.id, w]));
 
 // How this planet's makers build things, from its culture and its seed.
 const HABITS = { masonry: { stock: 'wood', grip: 'wood', finish: 'metal' }, corporate: { stock: 'plastic', grip: 'rubber', finish: 'lacquer' }, brutalist: { stock: 'metal', grip: 'rubber', finish: 'lacquer' }, garden: { stock: 'wood', grip: 'leather', finish: 'metal' }, foundry: { stock: 'metal', grip: 'leather', finish: 'rust' } };
