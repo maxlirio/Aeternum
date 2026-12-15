@@ -614,17 +614,17 @@ try {
       const H = O.store.getDelta('hurt/' + a.person.id); if (O.getRide2()) { dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyE' })); dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyE' })); await wait(300); }
       return { hp: H?.hp, down: !!H?.downUntil, assault: O.store.events.some(e => e.type === 'assault' && e.victim === a.person.id && e.weapon === 'vehicle') }; })()`);
     check(ro.none || (ro.hp < 100 && ro.down && ro.assault), `drove a speeder into someone: knocked down, ${Math.round(ro.hp)}% health, an assault on record`); }
-  console.log('[death]');
+  console.log('[down]');      // going down for good ends what you were doing, not you: carried out, home, with everything you own (game/service.js)
   { const before = await ev(`(async () => { const O = ORBIS, P = O.store.player, { giveItem } = await import('./js/sim/processes/use.js');
-      giveItem(P, 'carbine', 1); P.weapon = 'carbine'; P.credits = 1000; P.hp = 100; P.wounds = 0; P.custody = null; P.warrant = null; O.ctrl.mode = 'walk'; O.mortal = true;
+      giveItem(P, 'carbine', 1); P.weapon = 'carbine'; P.credits = 1000; P.hp = 100; P.custody = null; P.warrant = null; O.ctrl.mode = 'walk'; O.mortal = true;
       const pos = O.ctrl.pos.slice(); O.hurtPlayer(250, 'a test shell'); for (let i = 0; i < 60 && !document.querySelector('.panel.death'); i++) await new Promise(r => setTimeout(r, 100));
-      const D = document.querySelector('.panel.death'); return { name: P.name, surname: P.surname, serial: P.serial, pos, panel: !!D, text: D?.textContent || '', heir: !!D?.querySelector('[data-a=heir]') }; })()`);
-    check(before.panel && /test shell/.test(before.text) && before.heir, `dead: the epitaph and an heir offered — "${before.text.slice(0, 90)}"`);
-    await ev(`document.querySelector('.panel.death [data-a=heir]')?.click(), 1`);
-    let after = null; for (let i = 0; i < 480 && !after; i++) { await sleep(500); after = await ev(`document.title === 'READY' && ORBIS.store?.player?.heirOf ? (() => { const O = ORBIS, P = O.store.player; O.mortal = false; return { name: P.name, surname: P.surname, heirOf: P.heirOf, weapon: P.weapon, credits: P.credits, line: O.store.meta.lineage?.length, stone: O.store.getDelta('fallen/${before.serial}'), solid: (O.world.stones || []).length, died: O.store.events.some(e => e.type === 'player_died') }; })() : null`).catch(() => null); }
-    check(after && after.heirOf === before.serial && after.surname === before.surname && after.name !== before.name, `the next of the line: ${before.name} → ${after?.name}`);
-    check(after && after.weapon === 'carbine' && after.credits >= 650 && after.line === 1 && after.died, `inherits the gun and the estate, and the world remembers (${JSON.stringify(after && { w: after.weapon, cr: after.credits, line: after.line })})`);
-    check(after?.stone && after.solid >= 1, 'a stone stands where they fell, and it is solid');
+      const D = document.querySelector('.panel.death'); return { name: P.name, serial: P.serial, home: P.home, pos, panel: !!D, text: D?.textContent || '', back: !!D?.querySelector('[data-a=armoury]') }; })()`);
+    check(before.panel && /test shell/.test(before.text) && /still yours/.test(before.text) && before.back, `down: carried out, and told so — "${before.text.slice(0, 90)}"`);
+    await ev(`(window.__gone = 1, document.querySelector('.panel.death [data-a=armoury]')?.click(), 1)`);
+    let after = null; for (let i = 0; i < 480 && !after; i++) { await sleep(500); after = await ev(`document.title === 'READY' && !window.__gone && ORBIS.store?.player ? (() => { const O = ORBIS, P = O.store.player; O.mortal = false; return { name: P.name, serial: P.serial, hp: P.hp, credits: P.credits, owned: !!O.store.meta.kit?.owned?.carbine, carried: P.inventory.some(q => q.id === 'carbine'), falls: O.store.meta.record?.falls, fell: O.store.events.some(e => e.type === 'player_fell'), where: O.world.locate(...O.ctrl.pos)?.b?.key || null, moved: Math.hypot(O.ctrl.pos[0] - ${before.pos[0]}, O.ctrl.pos[2] - ${before.pos[2]}) }; })() : null`).catch(() => null); }
+    check(after && after.name === before.name && after.serial === before.serial, `the same one of you comes round: ${before.name} → ${after?.name}`);
+    check(after && after.owned && after.carried && after.credits >= 1000 && after.hp >= 99, `with everything they own (${JSON.stringify(after && { cr: after.credits, owned: after.owned, hp: after.hp })})`);
+    check(after && after.falls === 1 && after.fell, 'and it is on the record');
   }
   console.log('[errors]'); check(errs.length === 0, 'no page exceptions ' + errs.slice(0, 3).join(' | '));
   // clean up the slot

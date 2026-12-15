@@ -35,21 +35,34 @@ export class UI {
   }
   closePanel() { this.current?.remove(); this.current = null; }
 
-  // The front door: your family, what it's called now, who carries the name, the dead of the line, and where to go next
-  family({ hasSave, family, tier, member, heirPending, lineage = [], areas }) {
-    const e = esc, deeds = (family?.deeds || []).slice(0, 5), dead = lineage.slice(-5).reverse();
-    const bar = tier ? `<div class="standing"><b>${e(tier.name)}</b> <span>${family.renown} renown${tier.next ? ` · ${tier.toNext} to ${e(tier.next.name)}` : ''}</span><i><b style="width:${Math.round(tier.frac * 100)}%"></b></i><small>${e(tier.say)}</small></div>` : '';
-    const who = !hasSave ? '' : heirPending ? `<h3>Carrying the name</h3><p class="lede">The next of the line, after ${e(heirPending)}.</p>` : member ? `<h3>Carrying the name</h3><p class="lede"><b>${e(member.name)}</b>, ${member.age}<br><small>${e(member.where)}${member.wounds ? ` · ${member.wounds} old wound${member.wounds === 1 ? '' : 's'}` : ''}</small></p>` : '';
-    const left = hasSave ? `${who}${deeds.length ? `<h3>What they've done</h3><ul class="deeds">${deeds.map(d => `<li><b>${e(d.who)}</b> ${e(d.what)} <span>+${d.renown}</span></li>`).join('')}</ul>` : ''}
-      ${dead.length ? `<h3>The dead of the line</h3><ul class="deeds dead">${dead.map(L => `<li><b>${e(L.name)}</b>, ${L.age} · ${e(L.cause)}</li>`).join('')}</ul>` : ''}` : `<p class="lede">Your family is the game. Each of them lives one life, until it ends; what they do with it makes the name.</p>`;
+  // The front door: who you are and what your name's worth, your armoury (what you own, what there is to buy, what you're fitted out with),
+  // and where to go next. A: { record, tier, member, credits, slots: [[key, label]], itemsOf(slot), kit() → { owned, loadout }, buy(id) → { ok, why },
+  // fit(slot, id), areas }. → { a: 'area', area } | { a: 'new' } | { a: 'restore' }
+  frontDoor(A) {
+    const e = esc, { hasSave, record, tier, member, areas } = A; let tab = A.slots[0][0], note = '';
     return new Promise(res => {
-      const p = this.panel(`<div class="fam"><div class="famhead"><p class="fine">Aeternum</p><h1>${hasSave ? `The ${e(family.name)} family` : 'A family'}</h1>${bar}</div>
-        <div class="famcols"><div>${left}</div>
-        <div><h3>${hasSave ? 'Where to?' : 'Where do they start?'}</h3>${areas.map(a => `<button data-a="area" data-k="${a.key}" ${a.ready ? '' : 'disabled'} class="area${a.key === 'sky' ? ' primary' : ''}"><b>${e(a.name)}</b><small>${e(a.say)}${a.ready ? '' : ' · Not open yet.'}</small></button>`).join('')}</div></div>
-        <div class="famfoot">${hasSave ? `<button data-a="new" class="ghost">Start a new family</button>` : ''}<button data-a="restore" class="ghost">Restore from backup…</button></div></div>`, 'title wide family');
-      p.addEventListener('click', ev => {
-        const b = ev.target.closest('button'); if (!b || b.disabled) return; const a = b.dataset.a;
-        if (a === 'new' && hasSave && !confirm('Erase this family, its universe and everything that happened in it?')) return;
+      const draw = () => {
+        const K = A.kit(), cr = A.credits(), deeds = (record?.deeds || []).slice(0, 4);
+        const bar = tier ? `<div class="standing"><b>${e(tier.name)}</b> <span>${record.renown} standing${tier.next ? ` · ${tier.toNext} to ${e(tier.next.name)}` : ''}</span><i><b style="width:${Math.round(tier.frac * 100)}%"></b></i><small>${e(tier.say)}</small></div>` : '';
+        const fitted = A.slots.map(([k, label]) => { const it = K.loadout[k] ? A.itemsOf(k).find(q => q.id === K.loadout[k]) : null; return `<button data-tab="${k}" class="slot${k === tab ? ' sel' : ''}"><small>${e(label)}</small><b>${it ? e(it.name) : '—'}</b></button>`; }).join('');
+        const rows = A.itemsOf(tab).map(it => { const own = !!K.owned[it.id], on = K.loadout[tab] === it.id, can = cr >= it.value;
+          return `<li class="${on ? 'on' : ''}"><div><b>${e(it.name)}</b><small>${e(it.say || '')}</small></div>${own ? (on ? `<span class="tag">Fitted</span>${tab === 'armour' || tab === 'carry' ? '' : `<button data-fit="" class="ghost">Leave behind</button>`}` : `<button data-fit="${it.id}">Fit</button>`) : `<button data-buy="${it.id}" ${hasSave && can ? '' : 'disabled'} class="buy">${it.value} cr</button>`}</li>`; }).join('');
+        const left = `${hasSave && member ? `<p class="lede"><b>${e(member.name)}</b>, ${member.age}<br><small>${e(member.where)}</small></p>` : `<p class="lede">You start with issue kit and what's in your pocket. What you do out there pays; what you buy with it is yours, whatever happens to you.</p>`}
+          ${deeds.length ? `<h3>Your record</h3><ul class="deeds">${deeds.map(d => `<li>${e(d.what)} <span>+${d.renown}</span></li>`).join('')}</ul>` : ''}
+          <h3>Where to?</h3>${areas.map(a => `<button data-a="area" data-k="${a.key}" ${a.ready ? '' : 'disabled'} class="area${a.key === 'war' ? ' primary' : ''}"><b>${e(a.name)}</b><small>${e(a.say)}${a.ready ? '' : ' · Not open yet.'}</small></button>`).join('')}`;
+        p.querySelector('.card').innerHTML = `<div class="fam"><div class="famhead"><p class="fine">Aeternum</p><h1>${hasSave ? e(record.name) : 'Someone new'}</h1>${bar}</div>
+          <div class="famcols"><div>${left}</div>
+          <div class="armoury"><h3>Armoury <span class="purse">${hasSave ? `${cr} cr` : ''}</span></h3><div class="slots">${fitted}</div><ul class="stock">${rows}</ul>${note ? `<p class="fine">${e(note)}</p>` : hasSave ? '' : `<p class="fine">Buying opens once you've begun.</p>`}</div></div>
+          <div class="famfoot">${hasSave ? `<button data-a="new" class="ghost">Start over as someone new</button>` : ''}<button data-a="restore" class="ghost">Restore from backup…</button></div></div>`;
+      };
+      const p = this.panel('', 'title wide family'); draw();
+      p.addEventListener('click', async ev => {
+        const b = ev.target.closest('button'); if (!b || b.disabled) return; note = '';
+        if (b.dataset.tab) { tab = b.dataset.tab; return draw(); }
+        if (b.dataset.buy) { const r = await A.buy(b.dataset.buy); if (!r.ok) note = `Can't buy that: ${r.why}.`; return draw(); }
+        if (b.dataset.fit !== undefined) { await A.fit(tab, b.dataset.fit || null); return draw(); }
+        const a = b.dataset.a; if (!a) return;
+        if (a === 'new' && hasSave && !confirm('Erase this character, their universe, everything they own and everything that happened?')) return;
         res(a === 'area' ? { a, area: b.dataset.k } : { a });
       });
     });
@@ -85,32 +98,28 @@ export class UI {
       });
     });
   }
-  // after a run: what it was, what it was worth, and what the family's called now
-  debrief({ title, sub, parts = [], total = 0, family, before, after, alive = true, again = 'Again' }) {
+  // after a run: what it was, what it paid, and what your name's worth now
+  debrief({ title, sub, parts = [], total = 0, pay = 0, record, before, after, alive = true, again = 'Again' }) {
     const e = esc;
     return new Promise(res => {
       const p = this.panel(`<p class="fine">${e(sub || '')}</p><h2>${e(title)}</h2>
-        <ul class="deeds tally">${parts.map(([l, n]) => `<li>${e(l)} <span>+${n}</span></li>`).join('')}<li class="sum"><b>Renown for the ${e(family.name)} name</b> <span>+${total}</span></li></ul>
-        ${after ? `<div class="standing"><b>${e(after.name)}</b> <span>${family.renown} renown${after.next ? ` · ${after.toNext} to ${e(after.next.name)}` : ''}</span><i><b style="width:${Math.round(after.frac * 100)}%"></b></i>${before && after.i > before.i ? `<small class="rose">The family is ${e(after.name.toLowerCase())} now. ${e(after.say)}</small>` : ''}</div>` : ''}
+        <ul class="deeds tally">${parts.map(([l, n]) => `<li>${e(l)} <span>+${n}</span></li>`).join('')}<li class="sum"><b>Standing</b> <span>+${total}</span></li>${pay ? `<li class="sum"><b>Pay</b> <span>+${pay} cr</span></li>` : ''}</ul>
+        ${after ? `<div class="standing"><b>${e(after.name)}</b> <span>${record.renown} standing${after.next ? ` · ${after.toNext} to ${e(after.next.name)}` : ''}</span><i><b style="width:${Math.round(after.frac * 100)}%"></b></i>${before && after.i > before.i ? `<small class="rose">Your name is ${e(after.name.toLowerCase())} now. ${e(after.say)}</small>` : ''}</div>` : ''}
         ${alive ? `<button data-a="again" class="primary">${e(again)}</button><button data-a="stay">Stay in the world</button>` : ''}
-        <button data-a="family">Back to the family</button>`, 'title debrief');
+        <button data-a="family">Back to the armoury</button>`, 'title debrief');
       p.addEventListener('click', ev => { const a = ev.target.closest('button')?.dataset.a; if (a) res(a); });
     });
   }
-  // you're dead: who you were, how it ended, the line so far; and who takes it up
-  death({ name, age, cause, place, planet, days, rank, kills, line, stage, heir, stranger, legacy }) {
+  // you went down and were carried out: what happened, what it paid all the same, and that everything's still yours
+  fallen({ name, cause, place, planet, parts = [], total = 0, pay = 0, standing, falls = 1, deployed = false }) {
     const e = x => String(x).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-    const past = (line || []).slice(0, -1).slice(-6).reverse().map(L => `<li><b>${e(L.name)}</b>, ${L.age} · ${e(L.cause)} · ${e(L.place)}${L.kills ? ` · ${L.kills} kills` : ''}</li>`).join('');
     return new Promise(res => {
       const p = this.panel(`<p class="fine">${e(planet)} · ${e(place)}</p><h1>${e(name)}</h1>
-        <p class="lede">Dead at ${age}: ${e(cause)}.</p>
-        <p class="fine">${days} lived${rank ? ` · ${e(rank)}` : ''}${kills ? ` · ${kills} kill${kills === 1 ? '' : 's'}` : ''}. What they did stays done: the world goes on with it.</p>
-        ${legacy ? `<p class="save">${e(legacy)}</p>` : ''}
-        ${past ? `<p class="fine">Before them:</p><ul class="fine">${past}</ul>` : ''}
-        ${stage ? `<p class="fine">The war has hardened${stage > 2 ? ' a great deal' : ''}: more of them on the line${stage >= 2 ? ', and more armour' : ''}.</p>` : ''}
-        ${heir ? `<button data-a="heir" class="primary">${e(heir.label)}<small>${e(heir.note)}</small></button>` : ''}
-        ${stranger ? `<button data-a="stranger" class="${heir ? '' : 'primary'}">${e(stranger.label)}<small>${e(stranger.note)}</small></button>` : ''}`, 'title death');
-      p.addEventListener('click', ev => { const a = ev.target.dataset.a; if (a) res(a); });
+        <p class="lede">Down: ${e(cause)}. ${deployed ? 'They got you out, and the deployment is over.' : 'Somebody got you to a bed.'}</p>
+        ${parts.length || pay ? `<ul class="deeds tally">${parts.map(([l, n]) => `<li>${e(l)} <span>+${n}</span></li>`).join('')}${total ? `<li class="sum"><b>Standing</b> <span>+${total}</span></li>` : ''}${pay ? `<li class="sum"><b>Pay</b> <span>+${pay} cr</span></li>` : ''}</ul>` : ''}
+        <p class="fine">Everything you own and everything you've earned is still yours.${standing ? ` ${e(standing)}` : ''}${falls > 1 ? ` That's ${falls} times now.` : ''}</p>
+        <button data-a="armoury" class="primary">Back to the armoury</button>`, 'title death');
+      p.addEventListener('click', ev => { const a = ev.target.closest('button')?.dataset.a; if (a) res(a); });
     });
   }
   loading(text, frac) {

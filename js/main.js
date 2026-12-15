@@ -41,11 +41,11 @@ import { starChart, jumpOf, addressOf } from './gen/stars.js';
 import { buildingPlan } from './gen/building.js';
 import { newCharacter } from './gen/character.js';
 import { MemorialView } from './render/memorials.js';
-import { familyOf, tierOf, addDeed, AREAS, skyRenown, groundRenown } from './game/family.js';
+import { recordOf, tierOf, addDeed, AREAS, skyRenown, groundRenown, payOf, kitOf, buy as buyKit, fit as fitKit, fitted, itemsOf, SLOTS, CATALOGUE } from './game/service.js';
 import { SkySortie, WAVES as SKY_WAVES } from './game/sky.js';
 import { campaignOf, frontOf, pressure, gainOf, apply as warApply, wavesFor, strikeEvery, holdSay, KINDS as GO_KINDS, battleNow, decide as battleDecide, battleSay } from './game/campaign.js';
 import { loadMixamo, infoOf as clipInfo } from './player/mixamo.js';
-import { fate, epitaph, estate, inherit, hpCap, warStage, pressOf, MAX_WOUNDS } from './sim/lineage.js';
+import { fate, hpCap, warStage, pressOf } from './sim/lineage.js';
 import { occupation } from './gen/population.js';
 import { livePopulation, refreshLife, townContext } from './world/town.js';
 import { RiverFeed } from './world/riverfeed.js';
@@ -177,7 +177,7 @@ const WORLD = params.has('planet') ? new Address([['galaxy', 0], ['sector', 0, 0
 const backend = params.get('store') === 'mem' ? new MemoryBackend() : new IDBBackend(params.get('slot') || (params.get('auto') === 'line' ? 'line' : WORLD === HOMEWORLD ? 'main' : `world-${params.get('system') || 0}-${params.get('planet')}`));
 const store = new WorldStore(backend);
 window.ORBIS = { store, ready: false };
-let AREA = null;      // (where the one you're playing is going: game/family.js AREAS; null, a life, as it's always been)
+let AREA = null;      // (where you're going: game/service.js AREAS; null, a life, as it's always been)
 window.__started = true;      // (the code all loaded and linked: from here on, failures have their own handling)
 
 boot().catch(e => { console.error(e); ui.panel(`<h2>Something broke</h2><pre>${String(e.stack || e)}</pre><p>Your save is safe. <button onclick="location.reload()">Reload</button></p>`); document.title = 'ERROR ' + e.message; });
@@ -185,16 +185,16 @@ boot().catch(e => { console.error(e); ui.panel(`<h2>Something broke</h2><pre>${S
 async function boot() {
   const has = await store.open();
   let choice = params.get('auto') || null;
-  if (!choice) {      // the front door is the family (game/family.js): who carries the name, what it's called, where they go next
-    const hasSave = has && (!!store.player || !!store.meta?.heir), L = store.meta?.lineage || [], P = store.player;
-    const fam = hasSave ? familyOf(store.meta, P?.surname || L[0]?.surname) : null;
-    const r = await ui.family({ hasSave, family: fam, tier: fam ? tierOf(fam.renown) : null, lineage: L, areas: AREAS,
-      member: P ? { name: P.name, age: P.age, where: `${P.birthplaceName || ''}${P.planetName ? ', ' + P.planetName : ''}`, wounds: P.wounds || 0 } : null,
-      heirPending: !P && store.meta?.heir ? store.meta.heir.after?.name || 'the last of them' : null });
+  if (!choice) {      // the front door (game/service.js): who you are, your armoury and what you're fitted out with, where you go next
+    const P = store.player, hasSave = has && !!P, rec = hasSave ? recordOf(store.meta, P.name) : null, K = () => kitOf(hasSave ? store.meta : (boot.blank ??= {}), P?.inventory);
+    const saveKit = async () => { if (!hasSave) return; store.dirty.meta = true; store.touchPlayer(); try { await store.flush(); } catch (e) { console.warn('saving the armoury', e); } };
+    const r = await ui.frontDoor({ hasSave, record: rec, tier: rec ? tierOf(rec.renown) : null, areas: AREAS, slots: SLOTS, itemsOf, kit: K, credits: () => P?.credits ?? 0,
+      member: P ? { name: P.name, age: P.age, where: `${P.birthplaceName || ''}${P.planetName ? ', ' + P.planetName : ''}` } : null,
+      buy: async id => { const q = buyKit(K(), P, id); if (q.ok) await saveKit(); return q; }, fit: async (slot, id) => { if (fitKit(K(), slot, id)) await saveKit(); } });
     if (r.a === 'area') { AREA = r.area; choice = hasSave ? 'continue' : 'new'; } else choice = r.a;
   }
   if (choice === 'restore') return restoreFlow();
-  if (choice !== 'new' && has && !store.player && store.meta?.heir) return start({ fresh: true, heir: store.meta.heir });      // (the last of your line is dead: the next takes it up, in the same universe)
+  if (choice !== 'new' && has && !store.player && store.meta?.heir) return start({ fresh: true });      // (a save from when a death was the end, left at one: someone new, in the same universe)
   if (choice === 'arrive') { const H = ftlHandoff(); if (H && (!has || !store.player)) { store.create(H.universe, EPOCH, Date.now()); store.meta.nextCharacter = 1; return start({ fresh: true }); } return start(null); }     // (out of FTL: a world you've been to, or a new one in the same universe)
   if (choice === 'line') return start(newUniverse());      // (?auto=line: a new soldier, straight onto the line on foot, in a slot of its own)
   if (choice === 'new' || !has || !store.player) return start(newUniverse());
@@ -257,22 +257,23 @@ async function start(fresh) {
   sched.ctxFor = (town, c) => townContext(homeCtx, town) === homeCtx ? c : { ...townContext(homeCtx, town), offline: c.offline };
   ctx.doorstepOf = bKey => { const q = townOfKey(planet, bKey) || homeS, b = q.buildings.find(x => x.key === bKey); return doorstep(q, b, buildingPlan(planet, q, b)).pos; };
   { const pl = store.player; // saves from before careers / fines existed
-    if (pl) { pl.inventory ??= []; pl.hunger ??= 0.25; pl.skills ??= startingSkills(U, pl.serial || 1, pl.age); pl.applications ??= []; pl.career ??= []; pl.job ??= null; pl.fines ??= []; pl.warrant ??= null; pl.custody ??= null; } }
+    if (pl) { pl.inventory ??= []; pl.wounds = 0; recordOf(store.meta, pl.name); kitOf(store.meta, pl.inventory);      // (no wound is carried any more; what you carry that's a weapon is yours: game/service.js)
+      pl.hunger ??= 0.25; pl.skills ??= startingSkills(U, pl.serial || 1, pl.age); pl.applications ??= []; pl.career ??= []; pl.job ??= null; pl.fines ??= []; pl.warrant ??= null; pl.custody ??= null; } }
 
   if (store.player) scheduleLife(store, planet, s, store.meta.gameTime);   // saves from before residents' lives moved on
   let report = null;
   if (fresh) {
-    const serial = store.meta.nextCharacter++, H = fresh.heir || null, t0 = H ? store.meta.gameTime : EPOCH;
-    ui.loading(H ? 'The next of the line…' : 'Finding your family…', 0.02); await tick();
-    const p = newCharacter(U, planet, s, pop, serial, t0, H?.estate ? { household: H.estate.household } : {});
-    p.startSkills = { ...p.skills }; if (H?.estate) inherit(p, H.estate); if (H) p.after = H.after;
+    const serial = store.meta.nextCharacter++, t0 = store.meta.heir ? store.meta.gameTime : EPOCH;
+    ui.loading('Finding where you begin…', 0.02); await tick();
+    const p = newCharacter(U, planet, s, pop, serial, t0, {});
+    p.startSkills = { ...p.skills };
     const home = s.buildings.find(b => b.key === p.home);
     const ds = doorstep(s, home, buildingPlan(planet, s, home));
     p.pos = ds.pos; p.facing = ds.facing;
     p.inventory = p.inventory?.length ? p.inventory : []; p.hunger = 0.25; giveItem(p, 'ration', 2); giveItem(p, 'water', 1);
-    store.setPlayer(p); store.meta.heir = null; store.dirty.meta = true; familyOf(store.meta, p.surname);
+    store.setPlayer(p); store.meta.heir = null; store.dirty.meta = true; recordOf(store.meta, p.name); kitOf(store.meta);
     refreshLife(pop, store, t0); scheduleLife(store, planet, s, t0);
-    store.log({ t: t0, type: 'life_began', name: p.name, place: s.name, character: p.id, ...(H?.estate ? { heirOf: H.estate.name } : {}) });
+    store.log({ t: t0, type: 'life_began', name: p.name, place: s.name, character: p.id });
     await store.flush();
   } else {
     // offline catch-up: compute everything that happened since the last save
@@ -527,6 +528,7 @@ async function start(fresh) {
     if (e.code === 'KeyI') showInventory();
     if (e.code === 'KeyL') switchLight();
     if (e.code === 'KeyR') attack();
+    if (/^Digit[1-3]$/.test(e.code) && !flight && !ride) { const id = fitted(kitOf(store.meta, player.inventory)).weapons[+e.code.slice(5) - 1]; if (id && inventoryOf(player).some(q => q.id === id) && player.weapon !== id) { player.weapon = id; store.touchPlayer(); sound.blip?.(520); } }      // (what you're fitted out with, in the order you'd reach for it)
     if (e.code === 'KeyF' && myCraft) { if (myCraft.lockT < 1.2 || !war.fireMissile(myCraft)) ui.toast(myCraft.missiles ? (myCraft.lock && myCraft.lockT > 1.2 ? 'Reloading.' : 'No lock: keep a target ahead of you, from behind, for a second.') : 'No missiles left.', 'warn', 2000); else if (myCraft.lockT < 1.2) {} }
     if (e.code === 'KeyG' && myCraft) war.dropFlares(myCraft); else if (e.code === 'KeyG' && onLine()) throwGrenade();
     if (e.code === 'KeyX' && flight) { flight.assist = !flight.assist; ui.toast(flight.assist ? 'Flight assist on: wings level themselves, the hover holds height.' : 'Flight assist <b>off</b>. Nothing will catch you.', flight.assist ? '' : 'warn', 4000); }
@@ -1244,7 +1246,7 @@ async function start(fresh) {
     if (foot) {      // a transport sets you down at your side's rally point, behind the sandbags, with an issued carbine
       const F = pick || Fs.find(onLand) || Fs[0], ux = Math.sin(F.dir), uz = Math.cos(F.dir), x = F.x - ux * back, z = F.z - uz * back;
       if (cloudW || landY(x, z) <= planet.seaLevel + 0.5) { ui.toast('The line here is over water: there\'s no fighting on foot. You could fly.', 'warn'); return; }
-      if (!inventoryOf(player).some(q => q.id === 'carbine')) giveItem(player, 'carbine'); player.weapon = 'carbine'; player.footDuty = { x: F.x, z: F.z, rx: F.x - ux * 150, rz: F.z - uz * 150 }; store.touchPlayer(); kit();      // (rx, rz: the rally point, where the medics bring you and you're resupplied)
+      arm(); player.footDuty = { x: F.x, z: F.z, rx: F.x - ux * 150, rz: F.z - uz * 150 }; store.touchPlayer();      // (rx, rz: the rally point, where the medics bring you and you're resupplied)
       { let px = x, pz = z; const q = F.town && townOfKey(planet, F.town), inB = (ax, az) => { if (!q?.buildings) return false; const [u, v] = q.toLocal(ax, az); return q.buildings.some(b => { const du = u - b.O[0], dv = v - b.O[1], lx = du * b.ex[0] + dv * b.ex[1], lz = du * b.ez[0] + dv * b.ez[1]; return lx > -2 && lz > -2 && lx < b.w + 2 && lz < b.d + 2; }); };
         for (let R = 0, k = 0; R <= 60 && inB(px, pz); k++) { if (k % 10 === 0) R += 3; px = x + Math.cos(k * 0.628 + R) * R; pz = z + Math.sin(k * 0.628 + R) * R; }      // (in a town: set down in the street, not in somebody's kitchen)
         ctrl.mode = 'walk'; ctrl.pos = [px, landY(px, pz) + 0.1, pz]; ctrl.vel = [0, 0, 0]; ctrl.facing = F.dir; cam.yaw = F.dir; }
@@ -1635,7 +1637,6 @@ async function start(fresh) {
     { const near = (side, r) => infantry.F ? infantry.men.filter(M => M.hp > 0 && M.side === side && Math.hypot(M.pos[0] - ctrl.pos[0], M.pos[2] - ctrl.pos[2]) < r).length : 0;
       const F = fate(player, hp0, dmg, { line, arrested: !!(pursuit && pursuit.state !== 'return'), foesNear: near('theirs', 25), friendsNear: near('ours', 15) });
       if (F.dead && window.ORBIS.mortal !== false) { dieFlow(by, F.why, from); return; } }
-    player.wounds = (player.wounds || 0) + 1;      // (you live, and carry it after)
     if (pursuit && pursuit.state !== 'return') {          // shot down by the law: you wake in their cell
       const cell = arrest(ctx, t, { resisted: true, by: pursuit.person.name });
       player.inventory = inventoryOf(player).filter(x => ITEMS[x.id].cat !== 'weapon'); player.weapon = null;
@@ -1648,43 +1649,31 @@ async function start(fresh) {
       clock.advance(planet.dayLength / 24); ui.toast('You go down. You come round an hour later, hurting.', 'bad', 9000);
     }
     player.hp = 35; player.fatigue = Math.min(1, player.fatigue + 0.4); store.touchPlayer(); proned = false; crouched = false; ctrl.stun = Math.max(ctrl.stun || 0, 3.2);      // (you come round on the ground, and get up off it)
-    if (!line) ui.toast(player.wounds >= MAX_WOUNDS ? `That one will stay with you. <b>You won't survive going down again.</b>` : `It leaves its mark: a wound you'll carry. <small>${hpCap(player)}% health at most now</small>`, 'warn', 7000); else chud.log(player.wounds >= MAX_WOUNDS ? "You won't survive going down again" : `Wounded: ${hpCap(player)}% at most now`, 'bad');
   }
-  // ---- death: one life is one life (sim/lineage.js). The universe goes on and keeps what you did; the next of your line takes it up
+  // ---- going down for good (sim/lineage.js fate): it ends the deployment, not you. You're carried out; what you did is told and paid for; you
+  // come round at home with everything you own (game/service.js), and the front door is where you go from there.
   async function dieFlow(by, why, from = null) {
     if (dying) return; dying = true; paused = true; keys.clear(); document.exitPointerLock?.();
-    // how you go down (the recorded takes): shot from in front, from behind, or anything else (a blast, a crash, the wounds)
+    // how you go down (the recorded takes): shot from in front, from behind, or anything else (a blast, a crash)
     { let kind = 'dying'; if (from && !/blast|explosion|grenade|shell|crash|fall|landing|fire/i.test(by || '')) { const a = Math.atan2(from[0] - ctrl.pos[0], from[2] - ctrl.pos[2]) - ctrl.facing; kind = Math.cos(a) > 0 ? 'death_front' : 'death_back'; }
       proned = false; crouched = false; avatar.die?.(kind); }
-    const t = clock.now(), P = player, here = currentTown?.s || s;
-    const days = (t - (P.created ?? EPOCH)) / planet.dayLength, E = epitaph(P, { t, cause: by || 'wounds', why, place: here.name, planetName: planet.name, days });
-    const est = estate(P, P.startSkills);
-    store.meta.lineage = [...(store.meta.lineage || []), E];
-    store.patchDelta('fallen/' + P.serial, { name: P.name, t, cause: E.cause, pos: ctrl.pos.slice(), facing: ctrl.facing || 0, town: here.key });      // (a stone where they fell: render/memorials.js)
-    store.log({ t, type: 'player_died', name: P.name, character: P.id, cause: E.cause, settlementName: here.name });
+    const t = clock.now(), P = player, here = currentTown?.s || s, rec = recordOf(store.meta, P.name); rec.falls = (rec.falls || 0) + 1;
+    store.log({ t, type: 'player_fell', name: P.name, character: P.id, cause: by || 'wounds', settlementName: here.name });
     sound.hurt?.(false); fx.shake = 1; avatar.object.visible = true;
-    // the next of the line: one of the family in the home town, if the family's still there; else, someone new
-    const homePop = homeTown.pop, serial = store.meta.nextCharacter, kin = est.household != null && homePop.households.some(h => h.id === est.household && h.members.length);
-    let heir = null; try { heir = kin ? newCharacter(U, planet, homeS, homePop, serial, t, { household: est.household }) : null; } catch (e) { console.warn('heir', e); }
-    const stranger = (() => { try { return newCharacter(U, planet, homeS, homePop, serial, t); } catch { return null; } })();
-    const left = (store.meta.lineage || []).length, stage = warStage(store.meta.lineage, (t - EPOCH) / planet.dayLength);
-    // what they were in the middle of is told for them (game/family.js)
-    let last = null;
-    if (sortie) { const st = sortie.stats('died'); last = skyRenown(st); sortie.end(); sortieHud.classList.add('hidden'); addDeed(store.meta, { t, who: P.name, area: 'sky', what: `died in the sky over ${run?.town || here.name}${st.kills ? `, ${st.kills} shot down first` : ''}`, renown: last.total }); sortie = null; run = null; }
-    else if (groundRun) { const st = { kills: (P.soldier?.kills || 0) - groundRun.kills0, taken: groundRun.taken }; last = groundRenown(st); addDeed(store.meta, { t, who: P.name, area: 'ground', what: `died on the line against ${groundRun.front}${st.kills ? `, ${st.kills} of theirs put down first` : ''}`, renown: last.total }); groundRun = null; }
-    const fam = familyOf(store.meta, P.surname), legacy = `The ${fam.name} family: ${tierOf(fam.renown).name}, ${fam.renown} renown${last?.total ? ` (+${last.total} for how they went)` : ''}.`;
+    // what you were in the middle of is told, and paid, all the same
+    let last = null, deployed = false;
+    if (sortie) { const st = sortie.stats('died'); last = skyRenown(st); deployed = true; sortie.end(); sortieHud.classList.add('hidden'); addDeed(store.meta, { t, who: P.name, area: 'sky', what: `went down over ${run?.town || here.name}${st.kills ? `, ${st.kills} shot down first` : ''}`, renown: last.total }); sortie = null; run = null; }
+    else if (groundRun) { const st = { kills: (P.soldier?.kills || 0) - groundRun.kills0, taken: groundRun.taken }; last = groundRenown(st); deployed = true; addDeed(store.meta, { t, who: P.name, area: 'ground', what: `went down on the line against ${groundRun.front}${st.kills ? `, ${st.kills} of theirs put down first` : ''}`, renown: last.total }); groundRun = null; }
+    const pay = deployed ? payOf(last) : 0; P.credits = (P.credits ?? 0) + pay;
     await new Promise(r => setTimeout(r, 3200));      // (a moment where you fell: long enough to see yourself go down)
-    const yrs = n => `${n} day${n === 1 ? '' : 's'}`, W = est.heirloom ? ITEMS[est.heirloom]?.name : null;
-    const pick = await ui.death({
-      name: P.name, age: P.age, cause: E.cause, place: here.name, planet: planet.name, days: yrs(E.days), rank: P.soldier ? RANKS[P.soldier.rank] : null, kills: E.kills, line: store.meta.lineage, stage, legacy,
-      heir: heir ? { label: `Carry on as ${heir.name}, ${heir.age}`, note: `Of the ${heir.surname} family. Inherits ${est.credits} cr${W ? ` and ${P.given}'s ${W}` : ''}${est.soldier ? `, and a place in the regiment` : ''}.` } : null,
-      stranger: stranger ? { label: `Begin again as someone else in ${homeS.name}`, note: 'A stranger to them. Nothing is handed on; the world remembers all the same.' } : null,
-    });
-    const after = { name: P.name, cause: E.cause, place: here.name, stage };
-    store.meta.heir = { estate: pick === 'heir' && heir ? est : null, after, at: Date.now() };
-    store.meta.gameTime = t + planet.dayLength * 2; store.meta.realTime = Date.now();      // (two days: the burial)
-    store.player = null; store.dirty.player = true; store.dirty.meta = true;
-    try { await store.flush(); } catch (e) { console.warn('saving the death', e); }
+    const tier = tierOf(rec.renown);
+    await ui.fallen({ name: P.name, cause: by || 'wounds', place: here.name, planet: planet.name, parts: last?.parts || [], total: last?.total || 0, pay, deployed, falls: rec.falls, standing: `${tier.name}, ${rec.renown} standing.` });
+    // home, mended, some hours on; nothing you own is lost
+    try { const hb = homeS.buildings.find(b => b.key === P.home), ds = hb ? doorstep(homeS, hb, buildingPlan(planet, homeS, hb)) : null; if (ds) { P.pos = ds.pos.slice(); P.facing = ds.facing; } } catch (e) { console.warn('home', e); }
+    P.hp = 100; P.wounds = 0; P.fatigue = 0.2; P.footDuty = null; P.custody = null;
+    store.meta.gameTime = t + planet.dayLength / 4; store.meta.realTime = Date.now(); store.meta.fell = { at: Date.now(), pos: P.pos };
+    store.dirty.player = true; store.dirty.meta = true; running = false;
+    try { await store.flush(); } catch (e) { console.warn('saving the fall', e); }
     location.reload();
   }
   // ---- violence (sim/processes/combat.js): what's in your hand, and what happens when you use it
@@ -1695,7 +1684,7 @@ async function start(fresh) {
   // the sight: how far in it's zoomed (the wheel changes it), your breath (held, the sight steadies, for a few seconds), the way it wanders
   let proned = false, proneK = 0, lastStun = 0;      // prone (X on foot): down on your front behind the rifle
   let crouched = false, crouchK = 0, rockets = 0, tankV = null, zoomBy = {}, breath = 1, gasp = 0, holding = false, swayT = 0, sway = [0, 0], hidAvatar = false;
-  const SHIELD = 60, baseFov = camera.fov;
+  let SHIELD = 60; const baseFov = camera.fov;      // (SHIELD: what your armour's cell holds, game/service.js; set when you kit up)
   const scoped = () => aimK > 0.5 && (!!tankV || heldRanged() && !flight && !ride && ctrl.mode === 'walk');
   const zoomRange = () => tankV ? [2, 8, 3.5] : (W => [Math.max(1.5, (W?.zoom || 2) / 2), (W?.zoom || 2) * 1.5, W?.zoom || 2])(WEAPONS[player.weapon]);
   const zoomNow = () => { const k = tankV ? 'tank' : player.weapon, [, , d] = zoomRange(); return zoomBy[k] ?? d; };
@@ -1703,7 +1692,9 @@ async function start(fresh) {
   const heldRanged = () => { const id = player.weapon && inventoryOf(player).some(x => x.id === player.weapon) ? player.weapon : null; return !!(id && WEAPONS[id]?.ranged); };
   const onLine = () => !!(player.footDuty && infantry.F && ctrl.mode === 'walk' && !flight && !ride);
   const aboardDread = () => !!strikeView?.board && !flight && !ride && strikeView.board.inside(ctrl.pos), fighting = () => onLine() || aboardDread();      // (in a fight on foot: the line, or the decks of a dreadnought you've boarded)
-  const kit = () => { shield = SHIELD; nades = 3; rockets = 3; };
+  // kitted from what you're fitted out with (game/service.js): your armour's shield, what's on your belt; arm(): its weapons in your hands
+  const kit = () => { const F = fitted(kitOf(store.meta, player.inventory)); SHIELD = F.shield; shield = SHIELD; nades = F.nades; rockets = F.rockets; };
+  const arm = () => { const F = fitted(kitOf(store.meta, player.inventory)); for (const id of F.weapons) if (!inventoryOf(player).some(q => q.id === id)) giveItem(player, id); if (F.hand) player.weapon = F.hand; store.touchPlayer(); kit(); return F; };
   // the carbine's underslung launcher: an anti-armour round where you're looking
   function fireLauncher() {
     if (rockets <= 0) { sound.blip(260); return; }
@@ -2198,7 +2189,7 @@ async function start(fresh) {
   function boardTick(dt, now, V) {
     const B = V.board, aboard = aboardDread() && !dying, c = toRender(...V.C.ship.at.c), near = Math.hypot(camera.position.x - c[0], camera.position.y - c[1], camera.position.z - c[2]) < 1100;
     if (aboard || B.fuse != null) planetWar.hold(dt, now);
-    if (aboard && !V.armed) { V.armed = true; if (!inventoryOf(player).some(q => q.id === 'carbine')) giveItem(player, 'carbine'); player.weapon = 'carbine'; kit(); store.touchPlayer(); if (run?.area === 'dread') run.boarded = true;
+    if (aboard && !V.armed) { V.armed = true; arm(); if (run?.area === 'dread') run.boarded = true;
       ui.toast(`<b>You're aboard it.</b> Its lance stands in the drum between the hulls: across this hull, out along an arm. A charge on the lance's coolant junction brings the ship down.`, '', 12000); }
     B.step(dt, aboard ? { pos: ctrl.pos, alive: player.hp > 0, low: Math.max(crouchK, proneK * 1.6), moving: ctrl.speed > 2.5, speed: ctrl.speed, yaw: cam.yaw } : null);
     boardingView.update(near ? B : null, dt, now);
@@ -2317,14 +2308,14 @@ async function start(fresh) {
   const front = new FrontBattle({ planet, war, ground: landY, hooks: { blast: e => { infantry.blast(e.p, e.R); if (battleNear(e.p, 9000)) { groundBlast(e); sound.boom(e.p, e.R); } } } });      // (sim/front.js: where your nation is at war, the war is on near its border)
   const fleetWar = new FleetWar({ war, fleet, ground: groundY, hooks: { blast: groundBlast } }), fleetWarView = new FleetWarView(scene, shipView, fx, renderer);
   let myCraft = null, raid = null, firing = false;
-  // ---- the areas (game/family.js): a run in one of them, told as a deed to the family when it ends
+  // ---- the areas (game/service.js): a run in one of them, told as a deed on your record and paid when it ends
   // sky battles (game/sky.js): a sortie over the home town in an issued fighter, two wingmen with you, the raiders in waves
   let sortie = null, run = null, groundRun = null; const sortieHud = document.createElement('div'); sortieHud.className = 'sortie hidden'; document.getElementById('ui').append(sortieHud);
   const compass = b => ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][Math.round((((-b + Math.PI * 2.5) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2) / (Math.PI / 4)) % 8];
   function skyBegin(Z = null) {      // Z: a zone of the war ({ T, name, enemyId, level }); none: over home
     if (flight) { leaveWar(); flight = null; }
     if (raid) { for (const c of raid.raiders.concat(raid.defenders)) war.craft = war.craft.filter(x => x !== c); raid = null; }
-    const T = Z?.T || [homeS.cx, homeS.h, homeS.cz], over = Z?.name || homeS.name, b = Z?.bearing ?? Math.random() * Math.PI * 2, tier = tierOf(familyOf(store.meta, player.surname).renown);
+    const T = Z?.T || [homeS.cx, homeS.h, homeS.cz], over = Z?.name || homeS.name, b = Z?.bearing ?? Math.random() * Math.PI * 2, tier = tierOf(recordOf(store.meta, player.name).renown);
     const model = ['interceptor', 'interceptor', 'striker', 'striker', 'warden', 'warden'][tier.i];      // (a better name gets a better fighter)
     const x = T[0] - Math.sin(b) * 2200, z = T[2] - Math.cos(b) * 2200, y = Math.max(world.groundAt(x, z, 1e5).h, planet.seaLevel, T[1]) + 1100;
     const sh = { id: 'issued:sky:' + Math.floor(clock.now()), model, name: `${player.given}'s ${model}`, colour: 4 };
@@ -2358,13 +2349,13 @@ async function start(fresh) {
   }
   // the end of a run: told as a deed to the family; then what next
   async function runDone({ area, what, R, pay = 0, title, sub, again, onAgain, home }) {
-    const t = clock.now(), fam = familyOf(store.meta, player.surname), D = addDeed(store.meta, { t, who: player.name, area, what, renown: R.total }); store.dirty.meta = true;
+    const t = clock.now(), fam = recordOf(store.meta, player.name), D = addDeed(store.meta, { t, who: player.name, area, what, renown: R.total }); store.dirty.meta = true; pay += payOf(R);      // (game/service.js: paid by what was done)
     if (pay) { player.credits = (player.credits ?? 0) + pay; store.touchPlayer(); }
     store.log({ t, type: 'deed', who: player.id, whoName: player.name, area, what, renown: R.total }); await save();
     if (dying) return;
     await threatPasses();
     const told = warSaid.join(' '); if (told) { warLast = told; warSaid = []; awayTally = {}; }
-    let pick = null; await modal(async () => { pick = await ui.debrief({ title, sub: sub + (pay ? ` · ${pay} cr pay` : '') + (told ? ` · ${told.replace(/<[^>]+>/g, '')}` : ''), parts: R.parts, total: R.total, family: fam, before: D.before, after: D.after, alive: player.hp > 0, again }); });
+    let pick = null; await modal(async () => { pick = await ui.debrief({ pay, record: fam, title, sub: sub + (told ? ` · ${told.replace(/<[^>]+>/g, '')}` : ''), parts: R.parts, total: R.total, before: D.before, after: D.after, alive: player.hp > 0, again }); });
     if (pick === 'again') { if (again === WAR_AGAIN) home?.(); onAgain(); }
     else if (pick === 'family') { running = false; location.reload(); }
     else if (home) home();
@@ -2403,7 +2394,7 @@ async function start(fresh) {
   }
   // you've come up on it: the men and the works stand as the battle has them, with what each side has left and the objectives whose they are
   function battleStart(F, unseen = false) {
-    infantry.press = pressOf(warStage(store.meta.lineage, (clock.now() - EPOCH) / planet.dayLength)); infantry.setup(F); battleSaid = '';
+    infantry.press = pressOf(warStage({ length: recordOf(store.meta, player.name).falls || 0 }, (clock.now() - EPOCH) / planet.dayLength)); infantry.setup(F); battleSaid = '';
     const R = battleRec(F), B = R?.battle; if (B && B.t > clock.now()) { battle = null; return; }      // (a lull: the lines are manned, nobody's attacking)
     if (B) infantry.obj.forEach((O, i) => { O.prog = B.obj[i]; O.owner = B.obj[i] > 0 ? 'ours' : B.obj[i] < 0 ? 'theirs' : null; });
     battle = new BattlePlan(infantry, { blast: shellBlast, reserve: B ? B.g : null, first: B?.turn || null }); battleN = B?.n || 0;
@@ -2536,7 +2527,7 @@ async function start(fresh) {
   // a fighter issued for one job, in the air at (x, y, z) heading b
   function issueFighter(x, y, z, b, to) {
     if (flight) { leaveWar(); flight = null; }
-    const tier = tierOf(familyOf(store.meta, player.surname).renown), model = ['interceptor', 'interceptor', 'striker', 'striker', 'warden', 'warden'][tier.i];
+    const tier = tierOf(recordOf(store.meta, player.name).renown), model = ['interceptor', 'interceptor', 'striker', 'striker', 'warden', 'warden'][tier.i];
     if (issuedShip) { const b0 = placed.get(issuedShip.id); if (b0) { world.removeStructure(b0); placed.delete(issuedShip.id); } dropDelta(shipKey(issuedShip.id)); }
     const sh = issuedShip = { id: 'issued:sky:' + Math.floor(clock.now()), model, name: `${player.given}'s ${model}`, colour: 4, owner: 'you:' + player.id, ownerName: 'you', field: true };
     flight = new Flight(world, planet, sh, [x, y, z], b); flight.onGround = false; flight.vtol = false; flight.vel = [Math.sin(b) * 150, 0, Math.cos(b) * 150]; flight.throttle = 0.75; flight.issued = { x: to[0], z: to[1], sky: true };
@@ -3379,6 +3370,8 @@ async function start(fresh) {
   if (!awayDue) setTimeout(() => { window.ORBIS.ready = true; document.title = 'READY'; }, 1500);
   // while you read what happened while you were away the world is already up and drawing behind it, so "Carry on" puts you straight in
   if (awayDue) { await ui.away(report, planet); paused = false; if (bootHold) bootHold.until = performance.now() + 12000; setTimeout(() => { window.ORBIS.ready = true; document.title = 'READY'; }, 1500); }
+  // whatever you're doing, what you're fitted out with is on you (game/service.js): in a life it's in your pack, not in your hands
+  { const F = fitted(kitOf(store.meta, player.inventory)); let got = false; for (const id of F.weapons) if (!inventoryOf(player).some(q => q.id === id)) { giveItem(player, id); got = true; } if (got) store.touchPlayer(); }
   if (AREA === 'war') setTimeout(() => warTable(), awayDue ? 300 : 1800); else if (AREA === 'sky') skyBegin(); else if (AREA === 'ground') groundBegin();
 }
 

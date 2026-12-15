@@ -1725,9 +1725,9 @@ suites.lowflight = async () => {
     check(dv.worst > 20, `a 25° dive into the ground at 540 km/h is a crash (${dv.worst.toFixed(0)})`); }
 };
 
-// The game over the world: a family's renown and standing (game/family.js), and a sortie in the sky battles (game/sky.js)
+// The game over the world: your record, standing and armoury (game/service.js), and a sortie in the sky battles (game/sky.js)
 suites.sky = async () => {
-  const { AirWar } = await import('../js/sim/aircombat.js'), { SkySortie, WAVES } = await import('../js/game/sky.js'), F = await import('../js/game/family.js');
+  const { AirWar } = await import('../js/sim/aircombat.js'), { SkySortie, WAVES } = await import('../js/game/sky.js'), F = await import('../js/game/service.js');
   const { CollisionWorld } = await import('../js/player/collision.js');
   let p = null; for (let k = 4; !p; k += 100) { const q = makePlanet(uni(k), HOMEWORLD); if (q.genome.terrain.mountAmp < 1000) p = q; }
   const s = getSettlement(p, 0, 0), W = new CollisionWorld(p, s, () => false); W.flora = false; const town = [s.cx, s.h, s.cz];
@@ -1752,10 +1752,22 @@ suites.sky = async () => {
   // what it's worth to the family, and what the family is called for it
   const st = S.stats('home'), R = F.skyRenown(st), R0 = F.skyRenown({ ...st, kills: 0 });
   check(R.total > R0.total && R.total > 0, `the sortie's worth ${R.total} renown (${R.parts.map(p => p[0] + ' ' + p[1]).join(', ')})`);
-  const meta = {}; F.familyOf(meta, 'Trois'); check(meta.family.name === 'Trois' && F.tierOf(0).name === 'Unknown' && F.tierOf(8000).name === 'Legendary' && F.tierOf(399).name === 'Noted', 'a family is named for its first, and starts unknown');
+  const meta = {}; F.recordOf(meta, 'Pith Trois'); check(meta.record.name === 'Pith Trois' && F.tierOf(0).name === 'Unknown' && F.tierOf(8000).name === 'Legendary' && F.tierOf(399).name === 'Noted', 'a record is in your name, and starts unknown');
+  { const old = { family: { name: 'Trois', renown: 250, deeds: [{ what: 'x', renown: 250 }], runs: 3 }, lineage: [{}, {}] }, R2 = F.recordOf(old, 'Ana Trois'); check(R2.renown === 250 && R2.runs === 3 && R2.falls === 2 && R2.name === 'Ana Trois', 'a save from when it was a family keeps what the family did'); }
+  // the armoury: issue kit to begin with, more for credits, kept whatever happens; what you're fitted out with is what you go in with
+  { const m = {}, K = F.kitOf(m), purse = { credits: 2000 }, f0 = F.fitted(K);
+    check(f0.hand === 'rifle' && f0.weapons.join() === 'rifle,knife' && f0.shield === 60 && f0.nades === 3, `issue kit: a rifle, a knife, a vest (${JSON.stringify(f0)})`);
+    check(!F.buy(K, { credits: 100 }, 'carbine').ok && !K.owned.carbine, 'nothing is bought without the credits for it');
+    check(F.buy(K, purse, 'carbine').ok && purse.credits === 100 && K.owned.carbine && !F.buy(K, purse, 'carbine').ok, 'bought once, for its price, and yours');
+    check(F.fit(K, 'primary', 'carbine') && F.fitted(K).hand === 'carbine' && !F.fit(K, 'primary', 'marksman') && !F.fit(K, 'sidearm', 'carbine'), 'you fit what you own, in the slot it belongs to');
+    purse.credits = 5000; F.buy(K, purse, 'plate'); F.fit(K, 'armour', 'plate'); F.buy(K, purse, 'bandolier'); F.fit(K, 'carry', 'bandolier'); const f1 = F.fitted(K);
+    check(f1.shield === 95 && f1.nades === 6 && !F.fit(K, 'armour', null) && F.fit(K, 'melee', null) && F.fitted(K).weapons.join() === 'carbine', 'armour and what you carry count; a hand can go empty, your back can\'t');
+    const K2 = F.kitOf(m, [{ id: 'revolver', n: 1 }, { id: 'ration', n: 2 }]); check(K2 === K && K.owned.revolver && !K.owned.ration && K.owned.carbine, 'a gun you came by in the world is yours too; and nothing owned is forgotten');
+    check(F.payOf({ total: 0 }) > 0 && F.payOf({ total: 140 }) > F.payOf({ total: 40 }) && Object.values(F.CATALOGUE).every(C => C.slot && C.name && C.value >= 0), 'a deployment pays by what was done; everything in the catalogue has a slot and a price');
+    check(F.SLOTS.every(([k]) => F.itemsOf(k).length >= 2 && (k === 'sidearm' || F.itemsOf(k)[0].value === 0)), 'every slot has something to buy, and all but the sidearm an issue piece'); }
   const r = F.addDeed(meta, { who: 'Pith Trois', area: 'sky', what: 'saw off five waves', renown: 130 });
-  check(r.rose && r.after.name === 'Noted' && meta.family.deeds.length === 1 && meta.family.renown === 130, `a deed adds to the name: now ${r.after.name}`);
-  check(F.AREAS.filter(a => a.ready).map(a => a.key).join() === 'war,life', 'the war and a life are open; heists and the law are coming');
+  check(r.rose && r.after.name === 'Noted' && meta.record.deeds.length === 1 && meta.record.renown === 130, `a deed adds to the name: now ${r.after.name}`);
+  check(F.AREAS.filter(a => a.ready).map(a => a.key).join() === 'war,life', 'deploying and a life are open; heists and the law are coming');
   // the war as a campaign (game/campaign.js): what you do on a front moves its hold; pushed to the top they're thrown back, at the bottom the line breaks
   const Cp = await import('../js/game/campaign.js'), m2 = {}, C = Cp.campaignOf(m2, 'p1'), Fr = Cp.frontOf(C, 2, 1000);
   check(Fr.hold === 50 && Cp.campaignOf(m2, 'p1') === C && Cp.frontOf(C, 2, 5000) === Fr, 'a front begins even, and is kept in the save');
