@@ -189,10 +189,13 @@ async function boot() {
   if (!choice) {      // the front door (game/service.js): who you are, your armoury and what you're fitted out with, where you go next
     const P = store.player, hasSave = has && !!P, rec = hasSave ? recordOf(store.meta, P.name) : null, K = () => kitOf(hasSave ? store.meta : (boot.blank ??= {}), P?.inventory);
     const saveKit = async () => { if (!hasSave) return; store.dirty.meta = true; store.touchPlayer(); try { await store.flush(); } catch (e) { console.warn('saving the armoury', e); } };
-    const r = await ui.frontDoor({ hasSave, record: rec, tier: rec ? tierOf(rec.renown) : null, areas: AREAS, slots: SLOTS, itemsOf, kit: K, credits: () => P?.credits ?? 0,
+    const door = ({ hasSave, record: rec, tier: rec ? tierOf(rec.renown) : null, areas: AREAS, slots: SLOTS, itemsOf, kit: K, credits: () => P?.credits ?? 0,
       member: P ? { name: P.name, age: P.age, where: `${P.birthplaceName || ''}${P.planetName ? ', ' + P.planetName : ''}` } : null,
       buy: async id => { const q = buyKit(K(), P, id); if (q.ok) await saveKit(); return q; }, fit: async (slot, id) => { if (fitKit(K(), slot, id)) await saveKit(); },
       dye: async (look, zone, id) => { if (setDye(K(), look, zone, id)) await saveKit(); }, body: './assets/soldier.glb' });
+    // the armoury (ui/armoury.js): the room you stand in, what you own on its rack, what there is as cards with a picture of each; the plain list if it can't be opened (?door=list asks for that)
+    let r = null; if (params.get('door') !== 'list') try { r = await (await import('./ui/armoury.js')).armoury(door); } catch (e) { console.warn('armoury', e); document.querySelector('.arm')?.remove(); }
+    if (!r || r.a === 'fallback') r = await ui.frontDoor(door);
     if (r.a === 'area') { AREA = r.area; choice = hasSave ? 'continue' : 'new'; } else choice = r.a;
   }
   if (choice === 'restore') return restoreFlow();

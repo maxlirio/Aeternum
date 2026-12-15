@@ -286,6 +286,8 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     revive() { for (const T of takes) T.out = true; },
     // a grenade lobbed; a round taken in the chest (a jolt, not the whole clip: you keep fighting)
     // → how long till it leaves the hand (s), so the game can let it go then
+    // a recorded take by name, played over the body (the armoury's reach down for a thing: ui/armoury.js); → the take, or null if the pack hasn't got it
+    take(id, o = {}) { return play(id, o); },
     throwIt() { if (prone && clip('grenade')) { play('grenade', { from: 0.5, to: 2.6, rate: 1.5, still: true }); return 0.55; }
       // standing or crouched: the recorded throws (the wind-up, the arm over, the follow-through); on the move, just its upper half over your legs
       const id = crouchK > 0.5 ? 'nade_crouch' : 'nade_stand'; if (clip(id)) { const moving = lastSpeed > 0.6, [from, rel, to] = id === 'nade_stand' ? [1.0, 1.97, 2.6] : [1.1, 2.0, 2.9], rate = 1.6;
