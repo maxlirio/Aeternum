@@ -1,0 +1,37 @@
+<!doctype html><meta charset="utf-8"><title>gait</title>
+<!-- The player's body moving with a thing in hand, as a strip of moments: ?w=<weapon id>&v=<m/s>&n=6&yaw=<deg>&do=move|jump|fall|aim&look=<id>&span=<s between frames> -->
+<base href="/">
+<script type="importmap">{ "imports": { "three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/addons/" } }</script>
+<style>html,body{margin:0;background:#8d949b;overflow:hidden}canvas{display:block}</style>
+<script type="module">
+import * as THREE from 'three';
+import { loadAdventurer } from './js/player/adventurer.js';
+import { makePlanet } from './js/gen/planet.js';
+import { HOMEWORLD } from './js/core/address.js';
+import { seedFromHex } from './js/core/hash.js';
+import { loadSurfaces } from './js/render/materials.js';
+import { lookOf } from './js/game/outfits.js';
+const q = new URLSearchParams(location.search);
+try {
+  await loadSurfaces(); const planet = makePlanet(seedFromHex('00c0ffee00b0a7e5'), HOMEWORLD);
+  const N = +(q.get('n') || 6), W = innerWidth, H = innerHeight, cw = W / N;
+  const R = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); R.setPixelRatio(1); R.setSize(W, H); R.toneMapping = THREE.ACESFilmicToneMapping; R.setScissorTest(true); R.autoClear = false; document.body.append(R.domElement);
+  const S = new THREE.Scene(); S.background = new THREE.Color(0x8d949b); S.add(new THREE.HemisphereLight(0xdfe8f2, 0x56504a, 1.6)); const sun = new THREE.DirectionalLight(0xfff4e2, 2.6); sun.position.set(2, 4, 3); S.add(sun);
+  const floor = new THREE.Mesh(new THREE.CircleGeometry(4, 48).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x80868c, roughness: 1 })); S.add(floor);
+  const look = q.get('look'), A = await loadAdventurer('./assets/soldier.glb', look ? { ...lookOf(look), dyes: {} } : null); A.planet = planet; S.add(A.object); window.A = A;
+  const id = q.get('w') || '', v = +(q.get('v') || 0), what = q.get('do') || 'move', span = +(q.get('span') || 0.12), dt = 1 / 60;
+  A.setHeld(id || null); let grounded = true;
+  if (id) for (let i = 0; i < 80; i++) { let ok = false; A.object.traverse(o => { if (o.userData?.ready) ok = true; }); if (ok) break; await new Promise(r => setTimeout(r, 100)); }
+  const step = s => { for (let t = 0; t < s; t += dt) A.update(dt, v, grounded); };
+  step(4.2);      // (the draw done, the gait settled)
+  if (what === 'aim') { A.aimGun(1, +(q.get('pitch') || 0)); step(1); }
+  if (what === 'jump') { A.jump(v); grounded = false; }
+  if (what === 'fall') { grounded = false; step(0.5); }
+  const yaw = +(q.get('yaw') || 90) * Math.PI / 180, cam = new THREE.PerspectiveCamera(26, cw / H, 0.05, 50), D = +(q.get('dist') || 4.4);
+  cam.position.set(Math.sin(yaw) * D, 1.1, Math.cos(yaw) * D); cam.lookAt(0, 0.95, 0);
+  R.setScissor(0, 0, W, H); R.clear();
+  for (let i = 0; i < N; i++) { if (what === 'jump' && i === N - 2) { grounded = true; A.land(4); }
+    R.setViewport(i * cw, 0, cw, H); R.setScissor(i * cw, 0, cw, H); R.clear(); R.render(S, cam); step(span); }
+  window.__w = A.weights?.(); document.title = 'READY';
+} catch (e) { document.title = 'ERROR ' + e.message; console.error(e); }
+</script>
