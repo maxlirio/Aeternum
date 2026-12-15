@@ -13,7 +13,7 @@ import { HarbourView } from './render/harbour.js';
 import { FleetWar } from './sim/fleetwar.js';
 import { marketOf, priceAt, holdSize, goodName } from './gen/trade.js';
 import { townSociety, nationsOf, relationOf } from './gen/society.js';
-import { pileBoxes } from './render/ruin.js';
+import { pileBoxes, pileTris } from './render/ruin.js';
 import { structureOf as partsOf, strike as breakIn, cellOf as partCell } from './gen/structure.js';
 import { TownNav } from './sim/townnav.js';
 import { PlanetWar, enemyOf as warEnemyOf, beamAt, burnAt, shipAt, shipPoint, ruinFloor, ruinKeep, FIRE as PW_FIRE, DONE as PW_DONE, GONE as PW_GONE, ARRIVE as PW_ARRIVE, AWAY as PW_AWAY, MODEL as PW_MODEL, LANCE as PW_LANCE, BEAM_R, HANG, VENTS, VENT_HP, VENT_R, GUNS as PW_GUNS } from './sim/planetwar.js';
@@ -2066,6 +2066,7 @@ async function start(fresh) {
   const townBurnt = q => planetWar.ruined(q, clock.now());
   towns.ruinOf = q => { const burnt = townBurnt(q); return b => burnt ? true : bState(b); }; towns.panesOf = bPanes; towns.holesOf = bHoles;
   world.pile = b => pileBoxes(b.key);
+  world.pileTris = b => pileTris(b.key);      // (what's lying there as it's drawn: stood on and gone round, player/collision.js pileAt)
   world.holes = b => { const h = bHoles(b); return h && { S: h.S, gone: h.set, flat: h.flat }; };
   world.ruined = (b, H) => { const q = world.townOf(b); return q && q !== homeS && townBurnt(q) ? ruinFloor(b.key, H) : b.type === 'ship' ? null : null; };
   // Shellfire on a town. Every blast takes something off what stands near it; the first leaves a building's windows out, enough of them bring it

@@ -35,6 +35,20 @@ function build(F, top, door) {
     for (let j = 0; j < 9; j += 3) { x0 = Math.min(x0, P[t * 9 + j]); x1 = Math.max(x1, P[t * 9 + j]); z0 = Math.min(z0, P[t * 9 + j + 2]); z1 = Math.max(z1, P[t * 9 + j + 2]); y1 = Math.max(y1, P[t * 9 + j + 1]); }
   }
   if (!n) return null;
+  return gridOf(P, NY, { x0, z0, x1, z1, y1 }, F, top);
+}
+// Any heap of triangles as the same kind of shape (a building brought down: render/ruin.js lays its pieces where they fell, and those are what's
+// walked on and round). P: nine numbers a triangle, in the building's frame. A piece lies any way up, so either face of it can be stood on.
+export function shapeOfTris(key, P) {
+  let G = cache.get(key); if (G !== undefined) { cache.delete(key); cache.set(key, G); return G; }
+  if (cache.size > 96) cache.delete(cache.keys().next().value);
+  const n = P.length / 9, NY = new Float32Array(n); let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity, y1 = -Infinity;
+  for (let t = 0; t < n; t++) { const o = t * 9, ax = P[o + 3] - P[o], ay = P[o + 4] - P[o + 1], az = P[o + 5] - P[o + 2], bx = P[o + 6] - P[o], by = P[o + 7] - P[o + 1], bz = P[o + 8] - P[o + 2], nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+    NY[t] = Math.abs(ny) / (Math.hypot(nx, ny, nz) || 1); for (let j = 0; j < 9; j += 3) { x0 = Math.min(x0, P[o + j]); x1 = Math.max(x1, P[o + j]); z0 = Math.min(z0, P[o + j + 2]); z1 = Math.max(z1, P[o + j + 2]); y1 = Math.max(y1, P[o + j + 1]); } }
+  G = n ? gridOf(P, NY, { x0, z0, x1, z1, y1 }, null, -Infinity) : null; cache.set(key, G); return G;
+}
+function gridOf(P, NY, B, F, top) {
+  let { x0, z0, x1, z1, y1 } = B, t = 0; const n = NY.length;
   x0 = Math.floor(x0 / CELL) * CELL; z0 = Math.floor(z0 / CELL) * CELL;
   const nx = Math.max(1, Math.ceil((x1 - x0) / CELL + 1e-6)), nz = Math.max(1, Math.ceil((z1 - z0) / CELL + 1e-6)), cells = new Array(nx * nz).fill(null);
   // each triangle into every column it passes through, with the heights it has there (cut to the column: a long slope isn't a block)
@@ -60,7 +74,7 @@ function build(F, top, door) {
   // the heights each column is solid between. A surface facing up with one facing down under it is one body, all of it solid; one with nothing
   // under it is a roof over the building (solid down to the building's own roof) or, out past the walls, a sheet. Nothing of it is solid in the rooms.
   for (let c = 0; c < cells.length; c++) { const C = cells[c]; if (!C) continue;
-    const i = c % nx, j = (c - i) / nx, cx = x0 + (i + 0.5) * CELL, cz = z0 + (j + 0.5) * CELL, over = cx > 0.15 && cx < F.w - 0.15 && cz > 0.15 && cz < F.d - 0.15, pc = C.pc, iv = [];
+    const i = c % nx, j = (c - i) / nx, cx = x0 + (i + 0.5) * CELL, cz = z0 + (j + 0.5) * CELL, over = !!F && cx > 0.15 && cx < F.w - 0.15 && cz > 0.15 && cz < F.d - 0.15, pc = C.pc, iv = [];
     for (let q = 0; q < pc.length; q += 3) { let lo = pc[q], hi = pc[q + 1]; const ny = pc[q + 2];
       if (ny > 0.3) { let dn = -Infinity; for (let u = 0; u < pc.length; u += 3) if (pc[u + 2] < -0.3 && pc[u + 1] < hi - 0.01 && pc[u] > dn) dn = pc[u];      // (the underside next below it)
         let up = -Infinity; for (let u = 0; u < pc.length; u += 3) if (u !== q && pc[u + 2] > 0.3 && pc[u + 1] < lo - 0.3 && pc[u + 1] > up) up = pc[u + 1];      // (and the next top below: past that it's another thing)
@@ -71,7 +85,7 @@ function build(F, top, door) {
     for (const v of iv) { if (over) { if (v[1] < top - 0.3) continue; v[0] = Math.max(v[0], top - 0.3); } const L = out.length; if (L && v[0] <= out[L - 1] + 0.1) out[L - 1] = Math.max(out[L - 1], v[1]); else out.push(v[0], v[1]); }
     C.iv = out; C.over = over; delete C.pc; if (!out.length && over) { C.tris = C.tris.filter(q => Math.max(P[q * 9 + 1], P[q * 9 + 4], P[q * 9 + 7]) >= top - 0.3); if (!C.tris.length) cells[c] = null; }
   }
-  return { P, NY, x0, z0, nx, nz, cells, top, y1, w: F.w, d: F.d, reach: Math.max(0, -x0, -z0, x0 + nx * CELL - F.w, z0 + nz * CELL - F.d), stamp: new Int32Array(n), tick: 0 };
+  return { P, NY, x0, z0, nx, nz, cells, top, y1, w: F?.w ?? 0, d: F?.d ?? 0, reach: F ? Math.max(0, -x0, -z0, x0 + nx * CELL - F.w, z0 + nz * CELL - F.d) : 0, stamp: new Int32Array(n), tick: 0 };
 }
 const cellAt = (G, x, z) => { const i = Math.floor((x - G.x0) / CELL), j = Math.floor((z - G.z0) / CELL); return i < 0 || j < 0 || i >= G.nx || j >= G.nz ? null : G.cells[i + j * G.nx]; };
 // the height of triangle t over (x, z), or null where it isn't

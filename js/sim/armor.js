@@ -121,7 +121,7 @@ export class Armor {
     // what to shoot at (looked at twice a second): enemy armour first, then you, then men
     if ((V.tgtT -= dt) <= 0) { V.tgtT = 0.5; let best = null, bs = T.range; const eye = [V.pos[0], V.pos[1] + T.gunY, V.pos[2]];
       for (const E of this.list) { if (E.dead || E.side === side) continue; const d = I.near(E.pos, V.pos), sc = d * (V.kind === 'tank' ? 0.45 : 1.3); if (sc < bs && this.sees(eye, [E.pos[0], E.pos[1] + 1.4, E.pos[2]])) { bs = sc; best = { V: E }; } }
-      if (you?.alive && you.side === foe && !you.tank) { const d = I.near(you.pos, V.pos); if (d * 0.7 < bs && d < T.range * 0.7 && this.sees(eye, [you.pos[0], you.pos[1] + 1.2, you.pos[2]])) { bs = d * 0.7; best = { you: true }; } }
+      if (you?.alive && you.side === foe && !you.tank) { const d = I.near(you.pos, V.pos); if (d * 1.2 < bs && d < T.range * 0.7 && this.sees(eye, [you.pos[0], you.pos[1] + 1.2, you.pos[2]])) { bs = d * 1.2; best = { you: true }; } } /* (one man on foot is the least of what a gun crew looks for: armour first, then men nearer than you) */
       for (const M of I.men) { if (M.hp <= 0 || M.side !== foe) continue; const d = I.near(M.pos, V.pos); if (d < bs && d < T.range * 0.75 && this.sees(eye, [M.pos[0], M.pos[1] + (M.duck > 0.5 ? 0.8 : 1.3), M.pos[2]])) { bs = d; best = { M }; } }
       if (best && !V.tgt) I.barkNear(V.pos, foe, 'tank');
       V.tgt = best; }
@@ -146,8 +146,13 @@ export class Armor {
       const halting = V.kind === 'tank' && V.reload < 0.6 && err < 0.08;
       V.halt = halting;
       if (err < 0.025 && V.reload <= 0) {
-        const t = V.tgt, d = I.near(tp, V.pos), wantGun = V.kind === 'apc' || t.V || t.you || (t.M && (t.M.duck > 0.5 || t.M.state === 'hold' && t.M.goal?.C || I.men.filter(N => N.hp > 0 && N.side === t.M.side && I.near(N.pos, t.M.pos) < 7).length >= 2));
-        if (wantGun && (V.kind === 'apc' || Math.abs(V.speed) < 1.2)) { const s = (0.0018 + d * 0.00001 + (Math.abs(V.speed) > 1 ? 0.004 : 0)) * (V.kind === 'apc' ? 2.5 : 1); this.fireGun(V, s, d); }
+        // at you, on foot: the machine gun, as at any man in the open. The main gun is for one who's gone to ground behind something (low, or with a wall
+        // between), it's laid on you a good second and a half before it fires (the barrel's on you: move), it lands about you, not on you, and it isn't
+        // fired at you again for a while
+        const t = V.tgt; V.youT = t.you ? (V.youT || 0) + dt : 0; V.youCool = Math.max(0, (V.youCool || 0) - dt);
+        const dugIn = t.you && you && ((you.low || 0) > 0.5 || I.coverBetween([V.pos[0], V.pos[1] + 2, V.pos[2]], [you.pos[0], you.pos[1] + 0.8, you.pos[2]])), atYou = t.you && V.kind !== 'apc' ? dugIn && V.youT > 1.6 && V.youCool <= 0 : !!t.you;
+        const d = I.near(tp, V.pos), wantGun = V.kind === 'apc' && !t.you || t.V || atYou || (t.M && (t.M.duck > 0.5 || t.M.state === 'hold' && t.M.goal?.C || I.men.filter(N => N.hp > 0 && N.side === t.M.side && I.near(N.pos, t.M.pos) < 7).length >= 2));
+        if (wantGun && (V.kind === 'apc' || Math.abs(V.speed) < 1.2)) { const s = (0.0018 + d * 0.00001 + (Math.abs(V.speed) > 1 ? 0.004 : 0)) * (V.kind === 'apc' ? 2.5 : 1) + (t.you && V.kind !== 'apc' ? 0.018 + 1.6 / Math.max(20, d) : 0); this.fireGun(V, s, d); if (t.you && V.kind !== 'apc') V.youCool = 16 + Math.random() * 8; }
       }
       if (T.mg && V.tgt && (V.tgt.M || V.tgt.you) && V.mgCool <= 0) this.coax(V, tp);
     } else { V.halt = false; this.lay(V, null, dt); }
@@ -373,7 +378,7 @@ export class Armor {
     this.events.push({ type: 'blast', p, R: R.R, kind: R.kind, onHull: !!hit.V });
     // the blast: men, you, the works
     for (const M of I.men) { if (M.hp <= 0) continue; const d = I.near(M.pos, p) + Math.max(0, Math.abs(M.pos[1] + 0.8 - p[1]) - 1); if (d < R.R) { const shelter = M.duck > 0.5 && M.goal?.C && I.coverBetween([p[0], p[1] + 0.3, p[2]], [M.pos[0], M.pos[1] + 0.6, M.pos[2]]); const kill = I.hurt(M, (R.he * (1 - d / R.R) + 12) * (shelter ? 0.35 : 1) * (hit.M === M ? 3 : 1), by, [M.pos[0] - p[0], M.pos[2] - p[2]]); if (R.by === 'player' && kill) this.events.push({ type: 'yourHit', kill: true }); } else if (d < R.R * 3) M.sup = Math.min(1, M.sup + 0.45); }
-    if (you?.alive && !you.tank) { const d = I.near(you.pos, p); if (hit.you || d < R.R) { const dmg = Math.round(hit.you ? R.he * 0.9 : (R.he * 0.6) * (1 - d / R.R) + 6); I.int += dmg / 45; this.hooks.hitPlayer?.(dmg, R.by === 'player' ? 'your own round' : R.kind === 'rocket' ? 'a launcher round' : `a ${I.F?.b.name || ''} ${R.kind === 'shell' ? 'tank shell' : 'cannon round'}`, p); } else if (d < R.R * 4) I.int += 0.3; }
+    if (you?.alive && !you.tank) { const d = I.near(you.pos, p); if (hit.you || d < R.R) { const k = R.kind === 'shell' && R.by !== 'player' ? 0.55 : 1, dmg = Math.round((hit.you ? R.he * 0.9 : (R.he * 0.6) * (1 - d / R.R) + 6) * k); /* (a tank's shell bursting near a man on foot throws him and hurts him badly; it's the one that lands on him that kills) */ I.int += dmg / 45; this.hooks.hitPlayer?.(dmg, R.by === 'player' ? 'your own round' : R.kind === 'rocket' ? 'a launcher round' : `a ${I.F?.b.name || ''} ${R.kind === 'shell' ? 'tank shell' : 'cannon round'}`, p); } else if (d < R.R * 4) I.int += 0.3; }
     if (I.F) { I.damageCover(p, R.R, R.he * 2.2); I.cutWire(p, R.R * 0.6); }
     if (!hit.V) this.splash(p, R.R, R.he, by);
   }

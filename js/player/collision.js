@@ -15,7 +15,7 @@ import { deckAt, railHold } from '../gen/surface.js';
 import { sitesNear } from '../gen/outposts.js';
 import { hulkPush, hulkTop, hulkSolid } from '../gen/hulk.js';
 import { formFor } from '../gen/forms.js';
-import { formShape, formKey, formReach, groundIn, ceilIn, solidIn, pushIn, rayIn } from '../gen/formshape.js';
+import { formShape, formKey, formReach, groundIn, ceilIn, solidIn, pushIn, rayIn, shapeOfTris } from '../gen/formshape.js';
 import { getCity, blocksNear, CURB, bridgesOf, cityBlock as cityBlockOf, crownOf, crownForm, CROWN_H } from '../gen/city.js';
 
 const inBox = (b, u, v, m = 0) => b[6] ? Math.hypot(u - (b[0] + b[2]) / 2, v - (b[1] + b[3]) / 2) <= (b[2] - b[0]) / 2 + m : u >= b[0] - m && u <= b[2] + m && v >= b[1] - m && v <= b[3] + m;
@@ -137,6 +137,12 @@ export class CollisionWorld {
     if (this.colliders(b).noForm) return null;
     return formShape(fd.F, fd.top, fd.door, fd.key ||= formKey(fd.F, fd.top, fd.door));      // (kept by gen/formshape.js, the ones lately used: not here, or a flight over a hundred towns would keep every roof it passed)
   }
+  // What's come down off a building that's been hit (render/ruin.js lays each piece where it fell; this.pileTris, set by main.js): its shape, made from
+  // those very pieces, for a point (building-local) within reach of the heap. null: nothing's down, or the point's well clear of it
+  pileAt(b, lx, lz, m = 0) {
+    if (!this.pileTris) return null; const R = 6.5 + m; if (lx < -R || lz < -R || lx > b.w + R || lz > b.d + R) return null;
+    const P = this.pileTris(b); return P ? shapeOfTris('pile:' + b.key + ':' + P.v, P.tris) : null;
+  }
   // The first of any building's form a ray from o along d (unit, world) meets within far. → { t, p, n, b } or null. (What a hand finds: player/moves.js FormClimb)
   formRay(o, d, far) {
     let best = null; const seen = new Set();
@@ -175,7 +181,7 @@ export class CollisionWorld {
     // nothing standing where its floor's fallen, and the heap of what came down lying in it (render/ruin.js)
     const HL = low == null ? this.holes?.(b) || null : null, S = HL?.S, out = k => HL.flat || HL.gone.has(S.index.get(k)), cutUp = (cuts, p, q) => { const o = [p]; for (const c of cuts) if (c > p + 0.01 && c < q - 0.01) o.push(c); o.push(q); return o; };
     const lost = HL && !HL.flat ? [...HL.gone].map(i => S.nodes[i]).filter(N => N.solid) : [];
-    if (HL) plan = { ...plan, solids: (plan.solids || []).concat(HL.flat ? [] : this.pile?.(b) || []),      // (pressed flat, it's low enough to walk over)
+    if (HL) plan = { ...plan, solids: (plan.solids || []).concat(HL.flat || this.pileTris?.(b) ? [] : this.pile?.(b) || []),      // (pressed flat, it's low enough to walk over)
       slabs: plan.slabs.map(sl => sl.k < 1 ? sl : { ...sl, rects: sl.rects.flatMap(r => { const X = cutUp(S.gx, r[0], r[2]), Z = cutUp(S.gz, r[1], r[3]), o = []; for (let i = 0; i + 1 < X.length; i++) for (let j = 0; j + 1 < Z.length; j++) if (!out('f' + cellOf(S.gx, (X[i] + X[i + 1]) / 2) + ':' + cellOf(S.gz, (Z[j] + Z[j + 1]) / 2) + ':' + sl.k)) o.push([X[i], Z[j], X[i + 1], Z[j + 1]]); return o; }) }),
       props: HL.flat ? [] : plan.props.filter(p => !lost.some(N => p.x1 > N.box[0] - 0.7 && p.x0 < N.box[3] + 0.7 && p.z1 > N.box[2] - 0.7 && p.z0 < N.box[5] + 0.7)) };      // (as they're taken off the screen: render/settlement-mesh.js setState)
     const walls = [];
@@ -253,6 +259,7 @@ export class CollisionWorld {
     if (this.hulks) for (const H of this.hulks) { const h = hulkTop(H, x, z, yFeet + STEP); if (h > best) { best = h; where = { hulk: true }; rock = null; } }      // (stood on, as it lies)
     for (const b of this.near(x, z)) {
       const [lx, lz] = this.toB(b, x, z);
+      { const G = this.pileAt(b, lx, lz); if (G) { const h = this.baseOf(b) + groundIn(G, lx, lz, yFeet - this.baseOf(b) + STEP); if (h > best) { best = h; where = { b, k: 0, rubble: true }; } } }      // (on what's come down off it)
       { const G = this.formAt(b, lx, lz); if (G) { const h = this.baseOf(b) + groundIn(G, lx, lz, yFeet - this.baseOf(b) + STEP); if (h > best) { best = h; where = { b, k: this.colliders(b).plan.F - 1, roof: true, form: true }; } } }      // (on its form: a dome's shoulder, a tier of eaves, a ziggurat's step)
       if (!this.inside(b, lx, lz, 0.05)) continue;
       const { plan } = this.colliders(b);
@@ -352,6 +359,7 @@ export class CollisionWorld {
       }
       for (const b of this.near(x, z)) {
         let [lx, lz] = this.toB(b, x, z);
+        { const G = this.pileAt(b, lx, lz, r); if (G) { const ly = yFeet - this.baseOf(b), q = pushIn(G, lx, lz, r, ly + STEP + 0.06, ly + h - 0.25); if (q) { lx += q[0]; lz += q[1]; const [wx, wz] = this.fromBVec(b, q[0], q[1]); x += wx; z += wz; moved = true; } } }      // (the slabs and beams lying about it)
         { const G = this.formAt(b, lx, lz, r); if (G) { const ly = yFeet - this.baseOf(b), q = pushIn(G, lx, lz, r, ly + STEP + 0.06, ly + h); if (q) { lx += q[0]; lz += q[1]; const [wx, wz] = this.fromBVec(b, q[0], q[1]); x += wx; z += wz; moved = true; } } }      // (its form: turrets, piers, a dome's side, an eave at head height)
         if (!this.inside(b, lx, lz, r + 0.5)) continue;
         const c = this.colliders(b), ly = yFeet - this.baseOf(b);
@@ -467,6 +475,7 @@ export class CollisionWorld {
     if (hit) return true;
     for (const b of this.near(x, z)) {
       const [lx, lz] = this.toB(b, x, z);
+      if (pad <= 2) { const G = this.pileAt(b, lx, lz, pad); if (G && solidIn(G, lx, y - this.baseOf(b), lz, Math.min(pad, 0.1))) return true; }
       if (pad <= 2) { const G = this.formAt(b, lx, lz, pad); if (G && solidIn(G, lx, y - this.baseOf(b), lz, Math.min(pad, 0.1))) return true; }      // (not for a craft asking what's within 8 m of where it's going: the building itself answers that)
       if (!this.inside(b, lx, lz, pad + 0.5)) continue;
       const c = this.colliders(b), ly = y - this.baseOf(b);

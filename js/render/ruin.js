@@ -70,6 +70,8 @@ export function breakPanes(idx, pos, i0, i1, frame, boxes) {
 // Done to the building's own geometry in mb (as ruinPass). → with opt.anim, what's needed to play the fall of the parts in opt.fresh (fallStep).
 export const piles = new Map();      // b.key → { x0, z0, nx, nz, h } how high the heap lies, per metre square, building-local
 // the heap as boxes something walking meets ([x0, z0, x1, z1, y0, y1], building-local, over its base)
+// what lies there, as its own triangles (building-local, nine numbers each) and which laying of it this is: → { tris, v } or null
+export const pileTris = key => { const P = piles.get(key); return P?.tris?.length ? P : null; };
 export function pileBoxes(key) { const P = piles.get(key), out = []; if (!P) return out;
   for (let j = 0; j + 1 < P.nz; j += 2) for (let i = 0; i + 1 < P.nx; i += 2) { const h = Math.max(P.h[j * P.nx + i], P.h[j * P.nx + i + 1], P.h[(j + 1) * P.nx + i], P.h[(j + 1) * P.nx + i + 1]); if (h > 0.3) out.push([P.x0 + i, P.z0 + j, P.x0 + i + 2, P.z0 + j + 2, 0, h]); }
   return out; }
@@ -155,22 +157,26 @@ export function collapsePass(mb, snap, frame, b, plan, S, opt = {}) {
     P.q = q; P.d = [cx - P.c[0], cy - P.c[1], cz - P.c[2]]; P.dust = 0.58 + 0.27 * R(660 + i);
     const drop = Math.max(0.3, P.c[1] - cy); P.T = Math.min(1.9, Math.max(0.4, Math.sqrt(2 * drop / 9.8) * 1.15)); P.t0 = 0.3 * R(680 + i) + Math.min(0.5, yb * 0.02); }
   if (flat) for (let k = 0; k < hgt.length; k++) hgt[k] = Math.min(hgt[k], 0.5);
-  piles.set(b.key, { x0, z0, nx, nz, h: hgt });
+  const lain = [];      // the triangles of everything that's come down, where it lies (building-local): what's walked on and round (pileTris)
+  piles.set(b.key, { x0, z0, nx, nz, h: hgt, tris: null, v: (piles.get(b.key)?.v || 0) + 1 });
   // every corner taken where its part went (a standing one stays, dusted), then all of it onto surfaces seen from both sides (a part lies any way up)
   const anim = opt.anim ? { o, ex, ez, groups: [], node: list.map(P => S.index.get(P.key)), pieces: list.map(P => { const ni = S.index.get(P.key), on = opt.carry?.get(ni); return P.fall && (!opt.fresh || opt.fresh.has(ni) || on !== undefined) ? { c: P.c, q: P.q, d: P.d, T: P.T, t0: on !== undefined ? on : P.t0 } : null; }), t: 0, T: 0 } : null;      // (carry: parts still in the air from the last time, with when each started, reckoned from now)
-  for (const q of G) { const g = q.g, s = q.s, n = g.p.length / 3 - s.v, loc = anim && new Float32Array(3 * n), pid = anim && new Int32Array(n).fill(-1);
+  for (const q of G) { const g = q.g, s = q.s, n = g.p.length / 3 - s.v, loc = anim && new Float32Array(3 * n), pid = anim && new Int32Array(n).fill(-1), fin = q.glass ? null : new Float32Array(3 * n).fill(NaN);
     for (let v = s.v; v < g.p.length / 3; v++) { const P = list[q.own[v]]; if (!P) continue; if (P.fall) g.lit[v] = 0; const x = lx(g, v), y = ly(g, v), z = lz(g, v);
       if (anim) { loc[3 * (v - s.v)] = x; loc[3 * (v - s.v) + 1] = y; loc[3 * (v - s.v) + 2] = z; }
       if (!P.fall) continue; const k = P.dust; g.c[3 * v] *= k; g.c[3 * v + 1] *= k * 0.98; g.c[3 * v + 2] *= k * 0.95; if (anim && anim.pieces[P.i]) pid[v - s.v] = P.i;
       const [rx, ry, rz] = qrot(P.q, x - P.c[0], y - P.c[1], z - P.c[2]), X = P.c[0] + P.d[0] + rx, Y = P.c[1] + P.d[1] + ry, Z = P.c[2] + P.d[2] + rz;
       g.p[3 * v] = o[0] + ex[0] * X + ez[0] * Z; g.p[3 * v + 1] = o[1] + (flat ? Math.min(Y, 0.4 + 0.12 * P.dust) : Y); g.p[3 * v + 2] = o[2] + ex[2] * X + ez[2] * Z;
+      if (fin) { const f = 3 * (v - s.v); fin[f] = X; fin[f + 1] = flat ? Math.min(Y, 0.4 + 0.12 * P.dust) : Y; fin[f + 2] = Z; }
       const nlx = g.n[3 * v] * ex[0] + g.n[3 * v + 2] * ex[2], nlz = g.n[3 * v] * ez[0] + g.n[3 * v + 2] * ez[2], [mx2, my2, mz2] = qrot(P.q, nlx, g.n[3 * v + 1], nlz);
       g.n[3 * v] = ex[0] * mx2 + ez[0] * mz2; g.n[3 * v + 1] = my2; g.n[3 * v + 2] = ex[2] * mx2 + ez[2] * mz2; }
+    if (fin) for (let k = s.i; k + 2 < g.idx.length; k += 3) { const a = 3 * (g.idx[k] - s.v), e = 3 * (g.idx[k + 1] - s.v), d = 3 * (g.idx[k + 2] - s.v); if (a < 0 || e < 0 || d < 0 || fin[a] !== fin[a] || fin[e] !== fin[e] || fin[d] !== fin[d]) continue; lain.push(fin[a], fin[a + 1], fin[a + 2], fin[e], fin[e + 1], fin[e + 2], fin[d], fin[d + 1], fin[d + 2]); }
     const C = fallOf(q.mat), h = mb.g(C), base = h.p.length / 3 - s.v; if (q.glass) C.userData.glassy = true;
     for (let k = 3 * s.v; k < g.p.length; k++) { h.p.push(g.p[k]); h.n.push(g.n[k]); h.c.push(g.c[k]); } for (let k = 2 * s.v; k < g.uv.length; k++) h.uv.push(g.uv[k]); for (let k = s.v; k < g.lit.length; k++) h.lit.push(g.lit[k]);
     for (let k = s.i; k < g.idx.length; k++) h.idx.push(g.idx[k] + base);
     g.p.length = 3 * s.v; g.n.length = 3 * s.v; g.uv.length = 2 * s.v; g.c.length = 3 * s.v; g.lit.length = s.v; g.idx.length = s.i;
     if (anim) anim.groups.push({ mat: C, v0: base + s.v, n, loc, pid }); }
+  piles.get(b.key).tris = new Float32Array(lain);
   if (anim) for (const P of anim.pieces) if (P) anim.T = Math.max(anim.T, P.t0 + P.T);
   return anim;
 }
