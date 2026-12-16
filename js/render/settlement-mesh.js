@@ -295,7 +295,7 @@ function mergeSimple(geos) {
 
 // A steel fire ladder: two rails, rungs every 0.3 m, stand-off brackets to the wall, and
 // grab-rails that curve over the parapet. Drawn from the logical ladder (gen/climb.js).
-function ladderMesh(mb, L, frame, M) {
+export function ladderMesh(mb, L, frame, M) {
   mb.setFrame(...frame);
   const x = L.lx, z = L.lz, top = L.y1 + 1.0, hw = 0.24;
   for (const sx of [-hw, hw]) {

@@ -26,7 +26,7 @@ function frame(n) { const f = [-n[0], 0, -n[2]], R = [n[2], 0, -n[0]]; return { 
 function poseOf(state, pelvis, n, lean, limbs, lookAt) {
   const { f, R } = frame(n), up0 = [f[0] * lean, 1, f[2] * lean], ul = len(up0), up = up0.map(v => v / ul);
   const { lh, rh, lf, rf } = limbs;
-  return { state, pelvis, right: R, up, forward: f, tilt: clamp((rh.p[1] - lh.p[1]) * 0.22, -0.3, 0.3), hipTilt: clamp((rf.p[1] - lf.p[1]) * 0.18, -0.25, 0.25), lookAt, limbs };
+  return { state, pelvis, right: R, up, forward: f, tilt: clamp((lh.p[1] - rh.p[1]) * 0.22, -0.3, 0.3), hipTilt: clamp((lf.p[1] - rf.p[1]) * 0.18, -0.25, 0.25), lookAt, limbs };
 }
 const shoulderOf = (pelvis, up, R, s) => add(add(pelvis, up, BODY.shoulderUp), R, s * BODY.shoulderOut);
 const hipOf = (pelvis, R, s) => add(add(pelvis, [0, -BODY.hipDown, 0], 1), R, s * BODY.hipOut);
@@ -46,7 +46,7 @@ export function mantlePose(m, f) {
   // the hands: from the sides up onto the lip a shoulder apart, there while the body presses up over them, then away
   const hands = {};
   for (const [k, s, t0] of [['lh', -1, 0.6], ['rh', 1, 0.66]]) {
-    const rest = add(add(pelvis, R, s * 0.25), [0, 0.05, 0]), on = add(add(E, R, s * 0.24 + hs * 0.6), n, 0.02), up = [on[0], on[1] + 0.03, on[2]];
+    const rest = m.start?.[k] || add(add(pelvis, R, s * 0.25), [0, 0.05, 0]), on = add(add(E, R, s * 0.24 + hs * 0.6), n, 0.02), up = [on[0], on[1] + 0.03, on[2]];
     const g = seg(f, 0, 0.2), off = seg(f, t0, Math.min(1, t0 + 0.28));
     let p = off > 0 ? lerp3(up, add(add(pelvis, R, s * 0.22), [0, -0.05, 0]), off) : lerp3(rest, up, g);
     p = within(p, shoulderOf(pelvis, upv, R, s), ARM + BODY.palm);
@@ -55,20 +55,26 @@ export function mantlePose(m, f) {
   // the feet: walking up the face as the hips rise, the lead one onto the top, the other swung over after it
   const feet = {};
   for (const [k, s] of [['lf', -1], ['rf', 1]]) {
-    const lead = k === m.lead, stand = add(add(m.to, R, s * 0.11), [0, BODY.ankle, 0]), base = add(add(m.from, R, s * 0.11), [0, BODY.ankle, 0]);
-    const plant = [E[0] - n[0] * 0.25 + R[0] * s * 0.12, top + BODY.ankle, E[2] - n[2] * 0.25 + R[2] * s * 0.12];
+    const lead = k === m.lead, stand = add(add(m.to, R, s * 0.11), [0, BODY.ankle, 0]), base = m.start?.[k] || add(add(m.from, R, s * 0.11), [0, BODY.ankle, 0]);
+    const pin = m.deep ? Math.min(0.25, m.deep * 0.6) : 0.25, drop = Math.max(0, top - m.to[1]), plant = [E[0] - n[0] * pin + R[0] * s * 0.12, top + BODY.ankle, E[2] - n[2] * pin + R[2] * s * 0.12];
     const t0 = lead ? 0.42 : 0.6, t1 = lead ? 0.62 : 0.86, u = seg(f, t0, t1);
     // before it goes over: on the face below the hips, smearing up it (out from it a little, never in)
     const onFace = [pelvis[0] + n[0] * Math.max(0.12, ho - 0.15) - n[0] * 0 + R[0] * s * 0.12, Math.max(m.from[1], Math.min(top - 0.25, pelvis[1] - LEG * 0.92)) + BODY.ankle, pelvis[2] + n[2] * Math.max(0.12, ho - 0.15) + R[2] * s * 0.12];
     const pre = lerp3(base, rise > 0.9 ? onFace : base, seg(f, lead ? 0.15 : 0.25, lead ? 0.42 : 0.6));
-    const arcTop = [E[0] + n[0] * 0.25 + R[0] * s * 0.13, top + 0.35, E[2] + n[2] * 0.25 + R[2] * s * 0.13];
+    const ao = drop > 0.1 ? -0.15 : 0.25, arcTop = [E[0] + n[0] * ao + R[0] * s * 0.13, top + 0.35 + drop * 1.6, E[2] + n[2] * ao + R[2] * s * 0.13];      // (a wall with a roof lower behind it: higher over, and down the far side)
     const bez = (a, c, b, v) => { const w = 1 - v; return [w * w * a[0] + 2 * w * v * c[0] + v * v * b[0], w * w * a[1] + 2 * w * v * c[1] + v * v * b[1], w * w * a[2] + 2 * w * v * c[2] + v * v * b[2]]; };
     let p = u > 0 ? bez(pre, arcTop, lead ? plant : stand, u) : pre;
-    if (lead) p = lerp3(p, stand, seg(f, 0.84, 1));
+    if (lead) { const w = seg(f, 0.84, 1); p = add(lerp3(p, stand, w), [0, 1, 0], Math.sin(w * Math.PI) * (0.02 + drop * 0.5)); }
     feet[k] = limb(within(p, hipOf(pelvis, R, s), LEG * 0.99));
   }
   return { pose: poseOf('top', pelvis, n, lean, { ...hands, ...feet }, E), feet: [pelvis[0], pelvis[1] - BODY.hipHeight, pelvis[2]] };
 }
+
+// what a climb last showed: where each hand and foot was, for the move that follows it to start from
+const shown = o => ({ lh: o.limbs.lh.p.slice(), rh: o.limbs.rh.p.slice(), lf: o.limbs.lf.p.slice(), rf: o.limbs.rf.p.slice() });
+// the boot's toe on the face it's on (a foot's end is its ankle, OUT_F off the surface), flat out from it
+const OUT_F = 0.2;
+const toed = (L, n) => { L.toe = add(add(L.p, n, -0.125), [0, 0.045, 0]); L.toeK = 1; return L; };
 
 // A vault: v = { from (feet), to (feet, the far side), E (the near edge, on its top), n (out of its near face), top, lead }.
 export function vaultPose(v, f) {
@@ -95,6 +101,26 @@ export function vaultPose(v, f) {
     feet[k] = limb(within(p, hipOf(pelvis, R, s), LEG * 0.99));
   }
   return { pose: poseOf('top', pelvis, n, lean, { ...hands, ...feet }, add(E, F, 1.5)), feet: [pelvis[0], pelvis[1] - BODY.hipHeight, pelvis[2]] };
+}
+
+// ---- up a ladder: a hand and the foot across from it, then the other two, a rung apart. Where everything is follows from how high you are
+// (y: your feet), so it's the same climb down backwards; every hand is round a rung and every boot on one, or on its way between two.
+// L: the ladder (gen/climb.js: its foot and head, the way you face on it); k: 0..1 how far onto it you are, from where you stood (from: your feet then)
+export const RUNG = 0.3, RUNG_0 = 0.3;
+export function ladderPose(L, y, k = 1, from = null, dy = 0) {
+  const n = [-Math.sin(L.facing), 0, -Math.cos(L.facing)], { f: F, R } = frame(n), foot = L.foot, at = (h, side, out) => [foot[0] + R[0] * side + n[0] * out, h, foot[2] + R[2] * side + n[2] * out];
+  const top = RUNG * Math.floor((L.head[1] - foot[1] + 0.599 - RUNG_0) / RUNG) + RUNG_0, u = (y - foot[1]) / (2 * RUNG);
+  // a limb's rung at this height: it moves two rungs at a time, in its half of the stride, knee or elbow out of the way
+  const on = (ph, off, lo, hi) => { const v = u + ph, i = Math.floor(v), q = clamp((v - i) / 0.5, 0, 1), h0 = RUNG * 2 * (i - ph) + off, a = clamp(h0, lo, hi), b = clamp(h0 + 2 * RUNG, lo, hi); return { h: foot[1] + a + (b - a) * ease(q), air: a !== b && q < 1 ? Math.sin(q * Math.PI) : 0, rung: q < 0.5 ? a : b }; };
+  const swing = Math.sin(u * 2 * Math.PI), pelvis = add(at(y + BODY.hipHeight - 0.04, swing * 0.035, 0.36), [0, 1, 0], -0.015 * Math.cos(u * 4 * Math.PI)), lean = 0.02;
+  const P = from && k < 1 ? lerp3([from[0], from[1] + BODY.hipHeight, from[2]], pelvis, ease(k)) : pelvis, upv = (() => { const q = [F[0] * lean, 1, F[2] * lean], l = len(q); return q.map(v => v / l); })(), limbs = {};
+  for (const [id, s, ph, off] of [['lh', -1, 0, 0.9], ['rf', 1, 0, -0.3], ['rh', 1, 0.5, 0.9], ['lf', -1, 0.5, -0.3]]) {
+    const hand = id[1] === 'h', q = on(ph, off + RUNG_0, RUNG_0, hand ? top : top - 0.6), side = s * (hand ? 0.15 : 0.1), kk = ease(clamp(hand ? k * 1.4 : k * 1.4 - 0.4, 0, 1));
+    const wrist = hand ? at(q.h - 0.02, side, 0.07 + q.air * 0.05) : at(q.h + 0.075, side, 0.1 + q.air * 0.1), rest = add(add(P, R, s * (hand ? 0.25 : 0.12)), [0, hand ? 0.05 : -LEG, 0]);
+    const p = within(kk < 1 ? lerp3(rest, wrist, kk) : wrist, hand ? shoulderOf(P, upv, R, s) : hipOf(P, R, s), hand ? ARM + BODY.palm : LEG * 0.995), held = hand && q.air < 0.25 && kk >= 1;
+    limbs[id] = limb(p, n, held ? 1 - q.air * 4 : 0, held ? { p: at(foot[1] + q.rung, side, 0), n: [n[0], n[2]], kind: 'rung', a: side, face: { key: 'lad' + L.b, t: [n[2], -n[0]], w: 1 } } : null);
+    limbs[id].moving = q.air > 0.01; if (!hand && kk >= 1) { limbs[id].toe = at(q.h + 0.045, side, -0.035 + q.air * 0.08); limbs[id].toeK = 1; } }
+  const o = poseOf('ladder', P, n, lean, limbs, at(y + (dy < 0 ? 1.1 : 2.1), 0, 0)); o.tilt *= 0.6; o.twist = swing * 0.07; return o;
 }
 
 // ---- up a boulder: hand over hand on its side, the feet on it below, one limb at a time; over its crown when the hands are on it
@@ -130,7 +156,7 @@ export class RockClimb {
   // a point on the stone's side at height y, round at th (hand: fingers on the stone, a little proud of it; foot: the ball of it on it)
   onStone(th, y, hand) {
     const q = this.q, lo = Math.min(q.y, q.g), T = dy => clamp((y + dy - q.y) / q.tall, 0, 1), k = Math.max(this.side(th, T(0)), this.side(th, T(0.15)), this.side(th, T(-0.15))), [x, z] = this.rimXZ(th, k);
-    const dx = x - q.x, dz = z - q.z, l = Math.hypot(dx, dz) || 1, o = hand ? 0.05 : 0.1;      // (on the stone as it is drawn there, a little proud of it: out from its middle)
+    const dx = x - q.x, dz = z - q.z, l = Math.hypot(dx, dz) || 1, o = hand ? 0.05 : OUT_F;      // (on the stone as it is drawn there, a little proud of it: out from its middle)
     return [x + dx / l * o, Math.max(lo, y), z + dz / l * o];
   }
   get facing() { const n = this.normal(this.th); return Math.atan2(-n[0], -n[2]); }
@@ -167,7 +193,7 @@ export class RockClimb {
     if (hand) y = Math.min(y, crown - 0.05); else y = Math.min(y, Math.min(this.limb.lh.y, this.limb.rh.y) - 1.0);
     y = Math.max(y, hand ? this.base + 1.2 : this.base);
     if (Math.abs(y - L.y) < 0.05 && !dth) { this.blocked = hand && y >= crown - 0.06 ? null : 'no hold in reach'; return; }
-    L.from = L.p; L.y = y; L.th += dth; L.f = 0; L.dur = (hand ? 0.26 : 0.22) / pace; this.moving = k;
+    L.from = L.p; L.y = y; L.th += dth; L.f = 0; L.dur = (hand ? 0.34 : 0.25) / pace; this.moving = k;
   }
   // a point kept outside the drawn stone (out from its middle to its side there, and `m` beyond)
   clear(p, m = 0.04) {
@@ -200,15 +226,15 @@ export class RockClimb {
     this.state = 'top'; return true;
   }
   pose() {
-    if (this.state === 'top') return mantlePose(this.top.m, Math.min(1, this.top.t / this.top.dur)).pose;
+    if (this.state === 'top') { this.top.m.start ||= this._shown; return mantlePose(this.top.m, Math.min(1, this.top.t / this.top.dur)).pose; }
     const n = this.normal(this.th), P = this.pelvisAt(), { R } = frame(n), mf = this.state === 'mount' ? ease(Math.min(1, this.mountT / 0.35)) : 1;
     const pelvis = lerp3(this.mountFrom, P, mf), lean = 0.18, upv = (() => { const f = [-n[0] * lean, 1, -n[2] * lean], l = len(f); return f.map(v => v / l); })(), limbs = {};
     for (const k of ['lh', 'rh', 'lf', 'rf']) { const L = this.limb[k], hand = k[1] === 'h', s = k[0] === 'l' ? -1 : 1;
       let p = this.clear(within(L.p, hand ? shoulderOf(pelvis, upv, R, s) : hipOf(pelvis, R, s), hand ? ARM + BODY.palm : LEG * 0.99), 0.03);
-      if (mf < 1) p = lerp3(add(add(pelvis, R, s * (hand ? 0.25 : 0.12)), [0, hand ? 0.05 : -LEG, 0]), p, mf);
+      if (mf < 1) p = lerp3(this.startFrom?.[k] || add(add(pelvis, R, s * (hand ? 0.25 : 0.12)), [0, hand ? 0.05 : -LEG, 0]), p, mf);
       limbs[k] = limb(p, n, hand && this.moving !== k ? mf : 0, hand && this.moving !== k ? holdAt(this.onStone(L.th, L.y, true), n, 'rc' + k + L.y.toFixed(2)) : null);
-      limbs[k].moving = this.moving === k; }
-    return poseOf('hold', pelvis, n, lean, limbs, this.moving ? this.limb[this.moving].p : null);
+      limbs[k].moving = this.moving === k; if (!hand && mf >= 1) toed(limbs[k], n); }
+    const o = poseOf('hold', pelvis, n, lean, limbs, this.moving ? this.limb[this.moving].p : null); this._shown = shown(o); return o;
   }
 }
 
@@ -251,7 +277,7 @@ export class FormClimb {
     const n = this.n, R = this.R, W = this.world, o = [this.c[0] + R[0] * s, y, this.c[1] + R[2] * s]; let h = W.surfRay(o, [-n[0], 0, -n[2]], F_FAR);
     if (!h || Math.abs(h.t - F_OFF) > 0.55) { const ax = this.c[0] - n[0] * (F_OFF + 0.3) - o[0], az = this.c[1] - n[2] * (F_OFF + 0.3) - o[2], l = Math.hypot(ax, az) || 1, h2 = W.surfRay(o, [ax / l, 0, az / l], F_FAR); if (h2 && (!h || Math.abs(h2.t - F_OFF) < Math.abs(h.t - F_OFF))) h = h2; }
     if (!h || Math.abs(h.t - F_OFF) > 0.95 || (hand && !h.form && !h.arris) || h.n[1] < -0.75) return null;
-    const m = hand ? 0.05 : 0.1; return { p: [h.p[0] + h.n[0] * m, h.p[1] + Math.max(0, h.n[1]) * m, h.p[2] + h.n[2] * m], n: h.n, form: h.form };
+    const m = hand ? 0.05 : OUT_F; return { p: [h.p[0] + h.n[0] * m, h.p[1] + Math.max(0, h.n[1]) * m, h.p[2] + h.n[2] * m], n: h.n, form: h.form };
   }
   get facing() { return Math.atan2(-this.n[0], -this.n[2]); }
   get feet() { const P = this.pv || this.pelvisAt(); return [P[0], P[1] - BODY.hipHeight, P[2]]; }
@@ -317,7 +343,7 @@ export class FormClimb {
         if (input.fwd > 0 && !side) { if (this.startTop(null) || this.tryLip(L.p)) return; this.blocked ||= 'nothing to stand on up there'; }
         else { if (side && this.stepOff(Math.sign(side))) return; this.blocked = 'no hold in reach'; } continue; }
       if (!L.free && Math.hypot(q.p[0] - L.p[0], q.p[1] - L.p[1], q.p[2] - L.p[2]) < 0.06) continue;
-      L.from = L.p; L.to = q.p; L.hn = q.n; L.y = q.p[1]; L.free = false; L.f = 0; L.dur = (hand ? 0.26 : 0.22) / pace; this.moving = k; this.blocked = null; return;
+      L.from = L.p; L.to = q.p; L.hn = q.n; L.y = q.p[1]; L.free = false; L.f = 0; L.dur = (hand ? 0.34 : 0.25) / pace; this.moving = k; this.blocked = null; return;
     }
     if (input.fwd > 0 && !side && !this.blocked) { if (this.startTop(null) || this.tryLip(Lm.lh.p)) return; this.blocked = 'nothing to stand on up there'; }
   }
@@ -391,16 +417,16 @@ export class FormClimb {
     return [x, c === Infinity ? pelvis[1] + 1.0 : c - 0.02 - (ph > 0.85 ? 0.1 : 0), z];
   }
   pose() {
-    if (this.state === 'top') return mantlePose(this.top.m, Math.min(1, this.top.t / this.top.dur)).pose;
+    if (this.state === 'top') { this.top.m.start ||= this._shown; return mantlePose(this.top.m, Math.min(1, this.top.t / this.top.dur)).pose; }
     const n = this.n, { R } = frame(n), mf = this.state === 'mount' ? ease(Math.min(1, this.mountT / 0.4)) : 1, sw = this.state === 'swing';
     const pelvis = this.state === 'mount' ? lerp3(this.mountFrom, this.pelvisAt(), mf) : this.pv, lean = 0.18, upv = (() => { const f = [-n[0] * lean, 1, -n[2] * lean], l = len(f); return f.map(v => v / l); })(), limbs = {};
     for (const k of ['lh', 'rh', 'lf', 'rf']) { const L = this.limb[k], hand = k[1] === 'h', s = k[0] === 'l' ? -1 : 1, joint = hand ? shoulderOf(pelvis, upv, R, s) : hipOf(pelvis, R, s);
       let p = sw ? (hand ? this.barHand(pelvis, R, s) : [pelvis[0] + R[0] * s * 0.12, pelvis[1] - LEG * 0.96, pelvis[2] + R[2] * s * 0.12]) : L.free || !L.p ? [pelvis[0] + R[0] * s * 0.12 - n[0] * 0.1, pelvis[1] - LEG * 0.96, pelvis[2] + R[2] * s * 0.12 - n[2] * 0.1] : L.p;
       p = within(p, joint, hand ? ARM + BODY.palm : LEG * 0.99);
-      if (mf < 1) p = lerp3(add(add(pelvis, R, s * (hand ? 0.25 : 0.12)), [0, hand ? 0.05 : -LEG, 0]), p, mf);
+      if (mf < 1) p = lerp3(this.startFrom?.[k] || add(add(pelvis, R, s * (hand ? 0.25 : 0.12)), [0, hand ? 0.05 : -LEG, 0]), p, mf);
       const held = hand && this.moving !== k && !sw;
-      limbs[k] = limb(p, n, held ? mf : 0, held ? holdAt(L.p, n, 'fc' + k + L.p[1].toFixed(2)) : null); limbs[k].moving = this.moving === k; }
-    return poseOf('hold', pelvis, n, lean, limbs, this.moving ? this.limb[this.moving].p : null);
+      limbs[k] = limb(p, n, held ? mf : 0, held ? holdAt(L.p, n, 'fc' + k + L.p[1].toFixed(2)) : null); limbs[k].moving = this.moving === k; if (!hand && !L.free && !sw && mf >= 1) toed(limbs[k], n); }
+    const o = poseOf('hold', pelvis, n, lean, limbs, this.moving ? this.limb[this.moving].p : null); this._shown = shown(o); return o;
   }
 }
 

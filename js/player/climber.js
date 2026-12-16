@@ -15,7 +15,8 @@ const ARM = BODY.upperArm + BODY.foreArm, LEG = BODY.thigh + BODY.shin;
 const LIMBS = ['lh', 'rh', 'lf', 'rf'], isHand = k => k === 'lh' || k === 'rh', isLeft = k => k === 'lh' || k === 'lf';
 const STRIDE = { hand: 0.62, foot: 0.5 };
 const EDGE_TURN = 0.45;                              // ...and the chest turned this far (rad) toward it
-const EDGE_IN = 0.1;                                // on an arete: the pelvis this far in from the edge, so the edge is at the near shoulder
+const EDGE_IN = 0.15, EDGE_SWAY = 0.07;             // on an arete: the pelvis this far in from the edge, so the edge is at the near shoulder; and over toward whichever hand is the high one, the weight hung under it
+const EDGE_OFF = 0.3, EDGE_BACK = 0.1;            // ...this far off the wall, the shoulders leant back off it a little more, on long arms
 const WALL = 0.3;                                   // pelvis stands this far off the wall
 const add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -24,12 +25,25 @@ const len = a => Math.sqrt(dot(a, a));
 const lerp3 = (a, b, f) => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
 const ease = f => f * f * (3 - 2 * f);
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+// Where a foot is on its hold. The toe end of the boot is what stands: on a ledge, the ball of the foot on it and the toe to the wall, the heel
+// out over nothing, a little up; on plain wall, the sole pressed to it at the ball, the toe turned up, the heel dropped.
+export const SOLE = 0.158;                         // ankle to the ball of the foot
+const BALL = { out: 0.075, up: 0.03, flat: 0.34, heel: 0.3 };
+const toeOf = h => { const L = h.felt?.ledge && h.felt, o = L ? clamp(L.lip - 0.03, 0.04, Math.max(0.04, L.lip - L.d + BALL.out)) : BALL.out; return [h.p[0] + h.n[0] * o, h.p[1] + (L ? BALL.up : 0), h.p[2] + h.n[1] * o]; };
 // where the wrist or ankle goes for a hold: fingers over the ledge, the ball of the foot on it
-const endAt = (k, h) => isHand(k) ? [h.p[0] + h.n[0] * 0.06, h.p[1] + 0.05, h.p[2] + h.n[1] * 0.06]
-  : [h.p[0] + h.n[0] * (h.kind === 'ground' ? 0.3 : 0.14), h.p[1] + BODY.ankle, h.p[2] + h.n[1] * (h.kind === 'ground' ? 0.3 : 0.14)];
+const endAt = (k, h) => { if (isHand(k)) { const o = 0.06 + (h.felt?.ledge ? h.felt.lip * 0.6 + 0.04 : 0); return [h.p[0] + h.n[0] * o, h.p[1] + (h.felt?.ledge ? -0.03 : h.kind === 'corner' && !h.face.tower ? -0.065 : 0.05), h.p[2] + h.n[1] * o]; }      // (on an arris the hand lies up the edge, the wrist below it)
+  if (h.kind === 'ground') return [h.p[0] + h.n[0] * 0.3, h.p[1] + BODY.ankle, h.p[2] + h.n[1] * 0.3];
+  const T = toeOf(h), a = h.felt?.ledge ? BALL.heel : -BALL.flat, c = Math.cos(a) * SOLE; return [T[0] + h.n[0] * c, T[1] + Math.sin(a) * SOLE, T[2] + h.n[1] * c]; };
 
 const CORNER_GRAB = 1.3;      // how near a corner you have to be standing to take it
 export class Climber {
+  // what's really there at a hold: set by whoever draws the walls (player/handhold.js feeler), null where nothing's drawn (tests in Node):
+  // (hold) → { proud: how far the surface stands out from the wall's plane; ledge: is there a lip to use; dy, lip, d, th, E }
+  static feel = null;
+  // (the near hand's hold is round the edge, but it's the edge itself it takes, from this side: gripHold)
+  endOf(k, h) { return endAt(k, isHand(k) ? this.gripHold(k, h) : h); }
+  real(h, hand = true) { if (!h || h.felt || h.kind === 'ground' || h.kind === 'top' || h.face.tower || !Climber.feel) return h; const q = Climber.feel(h, hand); if (!q) return h;
+    return { ...h, felt: q, p: [h.p[0] + h.n[0] * (q.ledge ? 0 : q.proud), h.p[1] + (q.ledge ? q.dy : 0), h.p[2] + h.n[1] * (q.ledge ? 0 : q.proud)] }; }
   // face: the wall; from: [x, y, z] your feet now. Returns null from Climber.grab if nothing's in reach.
   static grab(world, x, y, z, fx, fz, moving = false) {
     const f = faceAhead(world, x, y, z, fx, fz, moving ? 1.6 : 1.0); if (!f) return null;
@@ -61,7 +75,7 @@ export class Climber {
       this.nearHand = near[0]; this.sideFace = side;
       const pick = (kind, A, want, ry, F = face) => { let b = null, bd = Infinity; holdsNear(world, F, A, want, 0.12, ry, h => { if (h.kind !== kind) return; const d = Math.abs(h.y - want) + 3 * Math.abs(h.a - A); if (d < bd) { bd = d; b = h; } }); return b; };
       const aHere = edge > 0 ? face.w - 0.05 : 0.05, aSmear = edge > 0 ? face.w - SMEAR_IN : SMEAR_IN;
-      const hR = from[1] + 1.8, fR = Math.max(from[1] + 0.45, hR - 1.45), H1 = pick('corner', edge > 0 ? 0.05 : side.w - 0.05, hR + 0.45, 0.3, side), H2 = pick('corner', aHere, hR, 0.3), F1 = pick('corner', aHere, fR + 0.45, 0.3), F2 = pick('smear', aSmear, fR, 0.3);
+      const hR = from[1] + 1.8, fR = Math.max(from[1] + 0.45, hR - 1.45), H1 = pick('corner', edge > 0 ? 0.05 : side.w - 0.05, hR + 0.45, 0.3, side), H2 = pick('corner', aHere, hR, 0.3), F1 = pick('corner', aHere, fR + 0.45, 0.3), F2 = pick('smear', aSmear, fR, 0.3);      // (a hand reaches off the far side's leg: the far hand goes up standing on the foot that's on the edge)
       if (H1 && H2 && F1 && F2) { hold[near[0]] = H1; hold[near[1]] = F1; hold[far[0]] = H2; hold[far[1]] = F2; }
       else { this.ok = false; return; }
     }
@@ -74,10 +88,10 @@ export class Climber {
       else { this.ok = false; return; }
     }
     for (const k of LIMBS) {
-      const stand = this.restEnd(k, start);
-      this.limb[k] = { k, hold: hold[k], p: stand, from: stand, to: hold[k] ? endAt(k, hold[k]) : null, f: 0, dur: 0, free: !hold[k] };
+      hold[k] = this.real(hold[k], isHand(k)); const stand = this.restEnd(k, start);
+      this.limb[k] = { k, hold: hold[k], p: stand, from: stand, to: hold[k] ? this.endOf(k, hold[k]) : null, f: 0, dur: 0, free: !hold[k] };
     }
-    this.pelvis = start; this.mountFrom = start; this.mountDur = 0.45 + Math.max(0, Math.min(hold.lh.y, hold.rh.y) - (from[1] + 2.0)) * 0.5;
+    this.pelvis = start; this.mountFrom = start; this.mountDur = 0.95 + Math.max(0, Math.min(hold.lh.y, hold.rh.y) - (from[1] + 2.0)) * 0.5;
     this.ok = true;
   }
   right() { const n = this.normal; return [n[2], 0, -n[0]]; }       // your right, facing the wall (forward = -n)
@@ -85,8 +99,8 @@ export class Climber {
   // a shoulder or a hip. Hips sat back off the wall, the chest leans in over them (the torso tips toward the wall, up to 21 cm at the shoulders),
   // as the posed body does: the planner must reach from where the shoulders really are
   jointOf(k, pelvis, R = this.right()) { const s = isLeft(k) ? -1 : 1; if (!isHand(k)) return add(add(pelvis, [0, -BODY.hipDown, 0]), R, s * BODY.hipOut);
-    const n = this.normal, o = this.face && !this.face.tower ? outOf(this.face, pelvis[0], pelvis[2], pelvis[1]) : 0, lean = this.edgeTurn() ? 0 : clamp(o - 0.24, 0, 0.21);     // (up an arete the body leans back off the edge, not in to the wall)
-    return add(add(add(pelvis, [0, BODY.shoulderUp - lean * lean, 0]), R, s * BODY.shoulderOut), [n[0], 0, n[2]], -lean); }
+    const n = this.normal, o = this.face && !this.face.tower ? outOf(this.face, pelvis[0], pelvis[2], pelvis[1]) : 0, lean = this.edgeTurn() ? -BODY.shoulderUp * EDGE_BACK : clamp(o - 0.24, 0, 0.21);     // (up an arete the body leans back off the edge, not in to the wall)
+    return add(add(add(pelvis, [0, BODY.shoulderUp - lean * lean + (this.edgeTurn() ? 0.035 : 0), 0]), R, s * BODY.shoulderOut), [n[0], 0, n[2]], -lean); }
 
   // Where the body goes for these limb ends: as comfortable as it can be, with each limb within
   // its length. → { p, slack } slack = how far the worst limb is short of its hold (0 = feasible).
@@ -96,14 +110,14 @@ export class Climber {
     hy /= hn || 1; fy /= fn || 1;
     let hlo = Infinity; for (const k of ['lh', 'rh']) if (ends[k]) hlo = Math.min(hlo, ends[k][1]); if (hlo === Infinity) hlo = hy;     // (the body hangs from the lower hand: the higher one reaches, the lower one still has its arm long)
     const arete = !!this.edgeTurn(); let hhi = -Infinity; for (const k of ['lh', 'rh']) if (ends[k]) hhi = Math.max(hhi, ends[k][1]);
-    const wantY = fn ? (arete ? Math.min(hhi - BODY.shoulderUp - ARM * 0.78, fy + BODY.hipDown + LEG * 0.9) : Math.min(hlo - BODY.shoulderUp - ARM * 0.8, fy + BODY.hipDown + LEG * 0.82 + BODY.ankle * 0)) : hy - BODY.shoulderUp - ARM * 0.97;     // (up an arete: hung from the high hand, the low one in front of the chest; legs long)     // (hanging off nearly straight arms, as a climber rests)
+    const wantY = fn ? (arete ? Math.min(hhi - BODY.shoulderUp - ARM * 0.74, fy + BODY.hipDown + LEG * 0.94) : Math.min(hlo - BODY.shoulderUp - ARM * 0.8, fy + BODY.hipDown + LEG * 0.82 + BODY.ankle * 0)) : hy - BODY.shoulderUp - ARM * 0.97;     // (up an arete: hung from the high hand, the low one in front of the chest; legs long)     // (hanging off nearly straight arms, as a climber rests)
     const high = fn && hn && !this.face.tower && !this.atCorner() ? clamp(1.65 - (hy - fy), 0, 0.5) : 0;     // (1.65 m: hands to feet of a body hanging long; closer than that, the knees bend and the hips sit back, the shoulders stay where they hang)     // feet up near the hands: sit back off them, hips out and down, arms long, knees up (not squatting on them)
     const corner = !this.face.tower && this.atCorner(), off = this.face.tower ? 0.1 : this.edgeTurn() ? WALL - 0.08 : WALL + high * 0.6; let p = [cx / c + n[0] * off, Math.max(wantY, fn ? fy + 0.32 : -1e9), cz / c + n[2] * off];
     if (corner) {     // (on an arete the body sits on its face with the edge at one shoulder, not out over the edge between the hands and feet)
       const f = this.face, hs = ['lh', 'rh'].map(k => this.limb[k]?.hold).filter(h => h && h.face === f && h.kind === 'corner');
-      if (hs.length) { const aE = hs[0].a, s = aE < f.w / 2 ? 1 : -1, want = aE + s * EDGE_IN, da = want - aOf(f, p[0], p[2]); p = [p[0] + f.t[0] * da, p[1], p[2] + f.t[1] * da]; }
+      if (hs.length) { const aE = hs[0].a, s = aE < f.w / 2 ? 1 : -1, nh = this.nearHand && ends[this.nearHand], fh = this.nearHand && ends[this.nearHand === 'lh' ? 'rh' : 'lh'], sway = nh && fh ? clamp((nh[1] - fh[1]) / 0.45, -1, 1) * EDGE_SWAY : 0, want = aE + s * (EDGE_IN + sway), da = want - aOf(f, p[0], p[2]), dO = EDGE_OFF - outOf(f, p[0], p[2], p[1]); p = [p[0] + f.t[0] * da + f.n[0] * dO, p[1], p[2] + f.t[1] * da + f.n[1] * dO]; }
     }
-    for (let it = 0; it < 10; it++) {
+    for (let it = 0, N = arete ? 28 : 10; it < N; it++) {
       for (const k of LIMBS) { const e = ends[k]; if (!e) continue;
         const v = sub(e, this.jointOf(k, p, R)), d = len(v), L = (isHand(k) ? ARM : LEG) * 0.985, min = isHand(k) ? (this.face.tower ? 0.2 : corner ? 0.38 : ends[k] && this.limb[k]?.hold?.kind === 'top' ? 0.42 : 0.32) : 0.3;     // (a hand no nearer its shoulder than an elbow bent past a right angle; on steelwork you hug in)     // (a hand no nearer its shoulder than an elbow bent past a right angle)
         if (d > L) p = add(p, v, (1 - L / d) * 0.7); else if (d < min && d > 1e-4) p = add(p, v, (1 - min / d) * 0.5);
@@ -124,7 +138,7 @@ export class Climber {
     if (faces.size === 1 && best > hi) return [p[0] - bf.n[0] * (best - hi), p[1], p[2] - bf.n[1] * (best - hi)];
     return p;
   }
-  ends(over = null) { const o = {}; for (const k of LIMBS) { const L = this.limb[k]; o[k] = over?.[k] || (L.free ? null : L.to || L.p); } return o; }
+  ends(over = null) { const o = {}; for (const k of LIMBS) { const L = this.limb[k]; o[k] = over?.[k] || (L.free || L.loose ? null : L.to || L.p); } return o; }
   planted() { return LIMBS.filter(k => { const L = this.limb[k]; return !L.free && L.f >= 1 && L.dur >= 0; }).length; }
 
   // ---- choosing the next move
@@ -148,8 +162,16 @@ export class Climber {
   plan(dir) { if (dir.right || dir.up <= 0) { this.strict = false; const m = this.planWith(dir); this.strict = true; return m; } this.strict = true; let m = this.planWith(dir, true); if (!m) { this.strict = false; m = this.planWith(dir); this.strict = true; if (m) this.relaxed = (this.relaxed || 0) + 1; } else this.strictN = (this.strictN || 0) + 1; return m; }
   planWith(dir, firstTry = false) {
     const { R, right, up } = dir, L = this.limb;
-    const order = up > 0 && !right ? ['lh', 'rf', 'rh', 'lf'] : up < 0 && !right ? ['lf', 'rh', 'rf', 'lh'] : right > 0 ? ['rh', 'rf', 'lh', 'lf'] : ['lh', 'lf', 'rh', 'rf'];
+    const order = up > 0 && !right ? (this.face.tower ? ['lh', 'rf', 'rh', 'lf'] : ['rf', 'lh', 'lf', 'rh']) : up < 0 && !right ? ['lf', 'rh', 'rf', 'lh'] : right > 0 ? ['rh', 'rf', 'lh', 'lf'] : ['lh', 'lf', 'rh', 'rf'];
     for (const k of LIMBS) if (L[k].free && !isHand(k)) { const m = this.moveFor(k, { R, right: 0, up: 0 }); if (m) return m; }   // feet swinging: find them a hold first
+    // up an edge: the hand that's lower goes up past the other, and as the body rises off the standing leg the foot across from it comes up too
+    if (up && !right && !this.face.tower && this.atCorner() && !L.lf.free && !L.rf.free && L.lh.hold && L.rh.hold) {
+      const k = (L.lh.hold.y <= L.rh.hold.y) === up > 0 ? 'lh' : 'rh', q = k === 'lh' ? 'rf' : 'lf', Q = L[q];
+      for (const kf of [q, q === 'rf' ? 'lf' : 'rf']) { const F = L[kf]; if ((F.hold.y - L[kf === 'rf' ? 'lf' : 'rf'].hold.y) * up > 0.1) continue;
+        F.loose = true; const m = this.moveFor(k, dir); let m2 = null;
+        if (m) { const H = L[k], keep = [H.hold, H.to]; H.hold = m.hold; H.to = this.endOf(k, m.hold); F.loose = false; m2 = this.moveFor(kf, dir); [H.hold, H.to] = keep; } F.loose = false;
+        if (m && m2) { this.cycle = order.indexOf(kf === 'rf' ? 'lf' : 'rf'); return { ...m, also: m2 }; } } void Q;
+    }
     for (let n = 0; n < 4; n++) {
       const k = order[(this.cycle + n) % 4], m = this.moveFor(k, dir);
       if (m) { this.cycle = (this.cycle + n + 1) % 4; return m; }
@@ -164,11 +186,11 @@ export class Climber {
   moveFor(k, dir) {
     const { R, right, up } = dir, L = this.limb[k], hand = isHand(k), other = this.limb[{ lh: 'rh', rh: 'lh', lf: 'rf', rf: 'lf' }[k]];
     const ml = Math.hypot(right, up) || 1, st = hand ? STRIDE.hand : STRIDE.foot;
-    const cur = L.hold ? L.hold.p : sub(this.pelvis, [0, LEG, 0]);
+    const cur = L.hold ? [L.hold.p[0], L.hold.y, L.hold.p[2]] : sub(this.pelvis, [0, LEG, 0]);
     // aim from the partner limb's height, so limbs leapfrog instead of creeping
-    const baseY = up > 0 ? Math.max(cur[1], other.hold?.p[1] ?? cur[1]) : up < 0 ? Math.min(cur[1], other.hold?.p[1] ?? cur[1]) : cur[1];
+    const baseY = up > 0 ? Math.max(cur[1], other.hold?.y ?? cur[1]) : up < 0 ? Math.min(cur[1], other.hold?.y ?? cur[1]) : cur[1];
     const ideal = add([cur[0], baseY, cur[2]], [R[0] * right / ml * st, up / ml * st, R[2] * right / ml * st]);
-    let best = null, bs = Infinity;
+    const found = [];
     const hands = [this.limb.lh, this.limb.rh], feet = [this.limb.lf, this.limb.rf];
     this.candidates(ideal, 0.8, 0.8, h => {
       if (h === L.hold || (L.hold && h.a === L.hold.a && h.y === L.hold.y && h.face === L.hold.face)) return;
@@ -181,35 +203,41 @@ export class Climber {
       if (L.hold && prog < 0.12 * ml && (right || up)) return;      // it has to get you somewhere
       // left stays left; hands above feet by a body's span; not spreadeagled
       if (other.hold) {
-        const sep = dot(sub(h.p, other.hold.p), R) * (isLeft(k) ? -1 : 1), gapY = Math.abs(h.p[1] - other.hold.p[1]);
+        const sep = dot(sub(h.p, other.hold.p), R) * (isLeft(k) ? -1 : 1), gapY = Math.abs(h.y - other.hold.y);
+        if (hand && h.kind === 'top' && sep < (other.hold.kind === 'top' ? 0.06 : -0.3)) return;      // (on a coping each hand keeps to its own side of the other, whichever face it's on: never arms crossed)
         if ((sep < (hand ? 0.1 : 0.04) && h.face === other.hold.face && !((h.kind === 'pipe' || h.kind === 'corner') && h.kind === other.hold.kind && h.a === other.hold.a)) || Math.abs(sep) > (hand ? 1.05 : 1.0) || gapY > 1.2) return;
       }
       // hands well above the feet: a foot doesn't come up under the hands (you'd squat under them, elbows folded, head down on the wall); a
       // hand reaching up needs less (on a pipe or a corner you can bunch up more)
-      const tuck = h.kind === 'pipe' || h.kind === 'corner' ? 0.44 : 0.55, footTuck = this.face.tower ? tuck : this.strict === false ? (h.kind === 'corner' || h.kind === 'smear' ? 0.85 : tuck) : this.atCorner() ? 0.88 : 1.15;     // (unless nothing else will go; up an arris the feet stay well down too, or the body rides up between the hands and folds the arms)
-      if (hand) { for (const F of feet) if (F.hold && h.p[1] - F.hold.p[1] < tuck) return; }
-      else for (const H of hands) if (H.hold && H.hold.p[1] - h.p[1] < footTuck) return;
-      if (hand && h.kind === 'corner' && up > 0 && !right && this.atCorner() && other.hold && h.p[1] > other.hold.p[1] + CORNER_STEP + 0.05) return;
-      if (hand && h.kind === 'top' && this.face.formed && up > 0 && !right && other.hold && other.hold.kind !== 'top' && h.p[1] > other.hold.p[1] + 0.6) return;      // (a coping's taken with the other hand just under it, or there's no pulling over it)
-      if (hand && h.kind === 'corner' && other.hold?.kind === 'corner' && this.edgeTurn() && Math.abs(h.p[1] - other.hold.p[1]) < CORNER_STEP * 0.6) return;     // (never level: the two hands on an arete meet over the head)     // (up an arete the hands go one over the other, a step apart: the low one comes up past the high one, never the high one further off)
-      const over = { [k]: endAt(k, h) }, sol = this.solve(this.ends(over));
-      if (sol.slack > (hand ? -0.005 : 0.002)) return;     // (a foot coming up is what gives the hands room: it may leave them at full stretch for the moment)
+      const tuck = h.kind === 'pipe' || h.kind === 'corner' ? 0.44 : 0.55, footTuck = this.face.tower ? tuck : hands.every(H => H.hold?.kind === 'top') || this.strict === false && up > 0 && this.face.y1 - Math.max(...hands.map(H => H.hold?.y ?? -1e9)) < 1.3 ? 0.42 : this.strict === false ? (h.kind === 'corner' || h.kind === 'smear' ? 0.85 : tuck) : this.atCorner() ? 0.88 : 1.15;     // (unless nothing else will go; up an arris the feet stay well down too, or the body rides up between the hands and folds the arms)
+      if (hand) { for (const F of feet) if (F.hold && h.y - F.hold.y < tuck) return; }
+      else for (const H of hands) if (H.hold && H.hold.y - h.y < footTuck) return;
+      if (hand && h.kind === 'corner' && up > 0 && !right && this.atCorner() && other.hold && h.y > other.hold.y + CORNER_STEP + 0.05) return;
+      if (hand && h.kind === 'top' && this.face.formed && up > 0 && !right && other.hold && other.hold.kind !== 'top' && h.y > other.hold.y + 0.6) return;      // (a coping's taken with the other hand just under it, or there's no pulling over it)
+      if (hand && h.kind === 'corner' && other.hold?.kind === 'corner' && this.edgeTurn() && Math.abs(h.y - other.hold.y) < CORNER_STEP * 0.6) return;     // (never level: the two hands on an arete meet over the head)     // (up an arete the hands go one over the other, a step apart: the low one comes up past the high one, never the high one further off)
+      const over = { [k]: this.endOf(k, h) }, sol = this.solve(this.ends(over));
+      if (sol.slack > (hand ? (h.kind === 'top' ? 0.004 : -0.005) : 0.002)) return;     // (a foot coming up is what gives the hands room: it may leave them at full stretch for the moment)
       // (not at the very end of an arm: the body has to be able to settle there)
       // on a corner, stay on it going up: it's the fast way, the legs of a tower most of all
       const s = len(sub(h.p, ideal)) - 0.25 * prog + (h.kind === 'rail' ? 0.08 : 0) - ((h.kind === 'corner' || h.kind === 'pipe') && up > 0 && !right && this.atCorner() ? 0.45 : 0);
-      if (s < bs) { bs = s; best = h; }
+      found.push([s - (h.face.rows.some(r => r.kind === 'band' && Math.abs(r.y + 0.08 - h.y) < 0.23) ? 0.2 : 0), h]);      // (a storey's band is a ledge: better than bare wall)
     });
-    return best ? { k, hold: best } : null;
+    // the best of them as it really is there (a ledge near it, the surface standing out a little): still in reach?
+    found.sort((a, b) => a[0] - b[0]);
+    let near = null, ns = 0.05;
+    for (let i = 0; i < Math.min(5, found.length); i++) { const h = this.real(found[i][1], hand); if (h === found[i][1]) return { k, hold: h }; const sl = this.solve(this.ends({ [k]: endAt(k, hand ? this.gripHold(k, h) : h) })).slack; if (sl <= (hand ? 0 : 0.004)) return { k, hold: h }; if (sl < ns) { ns = sl; near = h; } }
+    return near ? { k, hold: near } : null;
   }
   // Up an arete, the chest turns part way to the edge (as a climber's does: the near shoulder back off it, the far one round toward it), not
   // square to the face, nor to the arris. → the facing [nx, nz], or null when not on one.
-  edgeTurn() { const f = this.face, a0 = this.limb.lh.hold, b0 = this.limb.rh.hold; if (!f || f.tower || !a0 || !b0 || a0.kind !== 'corner' || b0.kind !== 'corner') return null; const a = a0.face === f ? a0 : b0.face === f ? b0 : null; if (!a) return null;
+  edgeTurn() { const f = this.face, a0 = this.limb.lh.hold, b0 = this.limb.rh.hold; const on = h => h && (h.kind === 'corner' || h.kind === 'top' && Math.min(h.a, h.face.w - h.a) < 1); if (!f || f.tower || !on(a0) || !on(b0)) return null; const a = a0.face === f ? a0 : b0.face === f ? b0 : null; if (!a) return null;
     const s = a.a < f.w / 2 ? 1 : -1, c = Math.cos(EDGE_TURN), sn = Math.sin(EDGE_TURN), x = f.n[0] * c + f.t[0] * s * sn, z = f.n[1] * c + f.t[1] * s * sn, m = Math.hypot(x, z); return [x / m, z / m]; }
   atCorner() { const { lh, rh } = this.limb; if (lh.hold && rh.hold && lh.hold.face !== rh.hold.face) return true; const h = lh.hold || rh.hold; if (!h) return false; if (h.kind === 'pipe' || h.kind === 'corner') return true; const e = Math.min(h.a, h.face.w - h.a); return e < 0.8 || !!h.face.tower; }
-  startMove({ k, hold }, input) {
-    const L = this.limb[k], to = endAt(k, hold), dist = len(sub(to, L.p));
+  startMove({ k, hold, also }, input) {
+    this.also = null; if (also) { this.startMove(also, input); this.also = also.k; const F = this.limb[also.k]; F.dur = Math.max(F.dur, 0.3 / (F.run || 1)); F.f = -0.3; if (hold.y < (this.limb[k].hold?.y ?? -1e9)) { F.f = 0; this.lowers = true; } else this.lowers = false; }      // (going up, the foot a moment after the hand; going down, the foot's put first)
+    const L = this.limb[k], to = this.endOf(k, hold), dist = len(sub(to, L.p));
     const pace = (input.run ? 1.45 : 1) * (input.tired ? 0.55 : 1);
-    L.from = L.p; L.to = to; L.hold = hold; L.f = 0; L.free = false; L.dur = ((isHand(k) ? 0.11 : 0.09) + (isHand(k) ? 0.15 : 0.12) * dist) / pace * (hold.kind === 'corner' || hold.kind === 'pipe' ? 0.62 : 1);
+    L.from = L.p; L.to = to; L.hold = hold; L.f = also && this.lowers ? -0.35 : 0; L.free = false; L.dur = ((isHand(k) ? 0.19 : 0.13) + (isHand(k) ? 0.27 : 0.17) * dist) / pace * (this.face.tower ? 0.7 : 1); L.run = pace;
     this.moving = k; this.last = k; this.lookAt = hold.p;
     if (hold.face !== this.face && isHand(k)) this.turnTo = hold.face;   // a hand round the corner leads the body round
   }
@@ -222,21 +250,21 @@ export class Climber {
     if (this.state === 'top') return this.stepTop(dt);
     if (input.drop) { this.fall(input); return; }
     if (input.exhausted) { this.slip += dt; if (this.slip > 5) { this.fall(input, true); return; } } else this.slip = Math.max(0, this.slip - dt);
+    if (input.jump) this.wantLeap = 0.6; else this.wantLeap = Math.max(0, (this.wantLeap || 0) - dt);      // (asked for while a limb's on its way: as soon as it's there)
+    this.since = (this.since ?? 9) + dt;
     // the moving limb
-    if (this.moving) {
-      const L = this.limb[this.moving], M = isHand(L.k) ? ARM : LEG;
-      // the limb can't arrive before the body has brought its shoulder or hip within reach
-      const inReach = len(sub(L.to, this.jointOf(L.k, this.pelvis))) <= M * 1.005;
-      L.wait = inReach ? 0 : (L.wait || 0) + dt;
-      L.f = Math.min(inReach || L.wait > 0.5 ? 1 : 0.86, L.f + dt / L.dur);
-      const f = ease(L.f), arc = Math.sin(L.f * Math.PI), n = this.normalOfMove(L), reach = len(sub(L.to, L.from));
-      L.p = add(add(lerp3(L.from, L.to, f), [n[0], 0, n[2]], arc * (0.07 + 0.1 * reach)), [0, 1, 0], isHand(L.k) ? 0 : arc * 0.05);
+    if (this.moving || this.also) {
+      if (this.moving && this.advance(this.moving, dt)) this.moving = null;
+      if (this.also && this.advance(this.also, dt)) this.also = null;
       this.effort = 1;
-      if (L.f >= 1) { L.p = L.to.slice(); this.moving = null; }
     } else {
       const moved = input.fwd || input.right;
-      if (input.jump) { if (this.startLeap(input)) return; }
-      if (moved) {
+      if (this.wantLeap > 0) { this.wantLeap = 0; if (this.startLeap(input)) return; }
+      // caught, and hanging off the hands: the feet come in to the wall by themselves once the swing's spent, one and then the other
+      const loose = this.limb.lf.free || this.limb.rf.free; let fm = null;
+      if (loose && this.since > (this.hangFor || 0)) { for (const k of (this.roll || 0) > 0 ? ['lf', 'rf'] : ['rf', 'lf']) if (this.limb[k].free && (fm = this.moveFor(k, { R: this.right(), right: 0, up: 0 }))) break; if (fm) this.startMove(fm, { ...input, run: false }); }
+      if (fm || loose && this.since < (this.hangFor || 0) + 0.3) { }
+      else if (moved) {
         const dir = this.dirOf(input);
         if (input.fwd > 0 && this.startTop()) return;
         if (input.fwd < 0 && !input.right && this.onGround()) { this.getOff(); return; }
@@ -255,6 +283,18 @@ export class Climber {
     this.updateBody(dt);
     if (!this.effort) this.effort = 0.25;      // hanging on is work too
   }
+  // a limb on its way to its hold; → there
+  advance(k, dt) {
+    const L = this.limb[k], M = isHand(k) ? ARM : LEG; if (L.f < 0) { L.f = Math.min(0, L.f + dt / L.dur); return false; }
+    // the limb can't arrive before the body has brought its shoulder or hip within reach
+    const inReach = len(sub(L.to, this.jointOf(k, this.pelvis))) <= M * 1.005;
+    L.wait = inReach ? 0 : (L.wait || 0) + dt;
+    L.f = Math.min(inReach || L.wait > 0.5 ? 1 : 0.86, L.f + dt / L.dur);
+    const hnd = isHand(k), f = ease(L.f), fy = ease(Math.min(1, L.f * (hnd ? 1.05 : 1.22))), arc = Math.sin(Math.min(1, L.f * 1.08) * Math.PI), n = this.normalOfMove(L), reach = len(sub(L.to, L.from));
+    L.p = add(lerp3(L.from, L.to, f), [n[0], 0, n[2]], arc * (hnd ? 0.05 + 0.08 * reach : 0.05 + 0.12 * reach)); L.p[1] = L.from[1] + (L.to[1] - L.from[1]) * fy + (hnd ? 0 : Math.max(0, arc) * 0.05);
+    if (L.f < 1) return false; L.p = L.to.slice(); return true;
+  }
+  inAir(k) { return k === this.moving || k === this.also; }
   // which way round: toward the nearest course above that runs on past what's in the way (+1 your right, -1 your left)
   detourSide(R) {
     const { lh, rh } = this.limb, here = lh.hold && rh.hold ? lerp3(lh.hold.p, rh.hold.p, 0.5) : this.pelvis, hy = Math.max(lh.hold?.p[1] ?? here[1], rh.hold?.p[1] ?? here[1]); let best = 0, bd = Infinity;
@@ -272,28 +312,44 @@ export class Climber {
     const ends = this.ends();
     for (const k of LIMBS) if (this.limb[k].free && !isHand(k)) ends[k] = null;
     const sol = this.solve(ends);
-    if (this.moving) {       // ...leaning its weight away from the limb that's off, early in the move
-      const L = this.limb[this.moving], R = this.right(), s = (isLeft(L.k) ? 1 : -1) * Math.sin(Math.min(1, L.f * 1.4) * Math.PI) * 0.05;
+    const L = this.moving ? this.limb[this.moving] : null;
+    if (L) {       // ...leaning its weight away from the limb that's off, early in the move
+      const R = this.right(), s = (isLeft(L.k) ? 1 : -1) * Math.sin(Math.min(1, L.f * 1.4) * Math.PI) * 0.04;
       sol.p = add(sol.p, R, s);
+      // up in steps, not a glide: while a foot comes up the hips stay down over the one that's standing; then the legs push and the arm pulls as the hand goes
+      if (!isHand(L.k) && L.to && L.to[1] > L.from[1] + 0.1 && !this.face.tower) sol.p[1] = Math.min(sol.p[1], this.restY ?? this.pelvis[1]) - 0.02 * Math.sin(L.f * Math.PI);
     }
-    const k = 1 - Math.exp(-dt * stiff);
-    this.pelvis = this.offWall(lerp3(this.pelvis, sol.p, k));
+    if (!L || isHand(L.k)) this.restY = this.pelvis[1];
+    // the body has weight: it's got moving and brought to a stop (a spring held just short of bouncing, looser hanging off a catch)
+    const hang = this.limb.lf.free && this.limb.rf.free, w = hang ? 8.5 : stiff * Math.max(0.8, L?.run ?? 1), z = hang ? 0.55 : 1; let was = this.pelvis, V = this.bodyV || [0, 0, 0];
+    for (let i = 0, m = Math.max(1, Math.ceil(dt / 0.009)), h = dt / m; i < m; i++) for (let q = 0; q < 3; q++) { V[q] += (w * w * (sol.p[q] - this.pelvis[q]) - 2 * z * w * V[q]) * h; if (!q) this.pelvis = this.pelvis.slice(); this.pelvis[q] += V[q] * h; }
+    this.pelvis = this.offWall(this.pelvis);
+    this.swing(dt);
     // planted limbs are law: if the smoothing lags, pull the body back into reach of them
-    for (let it = 0; it < 10; it++) for (const q of LIMBS) { const L = this.limb[q]; if (L.free || q === this.moving) continue;
+    for (let it = 0; it < 10; it++) for (const q of LIMBS) { const L = this.limb[q]; if (L.free || this.inAir(q)) continue;
       const v = sub(L.p, this.jointOf(q, this.pelvis)), d = len(v), M = isHand(q) ? ARM : LEG; if (d > M) this.pelvis = add(this.pelvis, v, 1 - M / d); }
-    { const off = this.offWall(this.pelvis), ok = LIMBS.every(q => { const L = this.limb[q]; return L.free || q === this.moving || len(sub(L.p, this.jointOf(q, off))) <= (isHand(q) ? ARM : LEG) * 1.005; }); if (ok) this.pelvis = off; }      // (and off the wall again, if that keeps them all in reach)
-    for (const q of LIMBS) { const L = this.limb[q]; if (L.free && !isHand(q)) L.p = lerp3(L.p, this.restEnd(q, this.pelvis), 1 - Math.exp(-dt * 6)); }
-    if (this.moving) {       // the limb in the air stays on the end of its arm or leg
-      const L = this.limb[this.moving], J = this.jointOf(L.k, this.pelvis), v = sub(L.p, J), d = len(v), M = isHand(L.k) ? ARM : LEG;
+    { const off = this.offWall(this.pelvis), ok = LIMBS.every(q => { const L = this.limb[q]; return L.free || this.inAir(q) || len(sub(L.p, this.jointOf(q, off))) <= (isHand(q) ? ARM : LEG) * 1.005; }); if (ok) this.pelvis = off; }      // (and off the wall again, if that keeps them all in reach)
+    this.bodyV = [0, 1, 2].map(q => clamp((this.pelvis[q] - was[q]) / Math.max(1e-4, dt), -8, 8));
+    for (const q of LIMBS) { const L = this.limb[q]; if (L.free && !isHand(q)) L.p = lerp3(L.p, this.hangFoot(q), 1 - Math.exp(-dt * 12)); }
+    for (const q of LIMBS) if (this.inAir(q)) {       // a limb in the air stays on the end of its arm or leg
+      const L = this.limb[q], J = this.jointOf(L.k, this.pelvis), v = sub(L.p, J), d = len(v), M = isHand(L.k) ? ARM : LEG;
       if (d > M) L.p = add(J, v, M / d);
     }
   }
+  // Swinging off the hands: the body turns about the shoulders like the weight it is (this.roll: + the legs out to your left), and settles; quickly with a foot on.
+  swing(dt) { const on = !(this.limb.lf.free && this.limb.rf.free), w = on ? 9 : 5.4, z = on ? 1 : 0.2; let a = this.roll || 0, v = this.rollV || 0;
+    for (let i = 0; i < 4; i++) { v += (-w * w * a - 2 * z * w * v) * dt / 4; a += v * dt / 4; } this.roll = Math.abs(a) < 1e-4 && Math.abs(v) < 1e-3 ? 0 : clamp(a, -0.6, 0.6); this.rollV = v; }
+  // where a foot hangs, with nothing under it: below its hip, the knee a little bent, one a little behind the other, trailing the swing; never in the wall
+  hangFoot(k, P = this.pelvis) { const s = isLeft(k) ? -1 : 1, R = this.right(), n = this.normal, r = this.roll || 0; return add(add(add(P, R, s * 0.1 - r * 0.75), [0, -LEG * (s > 0 ? 0.9 : 0.84), 0]), n, s > 0 ? 0.02 : 0.1); }
   stepMount(dt) {
     const f = Math.min(1, this.t / this.mountDur), e = ease(f); this.effort = 1;
-    for (const k of LIMBS) { const L = this.limb[k]; if (!L.to) continue; const ff = ease(clamp((f - (isHand(k) ? 0 : 0.35)) / (isHand(k) ? 0.65 : 0.65), 0, 1)); L.p = add(lerp3(L.from, L.to, ff), [L.hold.n[0], 0, L.hold.n[1]], Math.sin(ff * Math.PI) * 0.08); }
-    const sol = this.solve(this.ends());
-    this.pelvis = lerp3(this.mountFrom, sol.p, e);
-    if (f >= 1) { for (const k of LIMBS) { const L = this.limb[k]; L.f = 1; L.dur = 0; if (L.to) L.p = L.to.slice(); } this.state = 'hold'; }
+    const lead = this.limb.lh.to && this.limb.rh.to && this.limb.lh.to[1] > this.limb.rh.to[1] ? 'lh' : 'rh', first = this.limb.lf.to && this.limb.rf.to && this.limb.lf.to[1] > this.limb.rf.to[1] ? 'rf' : 'lf';
+    for (const k of LIMBS) { const L = this.limb[k]; if (!L.to) continue; const [a, b] = this.mountDur > 1.2 ? (isHand(k) ? [0, 0.65] : [0.35, 1]) : isHand(k) ? (k === lead ? [0.44, 0.84] : [0, 0.34]) : k === first ? [0.18, 0.5] : [0.68, 1], ff = clamp((f - a) / (b - a), 0, 1), e2 = ease(ff); L.f = ff >= 1 ? 1 : ff * 0.8;
+      const p = add(lerp3(L.from, L.to, e2), [L.hold.n[0], 0, L.hold.n[1]], Math.sin(ff * Math.PI) * 0.1);
+      if (!isHand(k) && this.mountDur < 1.2 && ff <= 0) p[1] = L.from[1] + 0; L.p = p; }
+    const sol = this.solve(this.ends()), up = ease(clamp((f - 0.36) / 0.5, 0, 1)), over = ease(clamp(f / 0.5, 0, 1));      // (in to the wall as the hands go on; up once a foot's on it to push with)
+    this.pelvis = lerp3(this.mountFrom, sol.p, over); this.pelvis[1] = this.mountFrom[1] + (sol.p[1] - this.mountFrom[1]) * (this.mountDur > 1.2 ? e : up) - (this.mountDur > 1.2 ? 0 : 0.07 * Math.sin(clamp(f / 0.5, 0, 1) * Math.PI));
+    if (f >= 1) { for (const k of LIMBS) { const L = this.limb[k]; L.f = 1; L.dur = 0; if (L.to) L.p = L.to.slice(); } this.state = 'hold'; this.bodyV = [0, 0, 0]; this.restY = this.pelvis[1]; }
   }
   onGround() { const { lf, rf } = this.limb; return lf.hold?.kind === 'ground' && rf.hold?.kind === 'ground'; }
   getOff() { const n = this.normal, y = Math.min(this.limb.lf.hold.p[1], this.limb.rf.hold.p[1]); this.done = { kind: 'walk', pos: [this.pelvis[0] + n[0] * 0.25, y, this.pelvis[2] + n[2] * 0.25], facing: Math.atan2(-n[0], -n[2]) }; }
@@ -333,15 +389,16 @@ export class Climber {
   }
   // From a corner or a pipe, across open wall to the next corner or pipe your way: on this wall, round to the next, or over the gap to another building.
   leapAcross(R, right, MAX = 8) {
-    const H = this.limb, here = lerp3(H.lh.hold.p, H.rh.hold.p, 0.5); let best = null, bs = Infinity;
+    const H = this.limb, here = lerp3(H.lh.hold.p, H.rh.hold.p, 0.5), opts = []; let best = null;
     const faces = new Set(); facesNear(this.world, here[0], here[1], here[2], MAX, f => faces.add(f));
     for (const f of faces) { if (f.n[0] * this.normal[0] + f.n[1] * this.normal[2] < -0.3) continue;
       holdsNear(this.world, f, aOf(f, here[0], here[2]), here[1] + 0.35, MAX + 1, 1.8, h => {
         if (h.kind !== 'corner' && h.kind !== 'pipe') return;
         const d = sub(h.p, here), side = (d[0] * R[0] + d[2] * R[2]) * right, flat = Math.hypot(d[0], d[2]);
         if (side < 1.1 || flat > MAX || flat < 1.1 || Math.abs(d[1]) > 1.8) return;       // ...has to be across a gap, your way
-        const s = flat + Math.abs(d[1] - 0.35) * 0.6; if (s < bs) { bs = s; best = h; }
+        opts.push([flat + Math.abs(d[1] - 0.35) * 0.6, h]);
       }); }
+    opts.sort((a, b) => a[0] - b[0]); for (const [, h] of opts) if (this.clearTo(h)) { best = h; break; }
     if (!best) return null;
     // the other hand: the same pipe or edge, a little lower
     let other = null; holdsNear(this.world, best.face, best.a, best.y - CORNER_STEP, 0.02, 0.05, h => { if (h.kind === best.kind) other = h; });
@@ -350,14 +407,18 @@ export class Climber {
     const rFirst = right > 0;     // the leading hand gets there first and higher
     return { lh: rFirst ? other : best, rh: rFirst ? best : other, far: true };
   }
+  // Nothing built in the way of the body, from here to hanging off that hold
+  clearTo(h) { const A = this.pelvis, B = [h.p[0] + h.n[0] * 0.45, h.p[1] - 0.8, h.p[2] + h.n[1] * 0.45], d = len(sub(B, A)), m = Math.ceil(d / 0.25);
+    for (let i = 1; i < m; i++) { const f = i / m; if (f * d < 0.5 || (1 - f) * d < 0.5) continue; const p = lerp3(A, B, f), y = p[1] + 0.8 * f * (1 - f); for (const u of [-0.5, 0.5]) if (this.world.solidAt(p[0], y + u, p[2], 0.12)) return false; } return true; }
   // The wall at your back: nearest face looking at this one, within a long jump, with something to catch a little below you.
   leapBack(MAX = 7.5) {
-    const P = this.pelvis, hy = Math.max(this.limb.lh.hold?.p[1] ?? P[1], this.limb.rh.hold?.p[1] ?? P[1]); let best = null, bs = Infinity;
+    const P = this.pelvis, hy = Math.max(this.limb.lh.hold?.p[1] ?? P[1], this.limb.rh.hold?.p[1] ?? P[1]), opts = []; let best = null;
     // (behind either wall you're on: at a corner the body faces the arris, square to neither)
     const backs = [...new Set([this.face, this.limb.lh.hold?.face, this.limb.rh.hold?.face].filter(Boolean))].map(f => [f.n[0], 0, f.n[1]]);
     for (const n of backs) { const faces = new Set(), at = [P[0] + n[0] * MAX * 0.5, P[1], P[2] + n[2] * MAX * 0.5]; facesNear(this.world, at[0], at[1], at[2], MAX * 0.6, f => faces.add(f));
     for (const f of faces) { if (f.n[0] * n[0] + f.n[1] * n[2] > -0.8) continue; const gap = outOf(f, P[0], P[2]); if (gap < 1.2 || gap > MAX) continue;
-      holdsNear(this.world, f, aOf(f, P[0], P[2]), hy - 0.5, 3.2, 1.6, h => { if (h.kind === 'ground' || h.foot) return; const s = Math.abs(h.y - (hy - 0.5)) + Math.abs(h.a - aOf(f, P[0], P[2])) + gap * 0.2 + (h.kind === 'pipe' || h.kind === 'corner' ? -0.3 : 0); if (s < bs) { bs = s; best = h; } }); } }
+      holdsNear(this.world, f, aOf(f, P[0], P[2]), hy - 0.5, 3.2, 1.6, h => { if (h.kind === 'ground' || h.foot) return; opts.push([Math.abs(h.y - (hy - 0.5)) + Math.abs(h.a - aOf(f, P[0], P[2])) + gap * 0.2 + (h.kind === 'pipe' || h.kind === 'corner' ? -0.3 : 0), h]); }); } }
+    opts.sort((a, b) => a[0] - b[0]); for (const [, h] of opts) if (this.clearTo(h)) { best = h; break; }
     if (!best) return null;
     let other = null, od = Infinity; if (best.kind === 'pipe' || best.kind === 'corner') holdsNear(this.world, best.face, best.a, best.y - CORNER_STEP, 0.02, 0.05, h => { if (h.kind === best.kind) other = h; });
     if (!other) holdsNear(this.world, best.face, best.a, best.y, 0.7, 0.01, h => { const d = Math.abs(Math.abs(h.a - best.a) - 0.45); if (h.a !== best.a && d < od) { od = d; other = h; } });
@@ -366,34 +427,74 @@ export class Climber {
     const r = [best.face.n[1], 0, -best.face.n[0]], leftFirst = dot(sub(best.p, other.p), r) < 0;
     return { lh: leftFirst ? best : other, rh: leftFirst ? other : best, face: best.face };
   }
+  // The leap: the hips sink onto long arms and the knees load, away from where you're going; the legs drive, hands still on and pulling, till they're
+  // nearly straight; off; the hands come down past the chest and reach, the leading one first, the legs trail, then draw up; caught on bent arms that
+  // give, the body swinging under them; then the feet come in (step(): loose).
   beginLeap(lh, rh, far = false, turnFace = null) {
-    const n0 = this.normal; if (turnFace) this.normal = [turnFace.n[0], 0, turnFace.n[1]];
+    lh = this.real(lh); rh = this.real(rh);
+    const n0 = this.normal.slice(), R = this.right(), H = this.limb, P = this.pelvis.slice(); if (turnFace) this.normal = [turnFace.n[0], 0, turnFace.n[1]]; else { const x = lh.n[0] + rh.n[0], z = lh.n[1] + rh.n[1], l = Math.hypot(x, z); if (l > 0.3) this.normal = [x / l, 0, z / l]; }
     this.leapFaces = new Set([lh.face, rh.face]);
-    const sol = this.solve({ lh: endAt('lh', lh), rh: endAt('rh', rh), lf: null, rf: null });
-    this.turn = turnFace ? { from: n0, to: this.normal } : null; this.normal = n0;
-    this.leap = { lh, rh, t: 0, gather: far ? 0.28 : 0.22, air: 0, from: this.pelvis.slice(), to: sol.p, handsFrom: { lh: this.limb.lh.p, rh: this.limb.rh.p }, feetFrom: { lf: this.limb.lf.p, rf: this.limb.rf.p } };
-    const dy = sol.p[1] - this.pelvis[1], g = 9.81, dist = Math.hypot(sol.p[0] - this.pelvis[0], sol.p[2] - this.pelvis[2]), apex = Math.max(0.15, dy + 0.18), vUp = Math.sqrt(2 * g * Math.max(0.15, apex));
-    let T = dy >= 0 ? vUp / g + Math.sqrt(Math.max(0, 2 * (apex - dy) / g)) : (vUp + Math.sqrt(vUp * vUp - 2 * g * dy)) / g, v = vUp;
-    if (dist / T > 6.5) { T = dist / 6.5; v = (dy + 0.5 * g * T * T) / T; }     // a long leap is a real arc, not a dart
-    this.leap.air = T; this.leap.vy = v; this.state = 'leap'; this.t = 0; this.lookAt = (far ? rh : lh).p;
+    const sol = this.solve({ lh: this.endOf('lh', lh), rh: this.endOf('rh', rh), lf: null, rf: null }), n1 = this.normal; this.normal = n0;
+    const to = add(add(sol.p, [0, 1, 0], 0.09), n1, 0.06), side = clamp(dot(sub(to, P), R), -4, 4), turned = !!turnFace;
+    // how far it can sink: the arms straight, the knees well bent
+    let sink = 0; const low = d => add(add(add(P, [0, -1, 0], d), R, -Math.sign(side) * Math.min(0.12, Math.abs(side) * 0.1)), n0, turned ? -0.05 : 0.05);
+    for (let d = 0.05; d <= 0.3; d += 0.05) { const q = low(d); if (['lh', 'rh'].some(k => len(sub(H[k].p, this.jointOf(k, q))) > ARM * 1.0) || ['lf', 'rf'].some(k => !H[k].free && q[1] - BODY.hipDown - H[k].p[1] < 0.36)) break; sink = d; }
+    const A = low(sink), feet = !H.lf.free || !H.rf.free, g = 9.81; let off = add(A, [0, 1, 0], 0.4), v = null, T = 0;
+    for (let i = 0; i < 4; i++) {
+      const dy = to[1] - off[1], dist = Math.hypot(to[0] - off[0], to[2] - off[2]), apex = Math.max(0.1, dy + (far ? 0.12 : 0.05)), vUp = Math.sqrt(2 * g * apex); let t = vUp / g + Math.sqrt(Math.max(0, 2 * (apex - dy) / g)), vy = vUp;
+      if (dist / t > 6.2) { t = dist / 6.2; vy = (dy + 0.5 * g * t * t) / t; }     // a long leap is a real arc, not a dart
+      T = t; v = [(to[0] - off[0]) / t, vy, (to[2] - off[2]) / t]; const l = len(v); let s = feet ? 0.5 : 0.3;
+      // off when the standing leg is straight
+      for (; s > 0.12; s -= 0.03) { const q = add(A, v, s / l); if (['lf', 'rf'].some(k => !H[k].free && len(sub(H[k].p, add(q, [0, -BODY.hipDown, 0]))) < LEG * 1.0) || !feet) break; } off = add(A, v, s / l);
+    }
+    const lead = turned ? 'rh' : Math.abs(side) > 0.6 ? (side > 0 ? 'rh' : 'lh') : lh.p[1] > rh.p[1] + 0.05 ? 'lh' : 'rh';
+    this.leap = { lh, rh, t: 0, lead, gather: far ? 0.22 : 0.19, drive: clamp(1.9 * len(sub(off, A)) / len(v), 0.12, 0.26), air: T, from: P, v0: (this.bodyV || [0, 0, 0]).slice(), low: A, off, v, to, n0, n1, turned, side, rel: {}, out: far && !turned ? 0.1 : 0.14, want: sol.p };
+    this.state = 'leap'; this.t = 0; this.moving = this.also = null; this.lookAt = (lead === 'lh' ? lh : rh).p; this.roll ||= 0; this.rollV = 0;
   }
   stepLeap(dt, input) {
-    const q = this.leap, H = this.limb; q.t += dt; this.effort = 1;
-    if (q.t < q.gather) { // sink onto the arms, knees in
-      const f = ease(q.t / q.gather); this.pelvis = add(q.from, [0, -1, 0], 0.14 * f); return;
+    const q = this.leap, H = this.limb, was = this.pelvis; q.t += dt; this.effort = 1; const R = this.right(), tA = q.gather, tB = tA + q.drive, sgn = Math.abs(q.side) > 0.5 ? Math.sign(q.side) : 0;
+    const herm = (a, va, b, vb, T, u) => { const u2 = u * u, u3 = u2 * u; return [0, 1, 2].map(i => (2 * u3 - 3 * u2 + 1) * a[i] + (u3 - 2 * u2 + u) * va[i] * T + (-2 * u3 + 3 * u2) * b[i] + (u3 - u2) * vb[i] * T); };
+    const ez = (a, b, u) => a + (b - a) * ease(clamp(u, 0, 1));
+    if (q.t < tB) {     // on the wall still: down, then up
+      if (q.t < tA) { const u = q.t / tA; this.pelvis = herm(q.from, q.v0.map(v => clamp(v, -1, 1)), q.low, [0, 0, 0], tA, u); this.roll = ez(this.roll, -sgn * 0.1, dt * 10); this.arch = ez(0, 0.1, u); }
+      else { const u = (q.t - tA) / q.drive; this.pelvis = herm(q.low, [0, 0, 0], q.off, q.v, q.drive, u); this.arch = ez(0.1, -0.12, u); this.roll = ez(-sgn * 0.1, sgn * 0.12, u); if (q.turned) this.face2(q, 0.22 * ease(u)); }
+      // the toes push till the leg's straight, then come away
+      for (const k of ['lf', 'rf']) { const L = H[k], J = this.jointOf(k, this.pelvis), v = sub(L.p, J), d = len(v); if (d > LEG * 0.995) { L.p = add(J, v, LEG * 0.995 / d); L.hold = null; L.free = true; } }
+      return;
     }
-    const f = Math.min(1, (q.t - q.gather) / q.air), T = f * q.air, from = add(q.from, [0, -0.14, 0]);
-    if (this.turn) { const e = ease(f), a0 = Math.atan2(this.turn.from[0], this.turn.from[2]), side = 1.2 * Math.sin(e * Math.PI), xx = this.turn.from[0] + (this.turn.to[0] - this.turn.from[0]) * e + this.turn.from[2] * side, zz = this.turn.from[2] + (this.turn.to[2] - this.turn.from[2]) * e - this.turn.from[0] * side, l = Math.hypot(xx, zz) || 1; this.normal = [xx / l, 0, zz / l]; }     // turning in the air to face it
-    this.pelvis = [from[0] + (q.to[0] - from[0]) * f, from[1] + q.vy * T - 4.905 * T * T + 0.14 * f, from[2] + (q.to[2] - from[2]) * f];
-    if (f > 0.8 && !this.turn) this.pelvis = this.offWall(this.pelvis);
-    for (const k of ['lh', 'rh']) { H[k].hold = null; H[k].f = 0; H[k].p = lerp3(q.handsFrom[k], endAt(k, q[k]), ease(clamp(f * 1.5, 0, 1))); }
-    for (const k of ['lf', 'rf']) { H[k].hold = null; H[k].free = true; H[k].p = lerp3(H[k].p, this.restEnd(k, this.pelvis), 1 - Math.exp(-dt * 7)); }
+    const f = Math.min(1, (q.t - tB) / q.air), T = f * q.air;
+    if (!q.flew) { q.flew = true; for (const k of LIMBS) { q.rel[k] = this.toBody(sub(H[k].p, this.pelvis)); H[k].hold = null; H[k].f = 0; if (!isHand(k)) H[k].free = true; } }
+    if (q.turned) this.face2(q, 0.22 + 0.78 * ease(clamp(f / 0.8, 0, 1))); else this.face2(q, ease(f));
+    this.pelvis = [q.off[0] + q.v[0] * T, q.off[1] + q.v[1] * T - 4.905 * T * T, q.off[2] + q.v[2] * T];
+    if (!q.turned) this.pelvis = add(this.pelvis, this.normal, q.out * Math.sin(f * Math.PI));      // (out from the wall on the way, clear of what stands out of it)
+    if (f > 0.7) this.pelvis = this.offWall(this.pelvis);
+    this.arch = f < 0.5 ? ez(-0.12, 0.05, f * 2) : ez(0.05, 0, f * 2 - 1); this.roll = f < 0.35 ? ez(sgn * 0.12, sgn * 0.26, f / 0.35) : ez(sgn * 0.26, -sgn * 0.1, (f - 0.35) / 0.65);      // (off it leaning into the way you're going; the legs catch up and go by)
+    const R2 = this.right(), F = [-this.normal[0], 0, -this.normal[2]];
+    for (const k of ['lh', 'rh']) {     // down past the chest, then out ahead to the hold
+      const s = isLeft(k) ? -1 : 1, first = k === q.lead, a = first ? 0.04 : 0.16, b = first ? 0.8 : 0.97, g = clamp((f - a) / (b - a), 0, 1), J = this.jointOf(k, this.pelvis, R2), tgt = this.endOf(k, q[k]);
+      const reach = (() => { const v = sub(tgt, J), d = len(v); return d > ARM * 0.97 ? add(J, v, ARM * 0.97 / d) : tgt; })(), r0 = add(this.pelvis, this.fromBody(q.rel[k])), mid = add(add(add(J, F, 0.3), R2, s * 0.06), [0, first ? 0.12 : -0.08, 0]);
+      const w = 1 - g, u = ease(g), wu = 1 - u; let p = [0, 1, 2].map(i => wu * wu * r0[i] + 2 * wu * u * mid[i] + u * u * reach[i]); void w; const v = sub(p, J), d = len(v); if (d > ARM * 0.985) p = add(J, v, ARM * 0.985 / d);
+      const o = outOf(q[k].face, p[0], p[2]); if (o < 0.07 && o > -0.5 && g < 1 && !q.turned) p = add(p, [q[k].face.n[0], 0, q[k].face.n[1]], 0.07 - o);      // (in front of the wall, not through it)
+      H[k].p = p; H[k].reach = g; }
+    for (const k of ['lf', 'rf']) {     // the leg that drove trails straight, the other comes up bent; both draw up and in to meet the wall
+      const s = isLeft(k) ? -1 : 1, drove = sgn ? s === -sgn : k[0] !== q.lead[0], J = this.jointOf(k, this.pelvis, R2), l = len(q.v), back = q.v.map(c => -c / l);
+      const A0 = drove ? add(add(J, back, LEG * 0.9), [0, -0.1, 0]) : add(add(add(J, [0, -1, 0], LEG * 0.56), F, 0.2), R2, s * 0.06), B0 = add(add(add(J, [0, -1, 0], LEG * (drove ? 0.8 : 0.66)), F, q.turned ? 0.3 : 0.12), R2, s * 0.05 + sgn * 0.12), w = ease(clamp((f - 0.4) / 0.45, 0, 1));
+      let p = lerp3(H[k].p, lerp3(A0, B0, w), 1 - Math.exp(-dt * 13)); p = add(p, sub(this.pelvis, was), Math.exp(-dt * 13)); const v = sub(p, J), d = len(v); if (d > LEG * 0.98) p = add(J, v, LEG * 0.98 / d);
+      const fc = q.lh.face, o = outOf(fc, p[0], p[2]); if (o < 0.2 && o > -0.4 && (!q.turned || f > 0.6)) p = add(p, [fc.n[0], 0, fc.n[1]], 0.2 - o); H[k].p = p; }
     if (f >= 1) {
       if (input.exhausted) { this.leapFaces = null; for (const k of ['lh', 'rh']) H[k].hold = q[k]; this.fall(input, true); return; }
-      for (const k of ['lh', 'rh']) { const L = H[k]; L.hold = q[k]; L.to = endAt(k, q[k]); L.p = L.to.slice(); L.from = L.p; L.f = 1; L.dur = 0; L.free = false; }
-      this.pelvis = q.to.slice(); this.state = 'hold'; this.leap = null; this.moving = null; this.caught = 1; this.face = q.lh.face; this.turnTo = null; this.leapFaces = null; if (this.turn) { this.normal = this.turn.to; this.turn = null; }
+      for (const k of ['lh', 'rh']) { const L = H[k]; L.hold = q[k]; L.to = this.endOf(k, q[k]); L.p = L.to.slice(); L.from = L.p; L.f = 1; L.dur = 0; L.free = false; L.reach = 0; }
+      const vy = q.v[1] - 9.81 * q.air, vs = dot([q.v[0], 0, q.v[2]], R2);
+      this.state = 'hold'; this.leap = null; this.moving = null; this.caught = 1; this.face = q.lh.face; this.turnTo = null; this.leapFaces = null; this.normal = q.n1;
+      if (!this.face.tower && q.lh.face !== q.rh.face) { const nf = this.faceOf(q.lh, q.rh); if (nf) this.face = nf; }
+      this.arch = 0; this.bodyV = [0, Math.min(-0.9, vy * 0.8), 0]; this.rollV = clamp(-vs * 0.62, -3, 3); this.hangFor = Math.abs(vs) > 1.2 ? 0.55 : 0.3; this.since = 0; this.cycle = 0; this.restY = null;
     }
   }
+  // (which side of an edge you're on, with a hand on each: the face whose hand is the near one's other)
+  faceOf(a, b) { return this.nearHand && this.sideFace ? (a.face === this.sideFace ? b.face : a.face) : null; }
+  face2(q, e) { const a0 = Math.atan2(q.n0[0], q.n0[2]), a1 = Math.atan2(q.n1[0], q.n1[2]); let d = a1 - a0; d = Math.atan2(Math.sin(d), Math.cos(d)); if (q.turned && Math.abs(d) > 2.6) d = Math.abs(d); const a = a0 + d * e; this.normal = [Math.sin(a), 0, Math.cos(a)]; }
+  toBody(v) { const R = this.right(), n = this.normal; return [dot(v, R), v[1], -dot(v, n)]; }
+  fromBody(b) { const R = this.right(), n = this.normal; return [R[0] * b[0] - n[0] * b[2], b[1], R[2] * b[0] - n[2] * b[2]]; }
 
   // ---- top-out: over the parapet onto whatever's up there
   startTop() {
@@ -407,7 +508,7 @@ export class Climber {
     const lead = this.limb.rf.p[1] >= this.limb.lf.p[1] ? 'rf' : 'lf', trail = lead === 'rf' ? 'lf' : 'rf', R = this.right(), s = lead === 'lf' ? -1 : 1;
     // where the leading foot lands: just in from the edge, on whatever's there (a parapet's top, or the roof)
     const plantXZ = [c[0] - n[0] * 0.2 + R[0] * s * 0.13, c[2] - n[1] * 0.2 + R[2] * s * 0.13], plantY = Math.max(W.groundAt(plantXZ[0], plantXZ[1], y + 0.2).h, y - 0.1);
-    this.topOut = { t: 0, dur: 2.3, from: this.pelvis.slice(), stand: [stand[0], g, stand[2]], edge: c, y, n, lead, trail, plant: [plantXZ[0], plantY + BODY.ankle, plantXZ[1]], feet: { lf: this.limb.lf.p.slice(), rf: this.limb.rf.p.slice() }, hands: { lh: this.limb.lh.p.slice(), rh: this.limb.rh.p.slice() } };
+    this.topOut = { t: 0, dur: 1.95, from: this.pelvis.slice(), stand: [stand[0], g, stand[2]], edge: c, y, n, lead, trail, plant: [plantXZ[0], plantY + BODY.ankle, plantXZ[1]], feet: { lf: this.limb.lf.p.slice(), rf: this.limb.rf.p.slice() }, hands: { lh: this.limb.lh.p.slice(), rh: this.limb.rh.p.slice() } };
     this.state = 'top'; return true;
   }
   // A mantle, the way a person does it: arms press the hips up to the edge; the leading foot comes
@@ -456,24 +557,31 @@ export class Climber {
   // side: palm on this face at the edge, fingers curled round it (from the far side, the fingers would have to point back at the body).
   gripHold(k, h) {
     if (!h || h.kind !== 'corner' || k !== this.nearHand || h.face !== this.sideFace || this.face?.tower) return h || null;
-    if (h.twin === undefined) { const f = this.face, A = h.a > h.face.w / 2 ? 0.05 : f.w - 0.05; let t = null; holdsNear(this.world, f, A, h.y, 0.1, 0.02, q => { if (q.kind === 'corner') t = q; }); h.twin = t; }
+    if (h.twin === undefined) { const f = this.face, A = h.a > h.face.w / 2 ? 0.05 : f.w - 0.05; let t = null; holdsNear(this.world, f, A, h.y, 0.1, 0.02, q => { if (q.kind === 'corner') t = q; }); h.twin = t && this.real(t); }
     return h.twin || h;
   }
   pose() {
     const R = this.right(), f = [-this.normal[0], 0, -this.normal[2]], { lh, rh, lf, rf } = this.limb;
     const hc = lerp3(lh.p, rh.p, 0.5);
     // the spine leans in toward the hands; shoulders tilt with them
-    const toHands = sub(hc, this.pelvis), lean = this.state === 'top' ? this.topOut.lean ?? 0 : clamp(dot(toHands, f) / Math.max(0.3, toHands[1]), -0.5, 0.5);
+    const toHands = sub(hc, this.pelvis), lean = this.state === 'top' ? this.topOut.lean ?? 0 : this.state === 'leap' ? (this.arch || 0) : this.edgeTurn() ? -EDGE_BACK : clamp(dot(toHands, f) / Math.max(0.3, toHands[1]), -0.5, 0.5);
     let up = [f[0] * lean, 1, f[2] * lean]; const ul = len(up); up = [up[0] / ul, up[1] / ul, up[2] / ul];
     const limbs = {};
-    for (const k of LIMBS) { const L = this.limb[k]; limbs[k] = { p: L.p.slice(), n: L.hold ? [L.hold.n[0], 0, L.hold.n[1]] : null, grip: L.hold && L.f >= 0.85 ? 1 : L.hold ? (L.f - 0.5) * 2 : 0, moving: this.moving === k, kind: L.hold?.kind || null, hold: this.gripHold(k, L.hold) }; if (limbs[k].grip < 0) limbs[k].grip = 0; }
+    for (const k of LIMBS) { const L = this.limb[k]; limbs[k] = { p: L.p.slice(), n: L.hold ? [L.hold.n[0], 0, L.hold.n[1]] : null, grip: L.hold && L.f >= 0.85 ? 1 : L.hold ? (L.f - 0.5) * 2 : 0, moving: this.inAir(k), kind: L.hold?.kind || null, hold: this.gripHold(k, L.hold) }; if (limbs[k].grip < 0) limbs[k].grip = 0;
+      const h = L.hold; if (!isHand(k) && h && h.kind !== 'ground' && !h.face.tower && this.state !== 'leap') {      // the boot on its toe: as the leg above it straightens, the heel comes up
+        const T = toeOf(h), J = this.jointOf(k, this.pelvis, R), st = clamp((len(sub(L.p, J)) / LEG - 0.8) / 0.2, 0, 1) * 0.3, c = Math.cos(st), q = this.inAir(k) || this.state === 'mount' ? ease(clamp((L.f - 0.55) / 0.45, 0, 1)) : 1; void c;
+        limbs[k].toe = T; limbs[k].toeK = q; limbs[k].ledge = !!h.felt?.ledge; limbs[k].heel = st * q; } }
     // a hand on its way to a hold swings out round the shoulder, never in past it: in a straight line from a low hold to a high one it would
     // brush the shoulder and fold the arm flat (an elbow past 150°); it keeps an arm's bent length off it, out to its own side (not back off the wall:
     // that's behind the body)
     if (this.state === 'hold') for (const k of ['lh', 'rh']) { const L = limbs[k]; if (!L.moving || L.grip >= 1) continue; const J = this.jointOf(k, this.pelvis, R), v = sub(L.p, J), d = len(v), MIN = 0.42;
       if (d < MIN) { const side = isLeft(k) ? -1 : 1, out = d > 1e-4 ? v.map(c => c / d) : [R[0] * side, 0, R[2] * side], dir = add(add(out, R, side * 0.6), f, 0.35), dl = len(dir); L.p = add(J, dir, MIN / dl); } }
-    return { state: this.state, pelvis: this.pelvis.slice(), right: R, up, forward: f, tilt: clamp((rh.p[1] - lh.p[1]) * 0.22, -0.3, 0.3), hipTilt: clamp((rf.p[1] - lf.p[1]) * 0.18, -0.25, 0.25), lookAt: this.lookAt || null, limbs };
+    this._shown = { lh: limbs.lh.p, rh: limbs.rh.p, lf: limbs.lf.p, rf: limbs.rf.p };
+    return { state: this.state, pelvis: this.pelvis.slice(), right: R, up, forward: f, roll: this.roll || 0, twist: this.twistOf(), tilt: clamp((lh.p[1] - rh.p[1]) * 0.22, -0.3, 0.3), hipTilt: clamp((lf.p[1] - rf.p[1]) * 0.18, -0.25, 0.25), lookAt: this.lookAt || null, limbs };
   }
+  // the chest turned with the arm that's reaching (+: the right shoulder forward)
+  twistOf() { if (this.state === 'leap') { const a = this.limb.rh.reach || 0, b = this.limb.lh.reach || 0; return clamp((Math.sin(a * Math.PI) - Math.sin(b * Math.PI)) * 0.3, -0.3, 0.3); }
+    const L = this.moving && isHand(this.moving) ? this.limb[this.moving] : null; return L ? (isLeft(L.k) ? -1 : 1) * 0.22 * Math.sin(L.f * Math.PI) : 0; }
   get feet() { return [this.pelvis[0], this.pelvis[1] - BODY.hipHeight, this.pelvis[2]]; }
   get facing() { return Math.atan2(-this.normal[0], -this.normal[2]); }
 }

@@ -1,0 +1,81 @@
+<!doctype html><meta charset="utf-8"><title>climb</title>
+<!-- The player's own body climbing one real town building (its drawn mesh, its real holds), filmed as a strip of moments from chosen views.
+     ?do=mount|up|hold|down|top|leapup|leapside|leapback|ladder &pick=<corner> &n=10 &every=0.1 &views=side,back &zoom=1 &from=<m up before filming> &tw= &th= &w=<weapon> -->
+<base href="/">
+<script type="importmap">{ "imports": { "three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/addons/" } }</script>
+<style>html,body{margin:0;background:#8d949b;overflow:hidden}canvas{display:block}</style>
+<script type="module">
+import * as THREE from 'three';
+import { loadAdventurer } from './js/player/adventurer.js';
+import { makePlanet } from './js/gen/planet.js';
+import { HOMEWORLD } from './js/core/address.js';
+import { seedFromHex } from './js/core/hash.js';
+import { loadSurfaces, materials } from './js/render/materials.js';
+import { MeshBuilder } from './js/render/meshbuilder.js';
+import { getSettlement } from './js/gen/settlement.js';
+import { buildingPlan } from './js/gen/building.js';
+import { buildBuilding } from './js/render/building-mesh.js';
+import { buildingFrame } from './js/render/settlement-mesh.js';
+import { CollisionWorld } from './js/player/collision.js';
+import { Climber } from './js/player/climber.js';
+import { Controller } from './js/player/controller.js';
+import { SurfaceProbe } from './js/render/probe.js';
+import { facesNear, aOf } from './js/gen/holds.js';
+import { laddersIn } from './js/gen/climb.js';
+import { ladderMesh } from './js/render/settlement-mesh.js';
+import { PipeView } from './js/render/pipes.js';
+const q = new URLSearchParams(location.search), num = (k, d) => q.has(k) ? +q.get(k) : d;
+try {
+  await loadSurfaces(); const planet = makePlanet(seedFromHex('00c0ffee00b0a7e5'), HOMEWORLD), s = getSettlement(planet, 0, 0), W = new CollisionWorld(planet, s, () => true); W.flora = false; if (q.get('form') === '0') { W.formDef = () => null; }
+  const toB = (b, lx, lz) => s.toWorld(b.O[0] + b.ex[0] * lx + b.ez[0] * lz, b.O[1] + b.ex[1] * lx + b.ez[1] * lz);
+  // the corners that can be taken in this town
+  const K = []; for (const b of s.buildings) { const pl = W.colliders(b).plan, [cx, cz] = toB(b, pl.w / 2, pl.d / 2), fl = []; facesNear(W, cx, W.baseOf(b) + 2, cz, Math.max(pl.w, pl.d) / 2 + 2, f => { if (f.town === b) fl.push(f); });
+    for (const f of fl) for (const a of [0.6, f.w - 0.6]) { const p = [f.o[0] + f.t[0] * a + f.n[0] * 0.45, 0, f.o[1] + f.t[1] * a + f.n[1] * 0.45]; p[1] = W.groundAt(p[0], p[2], f.y0 + 1).h; if (f.y1 - f.y0 < 5 || Math.abs(p[1] - f.y0) > 0.4) continue; if (Climber.grab(W, p[0], p[1], p[2], -f.n[0], -f.n[1])) K.push({ f, b, p, fx: -f.n[0], fz: -f.n[1], h: f.y1 - f.y0, a }); } if (K.length > 160) break; }
+  const LAD = q.get('do') === 'ladder' ? laddersIn(planet, s)[num('pick', 0)] : null;
+  const k = LAD ? { p: LAD.foot.slice(), fx: Math.sin(LAD.facing), fz: Math.cos(LAD.facing), a: 0, f: { n: [-Math.sin(LAD.facing), -Math.cos(LAD.facing)], t: [Math.cos(LAD.facing), -Math.sin(LAD.facing)], w: 8 } } : K[num('pick', 0) % K.length], f = k.f, O = k.p.slice(), toR = (x, y, z) => [x - O[0], y - O[1], z - O[2]], fromR = (x, y, z) => [x + O[0], y + O[1], z + O[2]];
+  window.BOOTH = { corners: K.length, list: K.slice(0, 60).map((c, i) => `${i}:${c.b.type} ${c.h.toFixed(0)}m${c.f.formed ? ' formed' : ''}`) };
+  const N = num('n', 10), views = (q.get('views') || 'side,back').split(','), tw = num('tw', 190), th = num('th', 300), every = num('every', 0.1), zoom = num('zoom', 1);
+  const R = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); R.setPixelRatio(1); R.setSize(N * tw, views.length * th); R.toneMapping = THREE.ACESFilmicToneMapping; R.setScissorTest(true); R.autoClear = false; R.shadowMap.enabled = true; document.body.append(R.domElement);
+  const S = new THREE.Scene(); S.background = new THREE.Color(0x9fb0be); S.add(new THREE.HemisphereLight(0xe4ecf4, 0x6a625a, 1.7));
+  const nrm = new THREE.Vector3(f.n[0], 0, f.n[1]), tan = new THREE.Vector3(f.t[0], 0, f.t[1]), edge = k.a < f.w / 2 ? -1 : 1, sun = new THREE.DirectionalLight(0xfff2dc, 2.8);
+  sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); Object.assign(sun.shadow.camera, { left: -9, right: 9, top: 14, bottom: -6, far: 60 }); sun.shadow.bias = -0.0004; S.add(sun, sun.target); sun.position.copy(nrm).multiplyScalar(14).addScaledVector(tan, edge * 6).add(new THREE.Vector3(0, 22, 0)); sun.target.position.set(0, 4, 0);
+  const town = new THREE.Group(); S.add(town); town.position.set(s.cx - O[0], -O[1], s.cz - O[2]);
+  for (const b of s.buildings) { const pl = W.colliders(b).plan, [cx, cz] = toB(b, pl.w / 2, pl.d / 2); if (Math.hypot(cx - O[0], cz - O[2]) > num('near', 34)) continue; const mb = new MeshBuilder(); buildBuilding(mb, buildingPlan(planet, s, b), b, buildingFrame(s, b), q.get('form') === '0' ? null : planet, 'shell'); if (LAD && b.key === LAD.b) ladderMesh(mb, LAD, buildingFrame(s, b), materials()); const made = mb.build(); if (made.length) town.add(...made); }
+  const pipes = new PipeView(), pg = new THREE.Group(); pg.position.set(-O[0], -O[1], -O[2]); pg.add(pipes.group); S.add(pg); pipes.update(W, ...O);
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(60, 48).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x777b7c, roughness: 1 })); ground.receiveShadow = true; S.add(ground);
+  S.updateMatrixWorld(true);
+  const A = await loadAdventurer('./assets/soldier.glb', null); A.planet = planet; S.add(A.object); A.setWorld(new SurfaceProbe(() => [town]), fromR, toR); if (q.get('w')) A.setHeld(q.get('w'));
+  for (let i = 0; i < 20; i++) A.update(1 / 60, 0, true);
+  if (q.has('tops')) {      // every corner near, climbed with what's really drawn felt for, and where each one ends
+    const out = {}; let sum = 0, n = 0, worst = 0; for (const c of K.slice(num('a', 0), num('b', 60))) { if (Math.hypot(c.p[0] - O[0], c.p[2] - O[2]) > 30) continue; const m = Climber.grab(W, ...c.p, c.fx, c.fz); if (!m) continue; let bl = 0; const y = Math.atan2(c.fx, c.fz);
+      for (let t = 0; t < 40 && !m.done && m.state !== 'top' && bl < 15; t += 1 / 30) { const t0 = performance.now(); m.step(1 / 30, { fwd: 1, right: 0, yaw: y }); const d = performance.now() - t0; sum += d; n++; worst = Math.max(worst, d); bl = m.blocked ? bl + 1 : 0; }
+      const tp = ['lh', 'rh'].filter(h => m.limb[h].hold?.kind === 'top').length, r = m.state === 'top' ? 'over' : `${tp} on top ${(c.f.y1 - Math.max(m.limb.lh.hold?.y, m.limb.rh.hold?.y)).toFixed(2)} short`; (out[`${c.b.type} ${c.h.toFixed(1)}`] ??= {})[r] = (out[`${c.b.type} ${c.h.toFixed(1)}`][r] || 0) + 1; }
+    window.BOOTH.log = [JSON.stringify(out), `step mean ${(sum / n).toFixed(2)} ms, worst ${worst.toFixed(1)}`]; R.setSize(64, 64); document.title = 'READY'; throw 0; }
+  if (q.has('seek')) { const out = []; K.forEach((c, i) => { if (out.length > 5) return; const m = Climber.grab(W, ...c.p, c.fx, c.fz), y = Math.atan2(c.fx, c.fz); if (!m) return; for (let t = 0; t < 5; t += 1 / 30) m.step(1 / 30, { fwd: t < 4 ? 1 : 0, right: 0, yaw: y }); if (m.state !== 'hold' || m.done) return; const a = m.leapBack() ? 'back' : '', b2 = m.leapAcross(m.right(), 1) || m.leapAcross(m.right(), -1) ? 'across' : ''; if (a || (b2 && out.length < 3)) out.push(i + ':' + a + b2); }); window.BOOTH.log = out; R.setSize(64, 64); document.title = 'READY'; throw 0; }
+  // the climb
+  const yaw = Math.atan2(k.fx, k.fz), up = { fwd: 1, right: 0, yaw, run: q.has('run') }, rest = { fwd: 0, right: 0, yaw }, down = { fwd: -1, right: 0, yaw }, what = q.get('do') || 'up', dt = 1 / 60;
+  const C = new Controller(W, O.slice()); C.facing = yaw; const what0 = q.get('do') || 'up'; let cl = null; const take = () => { cl = C.mode === 'wall' ? C.wall : null; };
+  if (what0 === 'ladder') { C.grabLadder(LAD); } else { C.mode = 'wall'; C.wall = Climber.grab(W, ...O, k.fx, k.fz); } take(); let input = () => up; const run = (inp, cond, most = 60) => { for (let t = 0; t < most && !cond(t); t += dt) { C.step(dt, inp); take(); drive(); if (C.mode === 'walk') break; } };
+  const rig = A.rig; let worst = 0; const trace = [], jw = n => { let o = null; A.object.traverse(b => { if (!o && b.isBone && b.name === n) o = b; }); return o; }, J = Object.fromEntries(['pelvis', 'spine_03', 'head', 'hand_l', 'hand_r', 'foot_l', 'foot_r', 'ball_l', 'ball_r', 'lowerarm_l', 'lowerarm_r', 'calf_l', 'calf_r', 'upperarm_l', 'upperarm_r', 'thigh_l', 'thigh_r'].map(n => [n, jw(n)]));
+  const drive = () => { const P = cl ? cl.pose() : C.movePose; A.object.position.set(...toR(...C.pos)); A.object.rotation.set(0, C.facing, 0); A.update(dt, 0, false, { moving: true, lean: 0 }); if (P) A.climb(P, toR, { dt }); A.object.updateMatrixWorld(true); const v = new THREE.Vector3(), r = { t: trace.length * dt, s: cl ? cl.state : C.mode, m: cl?.moving || '' }; for (const n in J) r[n] = J[n].getWorldPosition(v).toArray().map(c => +c.toFixed(4)); r.miss = +(rig.miss || 0).toFixed(3); for (const h of P ? ['l', 'r'] : []) { const L = P.limbs[h + 'h'], w = J['hand_' + h].getWorldPosition(v), pl = new THREE.Vector3(...toR(...L.p)); if (L.grip >= 1 && !L.moving) { const d = w.clone().sub(pl); r['w' + h] = [d.dot(new THREE.Vector3(...P.right)), d.y, d.dot(new THREE.Vector3(...P.forward))].map(c => +c.toFixed(3)); } } if (P) r.k = Object.fromEntries(Object.entries(P.limbs).map(([q2, L]) => [q2, (L.kind || '-') + (L.hold?.felt?.ledge || L.ledge ? '*' : '')])); trace.push(r); last = P || last; return last; }; let last = null;
+  const high = num('from', what === 'mount' || what === 'ladder' ? 0 : 3.2);
+  if (high) { run(up, () => C.pos[1] > O[1] + high); run(rest, t => t > 0.6); }
+  let j = 0;
+  if (what === 'up' || what === 'mount' || what === 'ladder') input = () => up; else if (what === 'hold') input = () => rest; else if (what === 'down') input = () => down;
+  else if (what === 'top') { run(up, () => !cl || cl.state === 'top' || cl.form || cl.limb.lh.hold?.kind === 'top' || cl.limb.rh.hold?.kind === 'top'); input = () => up; }
+  else if (what === 'leapup') input = () => ({ ...rest, fwd: j < 2 ? 1 : 0, jump: j++ < 2 });
+  else if (what === 'leapside') { const L = cl.leapAcross(cl.right(), 1) ? 1 : cl.leapAcross(cl.right(), -1) ? -1 : 0; window.BOOTH.leap = L; const cr = [-Math.cos(yaw), 0, Math.sin(yaw)], rr = cl.right(), sg = cr[0] * rr[0] + cr[2] * rr[2] >= -0.2 ? 1 : -1; input = () => ({ ...rest, right: j < 2 ? L * sg : 0, jump: j++ < 2 }); }
+  else if (what === 'leapback') input = () => ({ ...rest, fwd: j < 2 ? -1 : 0, jump: j++ < 2 });
+  const cam = new THREE.PerspectiveCamera(num('fov', 40), tw / th, 0.05, 200), log = []; trace.length = 0; const D = { side: [-2.7, 0.35, 0.9], far: [2.7, 0.35, 0.9], back: [0.3, 0.5, 3.0], q: [-2.0, 0.8, 2.2], wide: [-2.5, 0.8, 6], low: [-1.2, -1.6, 2.2], hands: [-0.7, 1.25, 0.9], feet: [-1.0, -0.55, 1.0], over: [-3.4, 2.2, 3.6], game: [-0.45, 1.6, 4.0] };
+  let P = drive(); const fix = q.has('fix') ? P.pelvis.slice() : null;
+  for (let i = 0; i < N; i++) {
+    S.updateMatrixWorld(true); const at = new THREE.Vector3(...toR(...(fix || P.pelvis)));
+    views.forEach((v, row) => { const d = D[v], y = (views.length - 1 - row) * th, e = edge * (Math.sign(new THREE.Vector3(...P.right).dot(tan)) || 1);      // (side: from past the corner's edge, where nothing's in the way)
+      cam.position.copy(at).addScaledVector(tan, -d[0] * edge * zoom).addScaledVector(nrm, d[2] * zoom).add(new THREE.Vector3(0, d[1] * zoom, 0)); if (fix) cam.position.y += num('lift', 0); cam.lookAt(at.x, at.y + (v === 'hands' ? 0.85 : v === 'feet' ? -0.75 : 0.2) + (fix ? num('lift', 0) : 0), at.z); void e;
+      R.setViewport(i * tw, y, tw, th); R.setScissor(i * tw, y, tw, th); R.clear(); R.render(S, cam); });
+    log.push(`${(i * every).toFixed(2)} ${cl ? (cl.form ? 'form ' : '') + cl.state + (cl.moving ? ':' + cl.moving : '') + (cl.blocked ? ' ' + cl.blocked : '') : C.mode}`);
+    for (let m = 0; m < Math.round(every / dt); m++) { C.step(dt, C.mode === 'walk' ? { ...rest, fwd: 0 } : input()); take(); P = drive(); }
+  }
+  window.BOOTH.log = log; window.BOOTH.trace = trace; window.BOOTH.holds = P.limbs && Object.fromEntries(Object.entries(P.limbs).map(([n, L]) => [n, L.kind])); document.title = 'READY';
+} catch (e) { if (e) document.title = 'ERROR ' + e.message; console.error(e); }
+</script>

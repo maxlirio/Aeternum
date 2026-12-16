@@ -3,6 +3,8 @@
 // once it has loaded. Walking and running are the body's own recorded clips, blended by speed and kept in step with
 // it; sitting, lying and swimming are put on the skeleton directly; on a wall every joint comes from the climber
 // (player/limbik.js) and the hands from what they're holding (player/grasp.js, player/handhold.js).
+import { Climber } from './climber.js';
+import { feeler } from './handhold.js';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { captureRest, applyClimbPose, solveLimb } from './limbik.js';
@@ -221,7 +223,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
   const api = {
     object: root, rig, isPlaceholder: false,
     // world hooks for the hands: what to probe, and how to get from render space back to the world
-    setWorld(probe, fromRender) { rig.probe = probe; rig.fromRender = fromRender; },
+    setWorld(probe, fromRender, toRender) { rig.probe = probe; rig.fromRender = fromRender; if (probe && toRender) Climber.feel = feeler(probe, toRender, fromRender); },      // (toRender: and the climber plans on what's really there)
     // the ground and the walls, for the takes to stop against (player/contact.js): { floor(x, y, z), solid(x, y, z) } in render space
     setContact(q) { contactQ = q; },
     // on a wall, over a ledge, a stone, a vault: the IK puts every joint (player/limbik.js); the hands are on what you're climbing, so what

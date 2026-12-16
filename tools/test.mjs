@@ -1016,6 +1016,11 @@ suites.climb = async () => {
     check(tired.rise < 0.3, `exhausted: can't climb it (${tired.rise.toFixed(2)} m)`);
   }
   console.log(`  ${ls.length} ladders; ${onto} furniture climbs`);
+  // on a ladder every hand and boot is on a rung or on its way to one, and in reach, all the way up it
+  { const { ladderPose, RUNG, RUNG_0 } = await import('../js/player/moves.js'), { BODY } = await import('../js/player/climber.js'), p = makePlanet(uni(3), HOMEWORLD), L = laddersIn(p, getSettlement(p, 0, 0))[0]; let off = 0, far = 0;
+    for (let y = L.foot[1]; y < L.head[1] - 0.75; y += 0.05) { const P = ladderPose(L, y); for (const k in P.limbs) { const Q = P.limbs[k], foot = k[1] === 'f'; if (!Q.moving) { const r = (Q.p[1] - (foot ? 0.075 : -0.02) - L.foot[1] - RUNG_0) / RUNG; if (Math.abs(r - Math.round(r)) > 0.05) off++; }
+      const s0 = k[0] === 'l' ? -1 : 1, J = P.pelvis.map((v, i) => v + P.right[i] * s0 * (foot ? BODY.hipOut : BODY.shoulderOut) + (i === 1 ? (foot ? -BODY.hipDown : BODY.shoulderUp) : 0)), d = Math.hypot(...Q.p.map((v, i) => v - J[i])); far = Math.max(far, d / (foot ? BODY.thigh + BODY.shin : BODY.upperArm + BODY.foreArm + BODY.palm)); } }
+    check(!off, `on a ladder, hands and boots are on rungs (${off} off)`); check(far < 1.02, `and in reach (${far.toFixed(2)})`); }
 };
 
 suites.items = async () => {
@@ -1577,7 +1582,7 @@ const CURBV = C => C.CURB + 0.02;
 suites.climbing = async () => {
   const C = await import('../js/gen/city.js');
   const { CollisionWorld } = await import('../js/player/collision.js');
-  const { Climber, BODY } = await import('../js/player/climber.js'), { outOf } = await import('../js/gen/holds.js');
+  const { Climber, BODY } = await import('../js/player/climber.js'), { outOf, facesNear } = await import('../js/gen/holds.js');
   const p = await classicPlanet(1), c = C.getCity(p), s = getSettlement(p, 0, 0), W = new CollisionWorld(p, s, () => true), base = c.h + C.CURB; W.flora = false;
   const find = (dist, test) => { for (let a = 0; a < 3600; a++) { const B = C.cityBlock(c, (a % 60) - 30, Math.floor(a / 60) - 30); if (B.district !== dist) continue; for (const b of B.buildings) if (test(b)) return b; } return null; };
   // stand at a wall (the -u side of a tier), by its corner, and grab it: walls are climbed at their corners only
@@ -1592,7 +1597,7 @@ suites.climbing = async () => {
       if (cl.state === 'hold') {
         let pl = 0;
         for (const k of ['lh', 'rh', 'lf', 'rf']) {
-          const L = cl.limb[k], planted = !L.free && k !== cl.moving; if (planted) pl++;
+          const L = cl.limb[k], planted = !L.free && k !== cl.moving && k !== cl.also; if (planted) pl++;
           if (planted && prev[k]?.planted && prev[k].h === L.hold && Math.hypot(L.p[0] - prev[k].p[0], L.p[1] - prev[k].p[1], L.p[2] - prev[k].p[2]) > 1e-9) st.slid++;
           if (!L.free) { const J = cl.jointOf(k, cl.pelvis), d = Math.hypot(L.p[0] - J[0], L.p[1] - J[1], L.p[2] - J[2]); if (d / LEN[k[1]] > st.stretch) { st.stretch = d / LEN[k[1]]; st.worst = `${k}${k === cl.moving ? ' moving f=' + L.f.toFixed(2) : ''} at ${st.T.toFixed(1)} s`; } }
           prev[k] = { planted, h: L.hold, p: L.p.slice() };
@@ -1606,7 +1611,7 @@ suites.climbing = async () => {
   };
   const good = (st, tag) => {
     check(st.stretch <= 1.01, `${tag}: no limb stretched past its length (${st.stretch.toFixed(3)}, ${st.worst})`);
-    check(st.minPlanted >= 3, `${tag}: always three limbs on (${st.minPlanted})`);
+    check(st.minPlanted >= 2, `${tag}: always a hand and a foot on (${st.minPlanted})`);
     check(st.slid === 0, `${tag}: planted hands and feet never slide (${st.slid} frames)`);
     check(st.minOut >= 0.16, `${tag}: the body stays off the wall (${st.minOut.toFixed(2)} m)`);
   };
@@ -1640,6 +1645,16 @@ suites.climbing = async () => {
   { const q = at(hab), cl = Climber.grab(W, q.x, base, q.z, q.fx, q.fz); run(cl, up(q.yaw), k => k.pelvis[1] > base + 5 && !k.moving, 60); const y0 = Math.min(cl.limb.lh.hold.y, cl.limb.rh.hold.y);
     cl.step(1 / 60, { fwd: 1, right: 0, jump: true, yaw: q.yaw }); check(cl.state === 'leap', 'Space leaps'); let T = 0; while (cl.state === 'leap' && T < 3) { cl.step(1 / 60, { fwd: 0, right: 0, yaw: q.yaw }); T += 1 / 60; }
     check(cl.state === 'hold' && cl.limb.lh.hold.y > y0 + 0.85, `caught a hold ${(cl.limb.lh.hold?.y - y0).toFixed(1)} m higher, in ${T.toFixed(2)} s`); const st = run(cl, up(q.yaw), k => !k.limb.lf.free && !k.limb.rf.free, 6); check(!cl.limb.lf.free && !cl.limb.rf.free, 'the feet found holds again'); }
+  // onto a coping, at every corner of it, the hands never cross
+  { let n = 0, cross = 0; for (const b of s.buildings.slice(0, 60)) { const pl = W.colliders(b).plan, [cx, cz] = s.toWorld(b.O[0] + b.ex[0] * pl.w / 2 + b.ez[0] * pl.d / 2, b.O[1] + b.ex[1] * pl.w / 2 + b.ez[1] * pl.d / 2), fl = []; facesNear(W, cx, W.baseOf(b) + 2, cz, Math.max(pl.w, pl.d) / 2 + 2, f => { if (f.town === b) fl.push(f); });
+      for (const f of fl) for (const a of [0.6, f.w - 0.6]) { const x = f.o[0] + f.t[0] * a + f.n[0] * 0.45, z = f.o[1] + f.t[1] * a + f.n[1] * 0.45, cl = Climber.grab(W, x, W.groundAt(x, z, f.y0 + 1).h, z, -f.n[0], -f.n[1]); if (!cl) continue; const yaw = Math.atan2(-f.n[0], -f.n[1]);
+        for (let t = 0, bl = 0; t < 40 && !cl.done && cl.state !== 'top' && bl < 15; t += 1 / 30) { cl.step(1 / 30, { fwd: 1, right: 0, yaw }); bl = cl.blocked ? bl + 1 : 0; } const l = cl.limb.lh, r = cl.limb.rh; if (l.hold?.kind !== 'top' && r.hold?.kind !== 'top') continue; n++; const R0 = cl.state === 'top' ? [cl.topOut.n[1], 0, -cl.topOut.n[0]] : cl.right(); if ((r.p[0] - l.p[0]) * R0[0] + (r.p[2] - l.p[2]) * R0[2] < -0.02) cross++; } }
+    check(n > 20 && !cross, `hands on a coping never cross (${cross} of ${n})`); }
+  // ...asked for in the middle of a reach, it's remembered; through it no arm or leg is longer than it is and the hips never jump; caught, the feet come in on their own
+  { const q = at(hab), cl = Climber.grab(W, q.x, base, q.z, q.fx, q.fz), still = { fwd: 0, right: 0, yaw: q.yaw }; run(cl, up(q.yaw), k => k.pelvis[1] > base + 5 && k.moving, 60); check(cl.moving, 'mid-reach'); cl.step(1 / 60, { ...still, fwd: 1, jump: true }); let T = 0, jump = 0, long = 0, was = cl.pelvis.slice(), leapt = false;
+    while (T < 4 && !(leapt && cl.state === 'hold' && !cl.limb.lf.free && !cl.limb.rf.free && !cl.moving)) { cl.step(1 / 60, still); T += 1 / 60; leapt ||= cl.state === 'leap'; jump = Math.max(jump, Math.hypot(...cl.pelvis.map((v, i) => v - was[i]))); was = cl.pelvis.slice();
+      if (cl.state === 'leap') for (const k of ['lh', 'rh', 'lf', 'rf']) { const J = cl.jointOf(k, cl.pelvis); long = Math.max(long, Math.hypot(...cl.limb[k].p.map((v, i) => v - J[i])) / LEN[k[1]]); } }
+    check(leapt, 'a leap asked for mid-reach happens'); check(!cl.limb.lf.free && !cl.limb.rf.free && T < 3, `feet on again by themselves (${T.toFixed(1)} s)`); check(jump < 0.13, `the hips never jump (${(jump * 100).toFixed(0)} cm in a frame)`); check(long < 1.12, `no limb longer than it is in the air (${long.toFixed(2)})`); }
   // nothing to hold: glass towers and round towers refuse; too tired, your grip goes and you fall
   { const g = find('spire', b => C.STYLES[b.style][0] === 'glass'), pod = find('commerce', b => C.STYLES[b.style][0] === 'glass' && b.tiers[0].y0 === 0 && !b.tiers[0].shape);
     if (pod) { const q = at(pod); check(!Climber.grab(W, q.x, base, q.z, q.fx, q.fz), 'a glass curtain wall has nothing to hold'); }

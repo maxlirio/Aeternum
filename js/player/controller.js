@@ -12,8 +12,8 @@
 // Every surface comes from the collision world's logical data, never from meshes.
 import { underfoot } from '../gen/underfoot.js';
 import { riverAt } from '../gen/rivers.js';
-import { Climber } from './climber.js';
-import { mantlePose, vaultPose, RockClimb, FormClimb } from './moves.js';
+import { Climber, BODY } from './climber.js';
+import { mantlePose, vaultPose, ladderPose, RUNG, RockClimb, FormClimb } from './moves.js';
 export const GRAVITY = 9.81;
 // a jog, a sprint (the speeds the recorded gaits cover: player/adventurer.js GAITS), and a jump that's a person's: about 0.75 m at its height
 const WALK = 3.4, RUN = 7.0, JUMP = 3.85, MAX_SLOPE = 1.1; // rise/run ≈ 48°
@@ -38,7 +38,7 @@ export class Controller {
   // Grab a ladder (gen/climb.js record). From below or from the roof.
   grabLadder(l) {
     const fromTop = this.pos[1] > l.foot[1] + 1.5;
-    this.mode = 'ladder'; this.ladder = l; this.vel = [0, 0, 0]; this.facing = l.facing;
+    this.ladT = 0; this.ladFrom = this.pos.slice(); this.ladDir = 0; this.mode = 'ladder'; this.ladder = l; this.vel = [0, 0, 0]; this.facing = l.facing;
     this.pos = [l.head[0], fromTop ? l.head[1] - 1.2 : Math.max(l.foot[1], this.pos[1]), l.head[2]];
   }
   // Sit or lie at a spot (world position, facing); getting up returns you to `standAt`.
@@ -61,6 +61,13 @@ export class Controller {
     if (!E) E = this.edgeToward(to, n);
     this.mode = 'mantle'; this.mantle = { from: this.pos.slice(), to, E, n, t: 0, dur, lead: Math.random() < 0.5 ? 'lf' : 'rf', key: (this._mk = (this._mk || 0) + 1) }; this.vel = [0, 0, 0];
   }
+  // a parapet (or any low wall) stands between you and where you're going: it's that you go over, hands and a foot on its top, and down behind it
+  overWall(m) {
+    const w = this.world, d = Math.hypot(m.to[0] - m.from[0], m.to[2] - m.from[2]), y = m.to[1]; let a = null, b = null, h = 0;
+    for (let s = 0; s <= d; s += 0.03) { const x = m.from[0] - m.n[0] * s, z = m.from[2] - m.n[2] * s; if (!w.solidAt(x, y + 0.2, z, 0.01)) { if (a != null) break; continue; } a ??= s; b = s; while (h < 1.3 && w.solidAt(x, y + h + 0.03, z, 0.01)) h += 0.03; }
+    if (a == null || h < 0.15 || h >= 1.3) return;
+    m.E = [m.from[0] - m.n[0] * a, y + h, m.from[2] - m.n[2] * a]; m.deep = b - a;
+  }
   // where the edge is, between here and `to`: the first place going that way where the ground is up near to's height
   edgeToward(to, n) {
     const w = this.world, [x, y, z] = this.pos, d = Math.hypot(to[0] - x, to[2] - z); let e = d;
@@ -73,7 +80,7 @@ export class Controller {
     this.mode = 'vault'; this.vault = { from: this.pos.slice(), to, E, top, n, depth, t: 0, dur, sp, lead: Math.random() < 0.5 ? 'lf' : 'rf', key: (this._mk = (this._mk || 0) + 1) }; this.vel = [0, 0, 0];
   }
   // the moves the body makes over things, as IK targets (player/moves.js), or null
-  get movePose() { return this.mode === 'mantle' ? this._mp : this.mode === 'vault' ? this._vp : null; }
+  get movePose() { return this.mode === 'mantle' ? this._mp : this.mode === 'vault' ? this._vp : this.mode === 'ladder' ? ladderPose(this.ladder, this.pos[1], Math.min(1, this.ladT / 0.45), this.ladFrom, this.ladDir) : null; }
 
   // input: { fwd, right, run, jump, yaw, tired } — yaw is the camera heading
   // (landed, jumped: what happened over the frame's steps; the game clears them once it's read them, frame())
@@ -236,7 +243,7 @@ export class Controller {
     // at the top of a wall with a form over it and nowhere to stand: off the wall and onto the form (its foot, or out to its eave)
     if (!w.form && !w.done && input.fwd > 0 && this.world.surfRay && w.face?.formed && (w.blocked === 'nothing to stand on up there' || w.blocked === 'no hold in reach above' && w.pelvis[1] > w.face.y1 - 2.2)) {
       const hs = ['lh', 'rh'].map(k => w.limb[k]).filter(L => L.hold).sort((p, q) => q.hold.p[1] - p.hold.p[1]), hp = hs[0]?.hold.p, c = hp && FormClimb.above(this.world, w.feet || [w.pelvis[0], w.pelvis[1] - 0.95, w.pelvis[2]], Math.atan2(-w.normal[0], -w.normal[2]), hp);
-      if (c) { this.wall = c; return; } }
+      if (c) { c.startFrom = w._shown; this.wall = c; return; } }
     // ...and from the top of a root or a buttress, with the building's corner going on up beside it: onto the corner
     if (w.form && !w.done && input.fwd > 0 && w.state === 'hold' && !w.moving && w.blocked === 'nothing to stand on up there') {
       const P = w.feet, f0 = w.facing, R = [Math.cos(f0), -Math.sin(f0)];
@@ -273,10 +280,12 @@ export class Controller {
       this.mode = 'walk'; this.grounded = false;
       this.vel = [-Math.sin(l.facing) * 1.5, 0.5, -Math.cos(l.facing) * 1.5]; return;
     }
+    this.ladT += dt; if (this.ladT < 0.4) return; this.ladDir = Math.sign(input.fwd);      // (hands and feet on it first)
+    if (!input.fwd && this.pos[1] > l.foot[1] + 0.05) { const u = (this.pos[1] - l.foot[1]) / RUNG, d = (Math.round(u) - u) * RUNG; if (Math.abs(d) > 0.004) this.pos[1] = Math.min(l.head[1] - 0.75, this.pos[1] + Math.sign(d) * Math.min(Math.abs(d), LADDER * 0.6 * dt)); }      // (stopped: the move you're in the middle of is finished, so you stand with all four on)
     let y = this.pos[1] + input.fwd * LADDER * speedFactor * dt * (input.tired && input.fwd > 0 ? 0.3 : 1);
-    if (y >= l.head[1] - 0.2 && input.fwd > 0) { this.mantleTo(l.roof.slice(), 1.1 / speedFactor); return; }   // over the parapet onto the roof
+    if (y >= l.head[1] - 0.75 && input.fwd > 0) { const Q = ladderPose(l, this.pos[1]), P = Q.limbs; this.mantleTo(l.roof.slice(), 1.45 / speedFactor); this.mantle.from = [Q.pelvis[0], Q.pelvis[1] - BODY.hipHeight, Q.pelvis[2]]; this.mantle.start = Object.fromEntries(Object.keys(P).map(k => [k, P[k].p.slice()])); this.overWall(this.mantle); return; }   // over the parapet onto the roof, from the rungs your hands and feet are on
     if (y <= l.foot[1] && input.fwd < 0) { this.mode = 'walk'; y = l.foot[1]; this.pos = [l.foot[0], y, l.foot[2]]; return; }
-    this.pos = [l.head[0], Math.max(l.foot[1], Math.min(l.head[1] - 0.2, y)), l.head[2]];
+    this.pos = [l.head[0], Math.max(l.foot[1], Math.min(l.head[1] - 0.75, y)), l.head[2]];
     this.where = null;
   }
 }

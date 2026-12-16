@@ -64,16 +64,23 @@ export function applyClimbPose(rig, pose, toRender = p => p, grounded = {}) {
   // pelvis: where the solver says, tilted by the feet
   rig.pelvis.getWorldPosition(_a); rig.root.position.add(_b.subVectors(P, _a)); rig.root.updateMatrixWorld(true);
   const tiltP = new THREE.Quaternion().setFromAxisAngle(F, pose.hipTilt || 0);
-  const lean = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), U), tiltS = new THREE.Quaternion().setFromAxisAngle(F, pose.tilt || 0);
+  const lean = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), U), tiltS = new THREE.Quaternion().setFromAxisAngle(F, pose.tilt || 0), rollQ = new THREE.Quaternion().setFromAxisAngle(F, pose.roll || 0);
   const idleTorso = (rig.spine || []).every(b => b.userData.qi) && rig.head?.userData.qi;
   if (idleTorso) {
     // the torso as one piece: the pelvis takes the lean and the tilt, and every joint above it is held at the idle pose's own bend, so the
     // back, chest, neck and shoulders are exactly the shape they are standing; the head only turns a little toward the hold (a turn of the
     // head alone, kept small, leaves the neck's shape)
     const tilt = new THREE.Quaternion().slerpQuaternions(tiltP, tiltS, 0.5);
-    setWorldQuat(rig.pelvis, tilt.multiply(lean).multiply(yawFrame).multiply(rig.rest.get(rig.pelvis)));
+    setWorldQuat(rig.pelvis, rollQ.clone().multiply(tilt).multiply(lean).multiply(yawFrame).multiply(rig.rest.get(rig.pelvis)));
     for (const b of [...rig.spine, rig.neck, rig.clavicles?.l, rig.clavicles?.r, rig.head]) if (b?.userData.qi) b.quaternion.copy(b.userData.qi);
     rig.pelvis.updateMatrixWorld(true);
+    // the chest turned with a reaching arm, and the shoulders tipped a little more than the hips: shared out up the back, a few degrees a joint
+    { const tw = pose.twist || 0, sd = ((pose.tilt || 0) - (pose.hipTilt || 0)) * 0.35, m = rig.spine.length, ax = new THREE.Vector3(0, 1, 0).applyQuaternion(lean).applyQuaternion(rollQ);
+      if (Math.abs(tw) + Math.abs(sd) > 1e-3) for (const b of rig.spine) { b.getWorldQuaternion(_wq); setWorldQuat(b, new THREE.Quaternion().setFromAxisAngle(ax, tw / m).multiply(new THREE.Quaternion().setFromAxisAngle(F, sd / m)).multiply(_wq)); } }
+    // swinging, it's the legs that go: turned about the shoulders, not the hips
+    if (pose.roll) { const up0 = new THREE.Vector3(0, 0.46, 0); rig.root.position.add(up0.clone().sub(up0.clone().applyQuaternion(rollQ))); rig.root.updateMatrixWorld(true); }
+    // and the whole of it brought to where the hands that are holding can hold it from (the planner's shoulders aren't quite the body's)
+    for (let it = 0; it < 4; it++) for (const s of ['l', 'r']) { const H = pose.limbs[s + 'h']; if (!H.hold || (H.grip ?? 0) < 1 || H.moving) continue; const [ua, la, ha] = rig.arms[s], S = ua.getWorldPosition(new THREE.Vector3()), M = (ua.getWorldPosition(_a).distanceTo(la.getWorldPosition(_b)) + _b.distanceTo(ha.getWorldPosition(_c))) * 0.985, v = v3(toRender(...H.p)).sub(S), d = v.length(); if (d > M) { rig.root.position.addScaledVector(v, (1 - M / d) * 0.7); rig.root.updateMatrixWorld(true); } }
     // the head looks up the wall to the hands (or the hold it's going for), not down into the wall the torso leans to: a turn against the
     // chest of up to 30° up, 15° down, 30° aside, half of it in the neck so neither bends far
     { const h = rig.head.getWorldPosition(new THREE.Vector3()), hands = pose.limbs.lh.p && pose.limbs.rh.p ? v3(toRender(...pose.limbs.lh.p)).add(v3(toRender(...pose.limbs.rh.p))).multiplyScalar(0.5) : null, la = pose.lookAt ? v3(toRender(...pose.lookAt)) : null, tgt = la && la.y > h.y ? la : hands || la;     // (a foot hold below: the eyes stay up on the hands)
@@ -138,7 +145,8 @@ export function applyClimbPose(rig, pose, toRender = p => p, grounded = {}) {
     let mArm = solveLimb(ua, la, ha, hp, pole);
     if (cUp) { const fd = ha.getWorldPosition(new THREE.Vector3()).sub(la.getWorldPosition(new THREE.Vector3())).normalize(), t = slant(fd); if (Math.abs(t - G.tilt) > 0.04) { G.tilt = t; gripAt(); fromRest(); mArm = solveLimb(ua, la, ha, hp, pole); } }
     miss = Math.max(miss, mArm);
-    const fp = v3(toRender(...Fo.p)), hip = th.getWorldPosition(new THREE.Vector3());
+    const fp = v3(toRender(...Fo.p)), ball = Fo.toe ? v3(toRender(...Fo.toe)) : null; if (ball && Fo.heel) { const d = fp.clone().sub(ball), ax = new THREE.Vector3().crossVectors(d, new THREE.Vector3(0, 1, 0)).normalize(); fp.copy(ball).add(d.applyAxisAngle(ax, Fo.heel)); }     // (up on the toe: the ankle turns about the ball of the foot)
+    const hip = th.getWorldPosition(new THREE.Vector3());
     const kneeUp = Math.max(0, fp.y - hip.y + 0.5);     // (a foot up near hip height: the knee comes up and out, it doesn't go through what's in front)
     const kneePole = hip.clone().addScaledVector(sd, 0.3).addScaledVector(F, 0.5 + kneeUp * 0.6).addScaledVector(new THREE.Vector3(0, 1, 0), 0.1 + kneeUp * 0.45);     // (a foot up near the hip: the knee goes up and toward the wall, not splayed out to the side (that tears the skin at the hip), never back through the body)
     for (const b of [th, ca, fo]) if (b.userData.qi || b.userData.q0) b.quaternion.copy(b.userData.qi || b.userData.q0);     // (the leg too from its idle pose each frame: nothing winds up)
@@ -170,7 +178,8 @@ export function applyClimbPose(rig, pose, toRender = p => p, grounded = {}) {
       });
     }
     setWorldQuat(fo, yawFrame.clone().multiply(rig.rest.get(fo)));
-    if (rig.toe) { aimBone(fo, rig.toe[s], (Fo.n ? v3(Fo.n).negate() : F.clone()).addScaledVector(new THREE.Vector3(0, -1, 0), Fo.n ? 0.12 : 0.7).normalize()); }
+    if (rig.toe && ball && Fo.toeK > 0) { const an = fo.getWorldPosition(new THREE.Vector3()), air = F.clone().addScaledVector(new THREE.Vector3(0, -1, 0), 0.7).normalize(); aimBone(fo, rig.toe[s], air.lerp(ball.sub(an).normalize(), Fo.toeK).normalize()); }
+    else if (rig.toe) { aimBone(fo, rig.toe[s], (Fo.n ? v3(Fo.n).negate() : F.clone()).addScaledVector(new THREE.Vector3(0, -1, 0), Fo.n ? 0.12 : 0.7).normalize()); }
   }
-  return miss;
+  rig.miss = miss; return miss;
 }
