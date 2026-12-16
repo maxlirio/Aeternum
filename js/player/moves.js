@@ -4,7 +4,7 @@
 //   vaultPose   — at a run: a hand planted on top, the hips swung over it with the legs tucked, down the far side still running
 //   RockClimb   — up the side of a boulder too tall to pull yourself onto: hand over hand on the stone, then over its crown
 // Pure: no three.js. Proportions are the ADVENTURER body's (climber.js BODY).
-import { BODY } from './climber.js';
+import { stays, BODY } from './climber.js';
 import { rockLocal, rockSurface, formOf } from '../gen/rocks.js';
 import { sideAt, outAt } from '../gen/rockshape.js';
 
@@ -356,7 +356,7 @@ export class FormClimb {
     const W = this.world, n = this.n, R = this.R, P = this.pv, fy = P[1] - BODY.hipHeight; this.lowFy = Math.min(this.lowFy ?? fy, fy); let best = null, bd = Infinity;
     for (const o of [-0.55, -0.9, -1.3]) for (const a of [0, 0.5, -0.5, 0.9, -0.9]) {
       const x = P[0] + R[0] * a + n[0] * o, z = P[2] + R[2] * a + n[2] * o, g = this.standAt(x, z, fy + 0.8); if (g < fy - 0.2 || g > fy + 1.3 || g < this.lowFy + 0.8 || W.ceilingAt(x, z, g) < g + 1.8) continue;
-      const r = W.resolve(x, z, g + 0.02); if (Math.hypot(r[0] - x, r[1] - z) > 0.1 || W.solidAt(x, g + 1.0, z, 0.2, false)) continue; const d = Math.hypot(a, o); if (d < bd) { bd = d; best = [x, g, z]; } }
+      const r = W.resolve(x, z, g + 0.02); if (Math.hypot(r[0] - x, r[1] - z) > 0.1 || W.solidAt(x, g + 1.0, z, 0.2, false) || stays(W, x, z, g) > 0.25) continue; const d = Math.hypot(a, o); if (d < bd) { bd = d; best = [x, g, z]; } }
     if (!best) return false; const dx = P[0] - best[0], dz = P[2] - best[2], l = Math.hypot(dx, dz) || 1;
     this.top = { t: 0, dur: 0.9, m: { from: [P[0], fy, P[2]], to: best, E: [best[0] + dx / l * 0.45, best[1], best[2] + dz / l * 0.45], n: [dx / l, 0, dz / l], lead: 'rf', key: 'lvl' + best[0].toFixed(1) + best[2].toFixed(1) } }; this.state = 'top'; return true;
   }
@@ -365,7 +365,7 @@ export class FormClimb {
     const W = this.world, n = this.n, R = this.R, P = this.pv, fy = P[1] - BODY.hipHeight; let best = null, bd = Infinity;
     for (const [a, o] of side ? [[side * 0.6, 0], [side * 0.85, 0], [side * 0.6, -0.35], [side * 0.85, -0.5], [side * 0.6, 0.3]] : [[0, 0.5], [0, 0.8], [0.6, 0], [-0.6, 0], [0.6, -0.4], [-0.6, -0.4], [0.5, 0.5], [-0.5, 0.5]]) {
       const x = P[0] + R[0] * a + n[0] * o, z = P[2] + R[2] * a + n[2] * o, g = this.standAt(x, z, fy + 0.7); if (g < fy - 0.45 || g > fy + 0.75 || W.ceilingAt(x, z, g) < g + 1.8) continue;
-      const r = W.resolve(x, z, g + 0.02); if (Math.hypot(r[0] - x, r[1] - z) > 0.12 || !this.open(P[0], P[2], x, z, Math.max(g, fy))) continue; const d = Math.abs(g - fy) + Math.hypot(a, o) * 0.3; if (d < bd) { bd = d; best = [x, g, z]; } }
+      const r = W.resolve(x, z, g + 0.02); if (Math.hypot(r[0] - x, r[1] - z) > 0.12 || !this.open(P[0], P[2], x, z, Math.max(g, fy)) || stays(W, x, z, g) > 0.25) continue; const d = Math.abs(g - fy) + Math.hypot(a, o) * 0.3; if (d < bd) { bd = d; best = [x, g, z]; } }
     if (!best) return false; const dx = P[0] - best[0], dz = P[2] - best[2], l = Math.hypot(dx, dz) || 1;
     this.top = { t: 0, dur: 0.7, m: { from: [P[0], fy, P[2]], to: best, E: [(P[0] + best[0]) / 2, best[1], (P[2] + best[2]) / 2], n: [dx / l, 0, dz / l], lead: 'rf', key: 'off' + best[0].toFixed(1) + best[2].toFixed(1) } }; this.state = 'top'; return true;
   }
@@ -374,7 +374,7 @@ export class FormClimb {
     const W = this.world, n = this.n, Lm = this.limb, hy = Math.max(Lm.lh.y, Lm.rh.y), P = this.pv, feet = [P[0], P[1] - BODY.hipHeight, P[2]];
     const e = p || (() => { const h = W.surfRay([this.c[0], hy - 0.03, this.c[1]], [-n[0], 0, -n[2]], F_FAR); return h ? h.p : null; })(); if (!e) return false;
     for (const d of p ? [0.05, 0.3, 0.55] : [0.4, 0.65, 0.9, 1.15]) { const x = e[0] - n[0] * d, z = e[2] - n[2] * d, g = this.standAt(x, z, hy + 0.9);
-      if (g < hy - 0.6 || g > hy + 0.95 || W.ceilingAt(x, z, g) < g + 1.8) continue; const r = W.resolve(x, z, g + 0.02); if (Math.hypot(r[0] - x, r[1] - z) > 0.2 || !this.open(e[0] + n[0] * 0.3, e[2] + n[2] * 0.3, x, z, g)) continue;
+      if (g < hy - 0.6 || g > hy + 0.95 || W.ceilingAt(x, z, g) < g + 1.8) continue; const r = W.resolve(x, z, g + 0.02); if (Math.hypot(r[0] - x, r[1] - z) > 0.2 || !this.open(e[0] + n[0] * 0.3, e[2] + n[2] * 0.3, x, z, g) || stays(W, x, z, g) > 0.3) continue;
       this.top = { t: 0, dur: 1.0, m: { from: feet, to: [x, g, z], E: [e[0], g, e[2]], n: [n[0], 0, n[2]], lead: 'rf', key: 'form' + x.toFixed(1) + z.toFixed(1) } }; this.state = 'top'; return true; }
     return false;
   }

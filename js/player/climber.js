@@ -36,6 +36,13 @@ const endAt = (k, h) => { if (isHand(k)) { const o = 0.06 + (h.felt?.ledge ? h.f
   const T = toeOf(h), a = h.felt?.ledge ? BALL.heel : -BALL.flat, c = Math.cos(a) * SOLE; return [T[0] + h.n[0] * c, T[1] + Math.sin(a) * SOLE, T[2] + h.n[1] * c]; };
 
 const CORNER_GRAB = 1.3;      // how near a corner you have to be standing to take it
+// Would you stay where you stood up, at (x, z) on ground at h? What's built pushes you out of it, and the ground may fall away as it does (the
+// flank of a dome): followed for a moment as walking does. → how far you'd end up from there, Infinity if it's off the edge
+export function stays(W, x, z, h) {
+  let px = x, pz = z, y = h; for (let i = 0; i < 16; i++) { const r = W.resolve(px, pz, y, undefined, undefined, false, true), m = Math.hypot(r[0] - px, r[1] - pz); px = r[0]; pz = r[1]; const g = W.groundAt(px, pz, y + 0.5).h; if (g < h - 0.6) return Infinity; y = g; if (m < 0.004) break; }
+  return Math.hypot(px - x, pz - z);
+}
+
 export class Climber {
   // what's really there at a hold: set by whoever draws the walls (player/handhold.js feeler), null where nothing's drawn (tests in Node):
   // (hold) → { proud: how far the surface stands out from the wall's plane; ledge: is there a lip to use; dy, lip, d, th, E }
@@ -503,7 +510,14 @@ export class Climber {
     const T = lh.hold?.kind === 'top' ? lh : rh.hold?.kind === 'top' ? rh : null, O = T === lh ? rh : lh;
     if (!T || (O.hold?.kind !== 'top' && !(O.hold && T.hold.y - O.hold.p[1] < 0.6))) return false;
     const n = T.hold.n, y = T.hold.y, c = O.hold.kind === 'top' ? lerp3(lh.hold.p, rh.hold.p, 0.5) : T.hold.p.slice(), W = this.world;
-    const stand = [c[0] - n[0] * 0.75, y, c[2] - n[1] * 0.75], g = W.groundAt(stand[0], stand[2], y + 0.2).h;
+    // where you end up standing: in from the edge, and clear of everything up there (at a corner the other side's parapet is right beside you: along from it)
+    let stand = null, g = 0, sb = Infinity; for (const d of [0.75, 0.9, 1.05]) for (const a of [0, 0.15, -0.15, 0.3, -0.3, 0.45, -0.45, 0.6, -0.6, 0.8, -0.8]) {
+      const x = c[0] - n[0] * d + n[1] * a, z = c[2] - n[1] * d - n[0] * a, h = W.groundAt(x, z, y + 0.2).h, r = Math.abs(h - y) > 0.8 ? null : W.resolve(x, z, h + 0.02), q = (d - 0.75) + Math.abs(a); if (r && Math.hypot(r[0] - x, r[1] - z) < 0.02 && q < sb && stays(W, x, z, h) < 0.06) { sb = q; stand = [x, y, z]; g = h; } }
+    if (!stand) for (const d of [0.75, 0.55, 0.4, 0.95]) for (const a of [0, 0.3, -0.3, 0.6, -0.6]) {      // (no room to spare: a strip of roof at the foot of a dome: wherever you fit, pressed up against it)
+      let x = c[0] - n[0] * d + n[1] * a, z = c[2] - n[1] * d - n[0] * a, h = W.groundAt(x, z, y + 0.2).h, mv = 1; if (Math.abs(h - y) > 0.8) continue;
+      for (let i = 0; i < 20 && mv > 0.005; i++) { const r = W.resolve(x, z, h + 0.02); mv = Math.hypot(r[0] - x, r[1] - z); x = r[0]; z = r[1]; }
+      const h2 = W.groundAt(x, z, y + 0.2).h, q = Math.abs(d - 0.75) + Math.abs(a) + Math.abs(-(x - c[0]) * n[0] - (z - c[2]) * n[1] - d) + mv * 8; if (Math.abs(h2 - h) < 0.1 && q < sb && stays(W, x, z, h2) < 0.5) { sb = q; stand = [x, y, z]; g = h2; } }
+    if (!stand) { stand = [c[0] - n[0] * 0.75, y, c[2] - n[1] * 0.75]; g = W.groundAt(stand[0], stand[2], y + 0.2).h; }
     if (Math.abs(g - y) > 0.8 || W.ceilingAt(stand[0], stand[2], g) < g + 1.9 || W.solidAt(stand[0], g + 1.2, stand[2], 0.25)) { this.blocked = 'nothing to stand on up there'; return false; }
     const lead = this.limb.rf.p[1] >= this.limb.lf.p[1] ? 'rf' : 'lf', trail = lead === 'rf' ? 'lf' : 'rf', R = this.right(), s = lead === 'lf' ? -1 : 1;
     // where the leading foot lands: just in from the edge, on whatever's there (a parapet's top, or the roof)
@@ -520,14 +534,14 @@ export class Climber {
     const f = Math.min(1, q.t / q.dur), n = [q.n[0], 0, q.n[1]], R = [n[2], 0, -n[0]], E = q.edge;      // (in the wall's own frame: at a corner the body was turned to the arris, and squares up to the wall as it goes over)
     { q.n0 = q.n0 || this.normal.slice(); const e = ease(clamp(f / 0.45, 0, 1)), xx = q.n0[0] + (n[0] - q.n0[0]) * e, zz = q.n0[2] + (n[2] - q.n0[2]) * e, l = Math.hypot(xx, zz) || 1; this.normal = [xx / l, 0, zz / l]; }
     const at = (out, up, side = 0) => [E[0] + n[0] * out + R[0] * side, q.y + up, E[2] + n[2] * out + R[2] * side];
-    const start0 = sub(q.from, E), o0 = start0[0] * n[0] + start0[2] * n[2], y0 = q.from[1] - q.y, endUp = q.stand[1] - q.y + BODY.hipHeight;
+    const start0 = sub(q.from, E), o0 = start0[0] * n[0] + start0[2] * n[2], y0 = q.from[1] - q.y, endUp = q.stand[1] - q.y + BODY.hipHeight, sd = sub(q.stand, E), outEnd = sd[0] * n[0] + sd[2] * n[2], sideEnd = sd[0] * R[0] + sd[2] * R[2];
     // the hips: [f, out from the edge, up from it]
-    const K = [[0, o0, y0], [0.3, 0.3, -0.45], [0.5, 0.26, -0.08], [0.62, 0.14, 0.24], [0.76, -0.16, 0.55], [1, -0.75, endUp]];
+    const K = [[0, o0, y0], [0.3, 0.3, -0.45], [0.5, 0.26, -0.08], [0.62, 0.14, 0.24], [0.76, -0.16, 0.55], [1, outEnd, endUp]];
     let k = 0; while (k < K.length - 2 && f > K[k + 1][0]) k++;
     const A = K[k], B = K[k + 1], u = (f - A[0]) / (B[0] - A[0]), P0 = K[Math.max(0, k - 1)], P3 = K[Math.min(K.length - 1, k + 2)], dF = B[0] - A[0];
     const herm = c => { const m0 = k === 0 ? 0 : (B[c] - P0[c]) / (B[0] - P0[0]) * dF, m1 = k + 2 >= K.length ? 0 : (P3[c] - A[c]) / (P3[0] - A[0]) * dF, u2 = u * u, u3 = u2 * u; return (2 * u3 - 3 * u2 + 1) * A[c] + (u3 - 2 * u2 + u) * m0 + (-2 * u3 + 3 * u2) * B[c] + (u3 - u2) * m1; };
     const side0 = dot(sub(q.from, E), R);
-    this.pelvis = at(herm(1), herm(2), side0 * (1 - f));
+    this.pelvis = at(herm(1), herm(2), side0 * (1 - f) + sideEnd * ease(clamp((f - 0.5) / 0.5, 0, 1)));
     // the torso goes over with the weight: well forward as the leg drives, upright again to stand
     q.lean = 1.1 * Math.sin(Math.PI * clamp((f - 0.12) / 0.8, 0, 1)) ** 1.3;
     const bez = (a, c, b, v) => { const w = 1 - v; return [w * w * a[0] + 2 * w * v * c[0] + v * v * b[0], w * w * a[1] + 2 * w * v * c[1] + v * v * b[1], w * w * a[2] + 2 * w * v * c[2] + v * v * b[2]]; };
