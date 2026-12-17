@@ -5,8 +5,10 @@
 // only this. Pure and cached like plans.
 import { buildingPlan } from './building.js';
 import { buildingToWorld } from './place.js';
-import { formCloses } from './forms.js';
+import { formCloses, formFor } from './forms.js';
 
+// its rails: half the width between them up to the top rung, above it (you step through there), and how far they go on up past the wall's top
+export const RAIL = 0.24, RAIL_WIDE = 0.37, RAIL_UP = 1.0;
 const cache = new Map();
 const OUT = 0.42;                 // ladder centreline, out from the wall face (m)
 
@@ -34,8 +36,9 @@ function place(planet, s, b) {
     if (!best || score < best.score) best = { x, score };
   }
   if (!best) return null;
-  const lx = best.x, top = F * H;
+  const lx = best.x, top = F * H, par = planet.genome && formFor(planet, b.key, b.type, w, d, F) ? 0 : 0.7;
   return {
+    par,                                                        // how high the wall round the roof stands above it: you step over that, between the rails
     b: b.key, lx, lz: d + OUT, y0: 0, y1: top,
     foot: buildingToWorld(s, b, lx, 0, d + OUT),                // world position at the bottom of the ladder
     head: buildingToWorld(s, b, lx, top, d + OUT),              // …and level with the roof

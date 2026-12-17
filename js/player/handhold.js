@@ -8,18 +8,19 @@ import { findLedge } from '../render/probe.js';
 const cache = new Map();
 // h: { p, n, kind, a, face: { key, t, w } }; side 'l'|'r'; toRender / fromRender map world ⇄ render space
 export function gripOfHold(h, side, probe, toRender, fromRender) {
-  const key = `${h.face.key}|${h.a}|${h.p[1].toFixed(2)}|${h.kind}|${side}`; let G = cache.get(key);
+  const key = `${h.face.key}|${h.a}|${h.p[1].toFixed(2)}|${h.kind}|${h.press ? 1 : 0}|${side}`; let G = cache.get(key);
   if (!G) {
     const n = h.n, O = [n[0], 0, n[1]], t = h.face.t;
     if (h.felt?.ledge) G = { kind: h.felt.d > 1 ? 'top' : 'ledge', E: h.felt.E.slice(), O, Y: [0, 1, 0], d: Math.min(h.felt.d, 2), th: h.felt.th, felt: true };
     else if (h.kind === 'corner') { const atEnd = h.a > h.face.w / 2, s = atEnd ? 1 : -1, back = (atEnd ? h.face.w - h.a : h.a) + (h.felt && h.felt.proud > 0.02 ? h.felt.proud : 0); G = { kind: 'corner', E: [h.p[0] + t[0] * s * back, h.p[1], h.p[2] + t[1] * s * back], O, Y: [t[0] * s, 0, t[1] * s] }; }
     else if (h.kind === 'rung') G = { kind: 'pipe', E: h.p.slice(), O, Y: [0, 1, 0], r: 0.018, C: [0, 0], standoff: 0.02 };      // (round a ladder's rung, the palm down on it)
-    else if (h.kind === 'pipe') { const R = [n[1], 0, -n[0]], k = side === 'r' ? 1 : -1; G = { kind: 'pipe', E: h.p.slice(), O, Y: [R[0] * k, 0, R[2] * k], r: 0.048, C: [0, 0], standoff: 0.09 }; }
+    else if (h.kind === 'pipe') { const R = [n[1], 0, -n[0]], k = side === 'r' ? 1 : -1; G = { kind: 'pipe', E: h.p.slice(), O, Y: [R[0] * k, 0, R[2] * k], r: h.r || 0.048, C: [0, 0], standoff: h.r ? 0.4 : 0.09 }; }
     else {
       const L = probe ? findLedge(probe, toRender(...h.p), n) : null;
       if (L) G = { kind: L.top ? 'top' : 'ledge', E: fromRender(...L.E), O, Y: [0, 1, 0], d: Math.min(L.d, 2), th: L.th, felt: true };
       else G = { kind: h.kind === 'top' ? 'top' : 'ledge', E: [h.p[0] + n[0] * 0.09, h.p[1], h.p[2] + n[1] * 0.09], O, Y: [0, 1, 0], d: 0.09, th: 0.1, felt: false };
     }
+    if (h.press && (G.kind === 'top' || G.kind === 'ledge')) G = { ...G, kind: 'press' };
     if (cache.size > 400) cache.clear(); cache.set(key, G);
   }
   const E = toRender(...G.E); return { ...G, E };

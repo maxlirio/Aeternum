@@ -5,7 +5,7 @@
 import { share } from './share.js';
 import { outRoutes } from '../gen/highways.js';
 import { linksOfTown } from '../gen/network.js';
-import { ladderOf } from '../gen/climb.js';
+import { ladderOf, RAIL, RAIL_WIDE, RAIL_UP } from '../gen/climb.js';
 import * as THREE from 'three';
 import { MeshBuilder } from './meshbuilder.js';
 import { snapshot, ruinPass, breakPanes, collapsePass, fallStep } from './ruin.js';
@@ -297,11 +297,15 @@ function mergeSimple(geos) {
 // grab-rails that curve over the parapet. Drawn from the logical ladder (gen/climb.js).
 export function ladderMesh(mb, L, frame, M) {
   mb.setFrame(...frame);
-  const x = L.lx, z = L.lz, top = L.y1 + 1.0, hw = 0.24;
-  for (const sx of [-hw, hw]) {
-    mb.box(M.trim, x + sx - 0.025, 0, z - 0.025, x + sx + 0.025, top, z + 0.025, [0.42, 0.44, 0.46]);
-    for (let y = 1.2; y < L.y1; y += 2.4) mb.box(M.trim, x + sx - 0.02, y, z - 0.42, x + sx + 0.02, y + 0.04, z, [0.42, 0.44, 0.46]);   // brackets
-    mb.box(M.trim, x + sx - 0.025, top - 0.05, z - 0.75, x + sx + 0.025, top, z, [0.42, 0.44, 0.46]);                                   // over the parapet
+  const x = L.lx, z = L.lz, sill = L.y1 + (L.par || 0), top = sill + RAIL_UP, hw = RAIL, HW = RAIL_WIDE, c = [0.42, 0.44, 0.46], t = 0.025, back = z - (L.par ? 0.57 : 0.8);
+  for (const s of [-1, 1]) {
+    const a = x + s * hw, b = x + s * HW, bx = (x0, y0, z0, x1, y1, z1) => mb.box(M.trim, Math.min(x0, x1), y0, Math.min(z0, z1), Math.max(x0, x1), y1, Math.max(z0, z1), c);
+    bx(a - t, 0, z - t, a + t, sill - 0.1, z + t);
+    for (let y = 1.2; y < L.y1; y += 2.4) bx(a - 0.02, y, z - 0.42, a + 0.02, y + 0.04, z);   // brackets
+    bx(a - s * t, sill - 0.15, z - t, b + s * t, sill - 0.1, z + t);                           // the rails stand wider apart above the top rung, to step through between,
+    bx(b - t, sill - 0.1, z - t, b + t, top, z + t);                                           // go up past it to hold on by,
+    bx(b - t, top - 0.05, back, b + t, top, z);                                                // over,
+    bx(b - t, sill, back - t, b + t, top, back + t);                                           // and down onto the wall (or the roof) behind
   }
-  for (let y = 0.3; y < L.y1 + 0.6; y += 0.3) mb.box(M.trim, x - hw, y - 0.016, z - 0.016, x + hw, y + 0.016, z + 0.016, [0.5, 0.52, 0.54]);
+  for (let y = 0.3; y < sill + 0.05; y += 0.3) mb.box(M.trim, x - hw, y - 0.016, z - 0.016, x + hw, y + 0.016, z + 0.016, [0.5, 0.52, 0.54]);
 }

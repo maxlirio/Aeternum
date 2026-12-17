@@ -4,7 +4,8 @@
 //   vaultPose   — at a run: a hand planted on top, the hips swung over it with the legs tucked, down the far side still running
 //   RockClimb   — up the side of a boulder too tall to pull yourself onto: hand over hand on the stone, then over its crown
 // Pure: no three.js. Proportions are the ADVENTURER body's (climber.js BODY).
-import { stays, BODY } from './climber.js';
+import { stays, spline, BODY } from './climber.js';
+import { RAIL_WIDE, RAIL_UP } from '../gen/climb.js';
 import { rockLocal, rockSurface, formOf } from '../gen/rocks.js';
 import { sideAt, outAt } from '../gen/rockshape.js';
 
@@ -46,11 +47,11 @@ export function mantlePose(m, f) {
   // the hands: from the sides up onto the lip a shoulder apart, there while the body presses up over them, then away
   const hands = {};
   for (const [k, s, t0] of [['lh', -1, 0.6], ['rh', 1, 0.66]]) {
-    const rest = m.start?.[k] || add(add(pelvis, R, s * 0.25), [0, 0.05, 0]), on = add(add(E, R, s * 0.24 + hs * 0.6), n, 0.02), up = [on[0], on[1] + 0.03, on[2]];
+    const rest = m.start?.[k] || add(add(pelvis, R, s * 0.25), [0, 0.05, 0]), on = add(add(E, R, s * 0.24 + hs * 0.6), n, 0.02), up = [on[0], on[1] + 0.05, on[2]], turn = rise > 1.2 ? clamp(Math.abs(f - 0.4 - (s > 0 ? 0.05 : 0)) / 0.07, 0, 1) : 1, press = rise <= 1.2 || f > 0.4 + (s > 0 ? 0.05 : 0);      // (hung under it, hooked over; then turned over, one after the other, to press down on it)
     const g = seg(f, 0, 0.2), off = seg(f, t0, Math.min(1, t0 + 0.28));
     let p = off > 0 ? lerp3(up, add(add(pelvis, R, s * 0.22), [0, -0.05, 0]), off) : lerp3(rest, up, g);
     p = within(p, shoulderOf(pelvis, upv, R, s), ARM + BODY.palm);
-    hands[k] = limb(p, n, off > 0 ? 1 - off : g, off < 1 && g > 0.6 ? holdAt(on, n, 'm' + m.key) : null);
+    hands[k] = limb(p, n, off > 0 ? Math.max(0, 1 - off * 3) : g * turn, off < 0.33 && g > 0.6 ? { ...holdAt(on, n, 'm' + m.key), press } : null);
   }
   // the feet: walking up the face as the hips rise, the lead one onto the top, the other swung over after it
   const feet = {};
@@ -65,7 +66,7 @@ export function mantlePose(m, f) {
     const bez = (a, c, b, v) => { const w = 1 - v; return [w * w * a[0] + 2 * w * v * c[0] + v * v * b[0], w * w * a[1] + 2 * w * v * c[1] + v * v * b[1], w * w * a[2] + 2 * w * v * c[2] + v * v * b[2]]; };
     let p = u > 0 ? bez(pre, arcTop, lead ? plant : stand, u) : pre;
     if (lead) { const w = seg(f, 0.84, 1); p = add(lerp3(p, stand, w), [0, 1, 0], Math.sin(w * Math.PI) * (0.02 + drop * 0.5)); }
-    feet[k] = limb(within(p, hipOf(pelvis, R, s), LEG * 0.99));
+    feet[k] = limb(within(p, hipOf(pelvis, R, s), LEG * 0.99)); if (u > 0) { feet[k].toe = add(add(feet[k].p, F, 0.14), [0, -0.045, 0]); feet[k].toeK = clamp((u - 0.75) * 4, 0, 1); }      // (flat where it's put down)
   }
   return { pose: poseOf('top', pelvis, n, lean, { ...hands, ...feet }, E), feet: [pelvis[0], pelvis[1] - BODY.hipHeight, pelvis[2]] };
 }
@@ -104,23 +105,46 @@ export function vaultPose(v, f) {
 }
 
 // ---- up a ladder: a hand and the foot across from it, then the other two, a rung apart. Where everything is follows from how high you are
-// (y: your feet), so it's the same climb down backwards; every hand is round a rung and every boot on one, or on its way between two.
+// (y: your feet), so it's the same climb down backwards; every hand is round a rung and every boot on one, or on its way between two. The hands
+// take a rung above the shoulder and are done with it at the chest, on long arms; the legs do the lifting, in a push a step. Above the last
+// rung the hands go on up the rails.
 // L: the ladder (gen/climb.js: its foot and head, the way you face on it); k: 0..1 how far onto it you are, from where you stood (from: your feet then)
 export const RUNG = 0.3, RUNG_0 = 0.3;
+const AIR = 0.37;      // how much of a stride a limb's off the ladder for (under half: between steps you've all four on)
+const sillOf = L => L.head[1] - L.foot[1] + (L.par || 0), topRung = L => RUNG * Math.floor((sillOf(L) + 0.049 - RUNG_0) / RUNG + 1e-6) + RUNG_0;
+export const ladderTop = L => L.foot[1] + topRung(L) - RUNG;      // your feet when you're as high as it goes: on the last two rungs, the rails in your hands
+const ladderAt = L => { const n = [-Math.sin(L.facing), 0, -Math.cos(L.facing)], { f: F, R } = frame(n), foot = L.foot; return { n, F, R, at: (h, side, out) => [foot[0] + R[0] * side + n[0] * out, foot[1] + h, foot[2] + R[2] * side + n[2] * out] }; };
+const leaned = (F, lean) => { const q = [F[0] * lean, 1, F[2] * lean], l = len(q); return q.map(v => v / l); };
 export function ladderPose(L, y, k = 1, from = null, dy = 0) {
-  const n = [-Math.sin(L.facing), 0, -Math.cos(L.facing)], { f: F, R } = frame(n), foot = L.foot, at = (h, side, out) => [foot[0] + R[0] * side + n[0] * out, h, foot[2] + R[2] * side + n[2] * out];
-  const top = RUNG * Math.floor((L.head[1] - foot[1] + 0.599 - RUNG_0) / RUNG) + RUNG_0, u = (y - foot[1]) / (2 * RUNG);
-  // a limb's rung at this height: it moves two rungs at a time, in its half of the stride, knee or elbow out of the way
-  const on = (ph, off, lo, hi) => { const v = u + ph, i = Math.floor(v), q = clamp((v - i) / 0.5, 0, 1), h0 = RUNG * 2 * (i - ph) + off, a = clamp(h0, lo, hi), b = clamp(h0 + 2 * RUNG, lo, hi); return { h: foot[1] + a + (b - a) * ease(q), air: a !== b && q < 1 ? Math.sin(q * Math.PI) : 0, rung: q < 0.5 ? a : b }; };
-  const swing = Math.sin(u * 2 * Math.PI), pelvis = add(at(y + BODY.hipHeight - 0.04, swing * 0.035, 0.36), [0, 1, 0], -0.015 * Math.cos(u * 4 * Math.PI)), lean = 0.02;
-  const P = from && k < 1 ? lerp3([from[0], from[1] + BODY.hipHeight, from[2]], pelvis, ease(k)) : pelvis, upv = (() => { const q = [F[0] * lean, 1, F[2] * lean], l = len(q); return q.map(v => v / l); })(), limbs = {};
-  for (const [id, s, ph, off] of [['lh', -1, 0, 0.9], ['rf', 1, 0, -0.3], ['rh', 1, 0.5, 0.9], ['lf', -1, 0.5, -0.3]]) {
-    const hand = id[1] === 'h', q = on(ph, off + RUNG_0, RUNG_0, hand ? top : top - 0.6), side = s * (hand ? 0.15 : 0.1), kk = ease(clamp(hand ? k * 1.4 : k * 1.4 - 0.4, 0, 1));
-    const wrist = hand ? at(q.h - 0.02, side, 0.07 + q.air * 0.05) : at(q.h + 0.075, side, 0.1 + q.air * 0.1), rest = add(add(P, R, s * (hand ? 0.25 : 0.12)), [0, hand ? 0.05 : -LEG, 0]);
-    const p = within(kk < 1 ? lerp3(rest, wrist, kk) : wrist, hand ? shoulderOf(P, upv, R, s) : hipOf(P, R, s), hand ? ARM + BODY.palm : LEG * 0.995), held = hand && q.air < 0.25 && kk >= 1;
-    limbs[id] = limb(p, n, held ? 1 - q.air * 4 : 0, held ? { p: at(foot[1] + q.rung, side, 0), n: [n[0], n[2]], kind: 'rung', a: side, face: { key: 'lad' + L.b, t: [n[2], -n[0]], w: 1 } } : null);
-    limbs[id].moving = q.air > 0.01; if (!hand && kk >= 1) { limbs[id].toe = at(q.h + 0.045, side, -0.035 + q.air * 0.08); limbs[id].toeK = 1; } }
-  const o = poseOf('ladder', P, n, lean, limbs, at(y + (dy < 0 ? 1.1 : 2.1), 0, 0)); o.tilt *= 0.6; o.twist = swing * 0.07; return o;
+  const { n, F, R, at } = ladderAt(L), h0 = y - L.foot[1], top = topRung(L), hiHand = sillOf(L) + RAIL_UP - 0.1, u = h0 / (2 * RUNG);
+  // a limb's rung at this height: it moves two rungs at a time, knee or elbow out of the way
+  const on = (ph, off, lo, hi) => { const v = u + ph, i = Math.floor(v + 1e-9), q = clamp((v - i) / AIR, 0, 1), g = RUNG * 2 * (i - ph) + off, a = clamp(g, lo, hi), b = clamp(g + 2 * RUNG, lo, hi), e = ease(q); return { a, b, e, h: a + (b - a) * e, air: a !== b && q < 1 ? Math.sin(q * Math.PI) : 0, q }; };
+  const sway = Math.sin((u - AIR / 2 + 0.25) * 2 * Math.PI), push = 0.026 * Math.sin((u - AIR / 2) * 4 * Math.PI), lean = -0.05;      // (over the foot you're standing on; up in a push as the other three move, easy between)
+  const pelvis = at(h0 + BODY.hipHeight + push, sway * 0.03, 0.31), P = from && k < 1 ? lerp3([from[0], from[1] + BODY.hipHeight, from[2]], pelvis, ease(k)) : pelvis, upv = leaned(F, lean), limbs = {};
+  for (const [id, s, ph, off] of [['lh', -1, 0, 1.2], ['rf', 1, 0, 0], ['rh', 1, 0.5, 1.2], ['lf', -1, 0.5, 0]]) {
+    const hand = id[1] === 'h', q = on(ph, off, RUNG_0, hand ? hiHand : top), kk = ease(clamp(hand ? k * 1.4 : k * 1.4 - 0.4, 0, 1)), rail = h => hand && h > top + 0.01;
+    const spot = h => !hand ? at(h + 0.075, s * 0.11, 0.1) : rail(h) ? at(h, s * (RAIL_WIDE + 0.05), 0.06) : at(h - 0.02, s * 0.16, 0.07);
+    const wrist = add(add(lerp3(spot(q.a), spot(q.b), q.e), n, q.air * (hand ? 0.09 : 0.11)), [0, 1, 0], q.air * (hand ? 0.04 : 0.05)), rest = add(add(P, R, s * (hand ? 0.25 : 0.12)), [0, hand ? 0.05 : -LEG, 0]);
+    const p = within(kk < 1 ? lerp3(rest, wrist, kk) : wrist, hand ? shoulderOf(P, upv, R, s) : hipOf(P, R, s), hand ? ARM + BODY.palm : LEG * 0.995), grip = !hand || kk < 1 ? 0 : q.air ? q.q < 0.25 ? 1 - q.q * 4 : clamp((q.q - 0.7) / 0.3, 0, 1) : 1;
+    limbs[id] = limb(p, n, grip, grip > 0 ? ladderHold(L, q.q < 0.5 ? q.a : q.b, s, rail(q.q < 0.5 ? q.a : q.b)) : null);
+    limbs[id].moving = q.air > 0.01; limbs[id].h = q.b; if (!hand && kk >= 1) { limbs[id].toe = at(q.h + 0.045, s * 0.11, -0.035 + q.air * 0.1); limbs[id].toeK = 1; } }
+  const o = poseOf('ladder', P, n, lean, limbs, at(h0 + (dy < 0 ? 1.0 : 2.3), 0, 0)); o.tilt *= 0.5; o.twist = -Math.sin((u + 0.5 - AIR / 2) * 2 * Math.PI) * 0.08; return o;
+}
+function ladderHold(L, h, s, rail) { const { n, at } = ladderAt(L), side = s * (rail ? RAIL_WIDE : 0.16); return { p: at(h, side, 0), n: [n[0], n[2]], kind: rail ? 'pipe' : 'rung', r: rail ? 0.027 : 0, a: side, face: { key: 'lad' + L.b, t: [n[2], -n[0]], w: 1 } }; }
+// Off the top of a ladder: from its last rungs, through between the rails and over the wall: a hand on each rail at the chest, the lower foot up
+// onto the wall's top, up on it as the hips go through, the other past it and down onto the roof, and the first one after it. f: 0 on the
+// ladder → 1 standing on the roof; backwards, it's how you get onto a ladder from up there. → { pose, feet }
+export function ladderOver(L, f) {
+  const { n, F, R, at } = ladderAt(L), S = sillOf(L), roof = L.head[1] - L.foot[1], y0 = topRung(L) - RUNG, A = ladderPose(L, L.foot[1] + y0), in1 = Math.hypot(L.roof[0] - L.foot[0], L.roof[2] - L.foot[2]), pin = A.pelvis, rel = [pin[1] - L.foot[1], 0.31];
+  const end = roof + BODY.hipHeight, K = [[0, rel[1], rel[0], -0.05], [0.2, 0.27, rel[0] + 0.07, 0.12], [0.42, -0.04, S + 0.8, 0.3], [0.6, -0.42, S + 0.86, 0.2], [0.8, -0.86, (L.par || 0) > 0.3 ? S + 0.5 : end - 0.02, 0.22], [1, -in1, end, 0]];
+  const [o, h, lean] = spline(K, f), pelvis = at(h, 0, o), upv = leaned(F, lean), limbs = {}, lead = A.limbs.lf.h < A.limbs.rf.h ? 'lf' : 'rf';
+  for (const [id, s] of [['lf', -1], ['rf', 1]]) { const p0 = A.limbs[id].p, st = at(roof + BODY.ankle, s * 0.11, -in1), bez = (a, c, b, v) => { const w = 1 - v; return [0, 1, 2].map(i => w * w * a[i] + 2 * w * v * c[i] + v * v * b[i]); }; let p, flat;
+    if (id === lead) { const on = at(S + BODY.ankle, s * 0.1, -0.52), u = seg(f, 0.1, 0.34), w = seg(f, 0.82, 1); p = w > 0 ? add(lerp3(on, st, w), [0, 1, 0], Math.sin(w * Math.PI) * 0.32) : bez(p0, at(S + 0.5, s * 0.14, 0.12), on, u); flat = u < 1 ? (u > 0.8 ? (u - 0.8) * 5 : 0) : 1; }
+    else { const u = seg(f, 0.46, 0.92); p = u > 0 ? bez(p0, at(S + 0.95, s * 0.15, -0.85), st, u) : p0; flat = u > 0.8 ? (u - 0.8) * 5 : 0; }
+    const start = id === lead ? f <= 0.1 : f <= 0.46; p = within(p, hipOf(pelvis, R, s), LEG * 0.995); limbs[id] = limb(p); limbs[id].toe = start ? A.limbs[id].toe : add(add(p, F, 0.14), [0, -0.045, 0]); limbs[id].toeK = start ? 1 : flat; }
+  for (const [id, s, t0] of [['lh', -1, lead === 'lf' ? 0.5 : 0.6], ['rh', 1, lead === 'rf' ? 0.5 : 0.6]]) { const B = A.limbs[id], g = seg(f, t0, t0 + 0.3), rest = add(add(add(pelvis, R, s * 0.26), [0, -0.06, 0]), F, 0.05);
+    limbs[id] = limb(within(g > 0 ? add(lerp3(B.p, rest, g), R, s * 0.08 * Math.sin(g * Math.PI)) : B.p, shoulderOf(pelvis, upv, R, s), ARM + BODY.palm), n, g > 0 ? 0 : 1, g > 0 ? null : B.hold); }
+  return { pose: poseOf('ladder', pelvis, n, lean, limbs, at(S + 1.2, 0, -4)), feet: [pelvis[0], pelvis[1] - BODY.hipHeight, pelvis[2]] };
 }
 
 // ---- up a boulder: hand over hand on its side, the feet on it below, one limb at a time; over its crown when the hands are on it

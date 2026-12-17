@@ -13,7 +13,7 @@
 import { underfoot } from '../gen/underfoot.js';
 import { riverAt } from '../gen/rivers.js';
 import { Climber, BODY } from './climber.js';
-import { mantlePose, vaultPose, ladderPose, RUNG, RockClimb, FormClimb } from './moves.js';
+import { mantlePose, vaultPose, ladderPose, ladderOver, ladderTop, RUNG, RockClimb, FormClimb } from './moves.js';
 export const GRAVITY = 9.81;
 // a jog, a sprint (the speeds the recorded gaits cover: player/adventurer.js GAITS), and a jump that's a person's: about 0.75 m at its height
 const WALK = 3.4, RUN = 7.0, JUMP = 3.85, MAX_SLOPE = 1.1; // rise/run ≈ 48°
@@ -21,7 +21,7 @@ const COYOTE = 0.13, BUFFER = 0.16;       // off an edge you can still jump for 
 const SLIDE_MIN = 5.2, SLIDE_FRICTION = 3.2;
 const SWIM_DEPTH = 1.2;         // feet this far under when you're swimming: head and shoulders out
 const REPOSE = 0.56;            // loose ground stands no steeper than about 30°
-const LADDER = 0.9;                                        // m/s up or down a ladder
+const LADDER = 0.78;                                       // m/s up or down a ladder
 
 export class Controller {
   constructor(world, pos) {
@@ -39,7 +39,8 @@ export class Controller {
   grabLadder(l) {
     const fromTop = this.pos[1] > l.foot[1] + 1.5;
     this.ladT = 0; this.ladFrom = this.pos.slice(); this.ladDir = 0; this.mode = 'ladder'; this.ladder = l; this.vel = [0, 0, 0]; this.facing = l.facing;
-    this.pos = [l.head[0], fromTop ? l.head[1] - 1.2 : Math.max(l.foot[1], this.pos[1]), l.head[2]];
+    this.ladOver = fromTop ? { t: 0, dur: 1.9, dir: -1, off: [this.pos[0] - l.roof[0], 0, this.pos[2] - l.roof[2]] } : null; if (fromTop) { this.ladT = 9; return; }      // (from the roof: backwards through between the rails, onto the top rungs)
+    this.pos = [l.head[0], Math.max(l.foot[1], this.pos[1]), l.head[2]];
   }
   // Sit or lie at a spot (world position, facing); getting up returns you to `standAt`.
   seatAt(pos, facing, pose, standAt) { this.mode = 'seat'; this.seat = { pose, standAt: standAt.slice() }; this.pos = pos.slice(); this.facing = facing; this.vel = [0, 0, 0]; }
@@ -80,7 +81,7 @@ export class Controller {
     this.mode = 'vault'; this.vault = { from: this.pos.slice(), to, E, top, n, depth, t: 0, dur, sp, lead: Math.random() < 0.5 ? 'lf' : 'rf', key: (this._mk = (this._mk || 0) + 1) }; this.vel = [0, 0, 0];
   }
   // the moves the body makes over things, as IK targets (player/moves.js), or null
-  get movePose() { return this.mode === 'mantle' ? this._mp : this.mode === 'vault' ? this._vp : this.mode === 'ladder' ? ladderPose(this.ladder, this.pos[1], Math.min(1, this.ladT / 0.45), this.ladFrom, this.ladDir) : null; }
+  get movePose() { return this.mode === 'mantle' ? this._mp : this.mode === 'vault' ? this._vp : this.mode === 'ladder' ? this.ladOver ? this._lp || ladderOver(this.ladder, this.ladOver.dir > 0 ? 0 : 1).pose : ladderPose(this.ladder, this.pos[1], Math.min(1, this.ladT / 0.45), this.ladFrom, this.ladDir) : null; }
 
   // input: { fwd, right, run, jump, yaw, tired } — yaw is the camera heading
   // (landed, jumped: what happened over the frame's steps; the game clears them once it's read them, frame())
@@ -276,16 +277,22 @@ export class Controller {
   stepLadder(dt, input, speedFactor) {
     const l = this.ladder;
     this.climbing = Math.abs(input.fwd) > 0; this.speed = 0; this.grounded = true; this.facing = l.facing;
+    if (this.ladOver) {
+      const O = this.ladOver; O.t += dt * speedFactor; const f = Math.min(1, O.t / O.dur), P = ladderOver(l, O.dir > 0 ? f : 1 - f), k = O.off ? Math.max(0, 1 - f * 3) : 0; this._lp = P.pose; this.pos = P.feet; this.climbing = true; this.where = null;
+      if (k > 0) { for (const p of [this.pos, P.pose.pelvis, ...Object.values(P.pose.limbs).map(q => q.p)]) { p[0] += O.off[0] * k; p[2] += O.off[2] * k; } }
+      if (f >= 1) { this.ladOver = null; this._lp = null; if (O.dir > 0) { this.mode = 'walk'; this.pos = l.roof.slice(); this.vel = [0, 0, 0]; this.where = this.world.groundAt(this.pos[0], this.pos[2], this.pos[1] + 0.1).where; } else this.pos = [l.head[0], ladderTop(l), l.head[2]]; }
+      return;
+    }
     if (input.jump) {                          // let go: drop off backwards
       this.mode = 'walk'; this.grounded = false;
       this.vel = [-Math.sin(l.facing) * 1.5, 0.5, -Math.cos(l.facing) * 1.5]; return;
     }
     this.ladT += dt; if (this.ladT < 0.4) return; this.ladDir = Math.sign(input.fwd);      // (hands and feet on it first)
-    if (!input.fwd && this.pos[1] > l.foot[1] + 0.05) { const u = (this.pos[1] - l.foot[1]) / RUNG, d = (Math.round(u) - u) * RUNG; if (Math.abs(d) > 0.004) this.pos[1] = Math.min(l.head[1] - 0.75, this.pos[1] + Math.sign(d) * Math.min(Math.abs(d), LADDER * 0.6 * dt)); }      // (stopped: the move you're in the middle of is finished, so you stand with all four on)
+    if (!input.fwd && this.pos[1] > l.foot[1] + 0.05) { const u = (this.pos[1] - l.foot[1]) / RUNG, d = (Math.round(u) - u) * RUNG; if (Math.abs(d) > 0.004) this.pos[1] = Math.min(ladderTop(l), this.pos[1] + Math.sign(d) * Math.min(Math.abs(d), LADDER * 0.6 * dt)); }      // (stopped: the move you're in the middle of is finished, so you stand with all four on)
     let y = this.pos[1] + input.fwd * LADDER * speedFactor * dt * (input.tired && input.fwd > 0 ? 0.3 : 1);
-    if (y >= l.head[1] - 0.75 && input.fwd > 0) { const Q = ladderPose(l, this.pos[1]), P = Q.limbs; this.mantleTo(l.roof.slice(), 1.45 / speedFactor); this.mantle.from = [Q.pelvis[0], Q.pelvis[1] - BODY.hipHeight, Q.pelvis[2]]; this.mantle.start = Object.fromEntries(Object.keys(P).map(k => [k, P[k].p.slice()])); this.overWall(this.mantle); return; }   // over the parapet onto the roof, from the rungs your hands and feet are on
+    if (y >= ladderTop(l) - 1e-6 && input.fwd > 0) { this.pos = [l.head[0], ladderTop(l), l.head[2]]; this.ladOver = { t: 0, dur: 1.9, dir: 1 }; this._lp = ladderOver(l, 0).pose; return; }   // over the wall onto the roof, between the rails
     if (y <= l.foot[1] && input.fwd < 0) { this.mode = 'walk'; y = l.foot[1]; this.pos = [l.foot[0], y, l.foot[2]]; return; }
-    this.pos = [l.head[0], Math.max(l.foot[1], Math.min(l.head[1] - 0.75, y)), l.head[2]];
+    this.pos = [l.head[0], Math.max(l.foot[1], Math.min(ladderTop(l), y)), l.head[2]];
     this.where = null;
   }
 }

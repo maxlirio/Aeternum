@@ -70,6 +70,7 @@ function palmPlan(g, H, sd) {
     const [co, cy] = g.C, pdir = [-1, 0], pn = ccw(pdir), K = [co - g.r * 0.25, cy + g.r + rp];
     return settle({ W: [K[0] + Lp, K[1]], pdir, pn }, H, sd, [0.9, 0.43]);
   }
+  if (g.kind === 'press') return settle({ W: [-0.005, rp], pdir: [-1, 0], pn: ccw([-1, 0]) }, H, sd, [0.34, 0.94]);      // (the heel of the hand at the edge, flat on it, fingers in; the forearm stands up out of it, the weight on it)
   // deep tops lie the palm down on them; shallow lips hook the fingers over (φ: 0 hooked, π/2 flat)
   const phi = g.kind === 'corner' ? 0 : g.kind === 'top' ? 1.25 : clamp((g.d - 0.06) / 0.1, 0, 1) * 1.3;
   const u = phi / (Math.PI / 2), pdir = [-Math.sin(phi), Math.cos(phi)], pn = ccw(pdir), s = (Lp - 0.9 * H.rf) * (1 - u) + 0.03 * u;     // (hooked: the knuckles level with the top, so the fingers lie over it)
@@ -161,14 +162,14 @@ export const FOREARM_ROLL = ROLL;
 // A wrist only bends so far: 70° toward the palm, 60° back, 25° to either side, and it barely turns (the forearm does the turning). The hand's
 // turn on the forearm, from its modelled pose, is split into those and each held to its range. → the bends it was asked for, in degrees (for tests).
 export const WRIST = { flex: 1.22, ext: 1.05, dev: 0.44, twist: 0.17 };
-function limitWrist(H) {
+function limitWrist(H, ext = WRIST.ext) {
   const q0 = H.hand.userData.q0, d = q0.clone().invert().multiply(H.hand.quaternion), L = H.local, Fl = L.F.clone().normalize(), Nl = L.N.clone().normalize(), Al = new THREE.Vector3().crossVectors(Fl, Nl).normalize();
   const r = new THREE.Vector3(d.x, d.y, d.z), pr = Fl.clone().multiplyScalar(r.dot(Fl)), tw = new THREE.Quaternion(pr.x, pr.y, pr.z, d.w); if (tw.lengthSq() < 1e-12) tw.identity(); else tw.normalize();
   const sw = d.clone().multiply(tw.clone().invert()); if (sw.w < 0) { sw.x = -sw.x; sw.y = -sw.y; sw.z = -sw.z; sw.w = -sw.w; }
   const sa = 2 * Math.acos(clamp(sw.w, -1, 1)), sv = new THREE.Vector3(sw.x, sw.y, sw.z); if (sv.lengthSq() > 1e-12) sv.normalize().multiplyScalar(sa); else sv.set(0, 0, 0);
   let twa = 2 * Math.atan2(pr.dot(Fl), d.w); if (twa > Math.PI) twa -= 2 * Math.PI; if (twa < -Math.PI) twa += 2 * Math.PI;
   const flex = sv.dot(Al), dev = sv.dot(Nl), out = { flex: flex * 57.3, dev: dev * 57.3, twist: twa * 57.3 };
-  const f2 = clamp(flex, -WRIST.ext, WRIST.flex), d2 = clamp(dev, -WRIST.dev, WRIST.dev), t2 = clamp(twa, -WRIST.twist, WRIST.twist);
+  const f2 = clamp(flex, -ext, WRIST.flex), d2 = clamp(dev, -WRIST.dev, WRIST.dev), t2 = clamp(twa, -WRIST.twist, WRIST.twist);
   if (f2 !== flex || d2 !== dev || t2 !== twa) {
     const v = Al.clone().multiplyScalar(f2).addScaledVector(Nl, d2), a = v.length(), q = a > 1e-9 ? new THREE.Quaternion().setFromAxisAngle(v.normalize(), a) : new THREE.Quaternion();
     H.hand.quaternion.copy(q0).multiply(q.multiply(new THREE.Quaternion().setFromAxisAngle(Fl, t2))); H.hand.updateMatrixWorld(true); out.held = true;
@@ -191,7 +192,7 @@ export function gripHand(H, g, amount = 1) {
   }
   // open: the hand turned the same way, fingers barely bent (the rest pose's own curl)
   H.hand.getWorldQuaternion(_p); const cur = _p.clone(); setWorldQuat(H.hand, cur.slerp(Rw, clamp(amount * 1.6, 0, 1)));
-  H.wrist = limitWrist(H);
+  H.wrist = limitWrist(H, g.kind === 'press' ? 1.5 : WRIST.ext);      // (with your weight on it a wrist bends back nearly square)
   for (const fn of FINGERS) {
     const F = H.fingers[fn], pl = P.fingers[fn]; F.bones.forEach((b, i) => { b.quaternion.copy(F.q0[i]); b.updateMatrixWorld(true); });
     const k = clamp((amount - 0.35) / 0.65, 0, 1);

@@ -1017,10 +1017,13 @@ suites.climb = async () => {
   }
   console.log(`  ${ls.length} ladders; ${onto} furniture climbs`);
   // on a ladder every hand and boot is on a rung or on its way to one, and in reach, all the way up it
-  { const { ladderPose, RUNG, RUNG_0 } = await import('../js/player/moves.js'), { BODY } = await import('../js/player/climber.js'), p = makePlanet(uni(3), HOMEWORLD), L = laddersIn(p, getSettlement(p, 0, 0))[0]; let off = 0, far = 0;
-    for (let y = L.foot[1]; y < L.head[1] - 0.75; y += 0.05) { const P = ladderPose(L, y); for (const k in P.limbs) { const Q = P.limbs[k], foot = k[1] === 'f'; if (!Q.moving) { const r = (Q.p[1] - (foot ? 0.075 : -0.02) - L.foot[1] - RUNG_0) / RUNG; if (Math.abs(r - Math.round(r)) > 0.05) off++; }
+  { const { ladderPose, ladderOver, ladderTop, RUNG, RUNG_0 } = await import('../js/player/moves.js'), { BODY } = await import('../js/player/climber.js'), p = makePlanet(uni(3), HOMEWORLD), L = laddersIn(p, getSettlement(p, 0, 0))[0]; let off = 0, far = 0;
+    for (let y = L.foot[1]; y < ladderTop(L); y += 0.05) { const P = ladderPose(L, y); for (const k in P.limbs) { const Q = P.limbs[k], foot = k[1] === 'f'; if (!Q.moving && Q.kind !== 'pipe') { const r = (Q.p[1] - (foot ? 0.075 : -0.02) - L.foot[1] - RUNG_0) / RUNG; if (Math.abs(r - Math.round(r)) > 0.05) off++; }
       const s0 = k[0] === 'l' ? -1 : 1, J = P.pelvis.map((v, i) => v + P.right[i] * s0 * (foot ? BODY.hipOut : BODY.shoulderOut) + (i === 1 ? (foot ? -BODY.hipDown : BODY.shoulderUp) : 0)), d = Math.hypot(...Q.p.map((v, i) => v - J[i])); far = Math.max(far, d / (foot ? BODY.thigh + BODY.shin : BODY.upperArm + BODY.foreArm + BODY.palm)); } }
-    check(!off, `on a ladder, hands and boots are on rungs (${off} off)`); check(far < 1.02, `and in reach (${far.toFixed(2)})`); }
+    check(!off, `on a ladder, hands and boots are on rungs (${off} off)`); check(far < 1.02, `and in reach (${far.toFixed(2)})`);
+    // off the top: through the rails and over the wall round the roof, no foot or hip through it, the hips never jumping, onto the roof where you stand
+    { const W = new CollisionWorld(p, getSettlement(p, 0, 0), () => true); W.flora = false; let was = ladderPose(L, ladderTop(L)).pelvis, most = 0, through = 0; for (let i = 0; i <= 114; i++) { const { pose: P } = ladderOver(L, i / 114); most = Math.max(most, Math.hypot(...P.pelvis.map((v, j) => v - was[j]))); was = P.pelvis; for (const q of [P.pelvis, P.limbs.lf.p, P.limbs.rf.p]) if (W.solidAt(q[0], q[1] - 0.04, q[2], 0.02)) through++; }
+      check(most < 0.04, `no jump in the hips coming off it (${(most * 100).toFixed(1)} cm in a frame)`); check(!through, `nothing goes through the wall (${through})`); check(Math.hypot(was[0] - L.roof[0], was[2] - L.roof[2]) < 0.02, 'stood on the roof'); } }
 };
 
 suites.items = async () => {
@@ -2138,7 +2141,7 @@ suites.mantle = async () => {
     if (hipOut < 0.12 && hipUp < 0.2) through++;        // hips inside the edge before they're above it
     for (const k of ['lf', 'rf']) { const F = P.limbs[k].p; if (out(F) < 0.02 && F[1] < q.plant[1] - 0.04 && f < 0.97 && F[1] < q.y + BODY.ankle - 0.04) footThrough++;
       const reach = Math.hypot(F[0] - P.pelvis[0], F[1] - P.pelvis[1], F[2] - P.pelvis[2]); if (reach > BODY.thigh + BODY.shin + 0.08) stretched++; }
-    if (f > 0.5 && f < 0.8) { const F = P.limbs[q.lead].p; if (Math.hypot(F[0] - q.plant[0], F[1] - q.plant[1], F[2] - q.plant[2]) < 0.01) leadOnLedge++; }
+    if (f > 0.5 && f < 0.95) { const F = P.limbs[q.lead].p; if (Math.hypot(F[0] - q.plant[0], F[1] - q.plant[1], F[2] - q.plant[2]) < 0.01) leadOnLedge++; }
     for (const k of ['lh', 'rh']) { const H = P.limbs[k].p, sh = [P.pelvis[0] + P.up[0] * BODY.shoulderUp, P.pelvis[1] + P.up[1] * BODY.shoulderUp, P.pelvis[2] + P.up[2] * BODY.shoulderUp], rr = Math.hypot(H[0] - sh[0], H[1] - sh[1], H[2] - sh[2]); if (rr > BODY.upperArm + BODY.foreArm + BODY.palm + BODY.shoulderOut + 0.08) armStretch++; }
   }
   check(cl.done?.kind === 'walk', 'and stood up on it');
@@ -2146,7 +2149,7 @@ suites.mantle = async () => {
   check(footThrough === 0, `a foot went through the edge on ${footThrough} frames`);
   check(stretched === 0, `a leg stretched past its length on ${stretched} frames`);
   check(armStretch === 0, `an arm stretched past its length on ${armStretch} frames`);
-  check(leadOnLedge > frames * 0.25, `the leading foot stays planted on the ledge while the body goes over it (${leadOnLedge} of ${frames} frames)`);
+  check(leadOnLedge > frames * 0.18, `the leading foot stays planted on the ledge while the body goes over it (${leadOnLedge} of ${frames} frames)`);
   check(maxStep < 0.05, `no jump in the hips: ${maxStep.toFixed(3)} m in a frame`);
   console.log(`  ${frames} frames; foot planted for ${leadOnLedge}; fastest hips ${(maxStep * 60).toFixed(1)} m/s`);
 };

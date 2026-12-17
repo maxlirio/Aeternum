@@ -12,6 +12,21 @@ import { faceAhead, faceBelowEdge, holdsNear, aOf, outOf, facesNear, CORNER_STEP
 export const BODY = { upperArm: 0.294, foreArm: 0.263, palm: 0.09, thigh: 0.45, shin: 0.415, ankle: 0.085,
   shoulderUp: 0.47, shoulderOut: 0.19, hipDown: 0.05, hipOut: 0.10, hipHeight: 0.95 };
 const ARM = BODY.upperArm + BODY.foreArm, LEG = BODY.thigh + BODY.shin;
+const seg = (f, a, b) => ease(clamp((f - a) / (b - a), 0, 1));
+// Where a bent knee goes. hip, foot: the joint and the ankle; pole: where it would like to point; sd: that side. Where there's a wall in front
+// (clear: its edge E, the way out n, its top y) it turns out to the side, only as far as keeps it off it → the pole to use, and the knee
+const KNEE_OFF = 0.075;
+export function kneeClear(hip, foot, pole, sd, clear) {
+  const d = sub(foot, hip), l0 = len(d) || 1, l = Math.min(l0, LEG * 0.999), u = d.map(v => v / l0), a = (BODY.thigh ** 2 - BODY.shin ** 2 + l * l) / (2 * l), h = Math.sqrt(Math.max(0, BODY.thigh ** 2 - a * a));
+  const flat = v => { const w = add(v, u, -dot(v, u)), m = len(w) || 1; return w.map(q => q / m); }, w = flat(sub(pole, hip)), raw = add(flat(sd), w, -dot(flat(sd), w)), m = len(raw) || 1, side = raw.map(q => q / m), knee = t => { const c = Math.cos(t), s = Math.sin(t); return add(add(hip, u, a), [0, 1, 2].map(i => w[i] * c + side[i] * s), h); };
+  let best = null, bo = -9, bt = 0; if (!clear) return { pole, knee: knee(0) };
+  const off = (P, r) => P[1] > clear.y + r ? 9 : Math.max(dot(sub(P, clear.E), clear.n), P[1] - clear.y) - r;      // (how far off the wall: out from it, or up over it)
+  for (let t = 0; t <= 1.35; t += 0.09) { const K = knee(t), o = Math.min(off(K, KNEE_OFF), off(lerp3(K, foot, 0.4), 0.06), off(lerp3(K, hip, 0.35), 0.08)); if (o > bo + 1e-4) { bo = o; best = K; bt = t; } if (o >= 0) break; }
+  return { pole: add(add(hip, sub(best, add(hip, u, a)), 2), u, a), knee: best, t: bt };
+}
+// a smooth path through keys [[f, v, v, ...], ...], still at both ends → the values at f
+export function spline(K, f) { let k = 0; while (k < K.length - 2 && f > K[k + 1][0]) k++; const A = K[k], B = K[k + 1], P = K[Math.max(0, k - 1)], Q = K[Math.min(K.length - 1, k + 2)], d = B[0] - A[0], u = clamp((f - A[0]) / d, 0, 1), u2 = u * u, u3 = u2 * u;
+  return A.slice(1).map((_, i) => { const c = i + 1, m0 = k === 0 ? 0 : (B[c] - P[c]) / (B[0] - P[0]) * d, m1 = k + 2 >= K.length ? 0 : (Q[c] - A[c]) / (Q[0] - A[0]) * d; return (2 * u3 - 3 * u2 + 1) * A[c] + (u3 - 2 * u2 + u) * m0 + (-2 * u3 + 3 * u2) * B[c] + (u3 - u2) * m1; }); }
 const LIMBS = ['lh', 'rh', 'lf', 'rf'], isHand = k => k === 'lh' || k === 'rh', isLeft = k => k === 'lh' || k === 'lf';
 const STRIDE = { hand: 0.62, foot: 0.5 };
 const EDGE_TURN = 0.45;                              // ...and the chest turned this far (rad) toward it
@@ -520,48 +535,56 @@ export class Climber {
     if (!stand) { stand = [c[0] - n[0] * 0.75, y, c[2] - n[1] * 0.75]; g = W.groundAt(stand[0], stand[2], y + 0.2).h; }
     if (Math.abs(g - y) > 0.8 || W.ceilingAt(stand[0], stand[2], g) < g + 1.9 || W.solidAt(stand[0], g + 1.2, stand[2], 0.25)) { this.blocked = 'nothing to stand on up there'; return false; }
     const lead = this.limb.rf.p[1] >= this.limb.lf.p[1] ? 'rf' : 'lf', trail = lead === 'rf' ? 'lf' : 'rf', R = this.right(), s = lead === 'lf' ? -1 : 1;
+    // the edge itself as it's really there, and the hands a shoulder apart on it, clear of a corner
+    const F = T.hold.face, ts = Math.sign(F.t[0] * n[1] - F.t[1] * n[0]) || 1, yT = T.hold.felt?.ledge ? T.hold.felt.E[1] : y, aT = T.hold.a, Tk = T === lh ? 'lh' : 'rh', Ok = T === lh ? 'rh' : 'lh';
+    const mid = F.w < 0.8 ? F.w / 2 : clamp(aT - ts * (T === lh ? -1 : 1) * 0.22, 0.34, F.w - 0.34), along = da => [F.t[0] * da, 0, F.t[1] * da], place = (a, press) => { const d = along(a - aT), h = { ...T.hold, a, p: add(T.hold.p, d), press, twin: undefined }; if (h.felt?.E) h.felt = { ...h.felt, E: add(h.felt.E, d) }; return h; };
+    const spot = k => mid + ts * (isLeft(k) ? -1 : 1) * 0.22, edge = add(T.hold.felt?.ledge ? T.hold.felt.E : T.hold.p, along(mid - aT)); edge[1] = yT;
+    const keep = k => ({ t0: 0, t1: 0, p: this.limb[k].p.slice(), hold: this.gripHold(k, this.limb[k].hold) }), hook = k => { const h = place(spot(k), false); return { p: this.endOf(k, h), hold: h }; }, press = k => { const h = place(spot(k), true); return { p: [h.p[0], yT + 0.06, h.p[2]], hold: h }; };
+    const hands = { [Tk]: [keep(Tk), { t0: 0.43, t1: 0.54, ...press(Tk) }], [Ok]: [keep(Ok)] };
+    if (O.hold.kind !== 'top') { const h = hook(Ok); if ((h.hold.a - aT) * ts * (isLeft(Ok) ? -1 : 1) > 0.16) hands[Ok].push({ t0: 0.02, t1: 0.17, ...h }); }      // (the hand left below comes up beside the other first)
+    hands[Ok].push({ t0: 0.33, t1: 0.44, ...press(Ok) });
     // where the leading foot lands: just in from the edge, on whatever's there (a parapet's top, or the roof)
-    const plantXZ = [c[0] - n[0] * 0.2 + R[0] * s * 0.13, c[2] - n[1] * 0.2 + R[2] * s * 0.13], plantY = Math.max(W.groundAt(plantXZ[0], plantXZ[1], y + 0.2).h, y - 0.1);
-    this.topOut = { t: 0, dur: 1.95, from: this.pelvis.slice(), stand: [stand[0], g, stand[2]], edge: c, y, n, lead, trail, plant: [plantXZ[0], plantY + BODY.ankle, plantXZ[1]], feet: { lf: this.limb.lf.p.slice(), rf: this.limb.rf.p.slice() }, hands: { lh: this.limb.lh.p.slice(), rh: this.limb.rh.p.slice() } };
+    const E2 = [edge[0] - n[0] * 0.1 + R[0] * s * 0.06, edge[2] - n[1] * 0.1 + R[2] * s * 0.06], gr = W.groundAt(E2[0], E2[1], yT + 0.2).h, plantY = Math.abs(gr - yT) < 0.15 ? gr : yT, drop = yT - g;
+    this.topOut = { t: 0, dur: drop > 0.3 ? 2.3 : 2.0, from: this.pelvis.slice(), stand: [stand[0], g, stand[2]], edge, y: yT, n, lead, trail, off: lead === 'rf' ? 'rh' : 'lh', drop, plant: [edge[0] + n[0] * 0.01 + n[1] * s * 0.06, plantY + BODY.ankle, edge[2] + n[1] * 0.01 - n[0] * s * 0.06], feet: { lf: this.limb.lf.p.slice(), rf: this.limb.rf.p.slice() }, hands };
     this.state = 'top'; return true;
   }
-  // A mantle, the way a person does it: arms press the hips up to the edge; the leading foot comes
-  // out, up and over and lands on the ledge; weight goes onto it, the leg drives the body up and over,
-  // the hands let go as the shoulders pass above them; the other leg follows clear of the edge. The
-  // hips stay outside the edge until they're above it, so nothing passes through anything.
+  // Over the edge, the way a person heaves up: hung from both hands hooked over it, pulled up while the feet walk up the wall; as the chest
+  // comes over, the hands turned over one at a time to press down on it; the arms pressed straight; a foot up on it between them; stood up
+  // through that leg, the other foot carried past; and, where the roof's lower than the wall round it, down behind. The hips stay
+  // outside the edge until they're above it, so nothing passes through anything.
   stepTop(dt) {
     const q = this.topOut; q.t += dt; this.effort = 1;
-    const f = Math.min(1, q.t / q.dur), n = [q.n[0], 0, q.n[1]], R = [n[2], 0, -n[0]], E = q.edge;      // (in the wall's own frame: at a corner the body was turned to the arris, and squares up to the wall as it goes over)
-    { q.n0 = q.n0 || this.normal.slice(); const e = ease(clamp(f / 0.45, 0, 1)), xx = q.n0[0] + (n[0] - q.n0[0]) * e, zz = q.n0[2] + (n[2] - q.n0[2]) * e, l = Math.hypot(xx, zz) || 1; this.normal = [xx / l, 0, zz / l]; }
+    const tf = Math.min(1, q.t / q.dur), f = tf + 0.09 * Math.sin(Math.PI * tf), n = [q.n[0], 0, q.n[1]], R = [n[2], 0, -n[0]], E = q.edge;      // (in the wall's own frame: at a corner the body was turned to the arris, and squares up to the wall as it goes over)
+    { q.n0 = q.n0 || this.normal.slice(); const e = seg(f, 0, 0.4), xx = q.n0[0] + (n[0] - q.n0[0]) * e, zz = q.n0[2] + (n[2] - q.n0[2]) * e, l = Math.hypot(xx, zz) || 1; this.normal = [xx / l, 0, zz / l]; }
     const at = (out, up, side = 0) => [E[0] + n[0] * out + R[0] * side, q.y + up, E[2] + n[2] * out + R[2] * side];
-    const start0 = sub(q.from, E), o0 = start0[0] * n[0] + start0[2] * n[2], y0 = q.from[1] - q.y, endUp = q.stand[1] - q.y + BODY.hipHeight, sd = sub(q.stand, E), outEnd = sd[0] * n[0] + sd[2] * n[2], sideEnd = sd[0] * R[0] + sd[2] * R[2];
-    // the hips: [f, out from the edge, up from it]
-    const K = [[0, o0, y0], [0.3, 0.3, -0.45], [0.5, 0.26, -0.08], [0.62, 0.14, 0.24], [0.76, -0.16, 0.55], [1, outEnd, endUp]];
-    let k = 0; while (k < K.length - 2 && f > K[k + 1][0]) k++;
-    const A = K[k], B = K[k + 1], u = (f - A[0]) / (B[0] - A[0]), P0 = K[Math.max(0, k - 1)], P3 = K[Math.min(K.length - 1, k + 2)], dF = B[0] - A[0];
-    const herm = c => { const m0 = k === 0 ? 0 : (B[c] - P0[c]) / (B[0] - P0[0]) * dF, m1 = k + 2 >= K.length ? 0 : (P3[c] - A[c]) / (P3[0] - A[0]) * dF, u2 = u * u, u3 = u2 * u; return (2 * u3 - 3 * u2 + 1) * A[c] + (u3 - 2 * u2 + u) * m0 + (-2 * u3 + 3 * u2) * B[c] + (u3 - u2) * m1; };
-    const side0 = dot(sub(q.from, E), R);
-    this.pelvis = at(herm(1), herm(2), side0 * (1 - f) + sideEnd * ease(clamp((f - 0.5) / 0.5, 0, 1)));
-    // the torso goes over with the weight: well forward as the leg drives, upright again to stand
-    q.lean = 1.1 * Math.sin(Math.PI * clamp((f - 0.12) / 0.8, 0, 1)) ** 1.3;
-    const bez = (a, c, b, v) => { const w = 1 - v; return [w * w * a[0] + 2 * w * v * c[0] + v * v * b[0], w * w * a[1] + 2 * w * v * c[1] + v * v * b[1], w * w * a[2] + 2 * w * v * c[2] + v * v * b[2]]; };
-    const sideOf = k => k === 'lf' ? -1 : 1, onTop = k => add(add(q.stand, R, sideOf(k) * 0.11), [0, BODY.ankle, 0]);
-    // the leading foot: off the wall, out round the edge, down on the ledge; there until the body is over it, then a step to where it stands
-    { const L = this.limb[q.lead]; L.hold = null;
-      const v = ease(clamp((f - 0.22) / 0.28, 0, 1)), over = bez(q.feet[q.lead], at(0.42, 0.34, sideOf(q.lead) * 0.13), q.plant, v), w = ease(clamp((f - 0.8) / 0.18, 0, 1));
-      L.p = add(lerp3(over, onTop(q.lead), w), [0, 1, 0], Math.sin(w * Math.PI) * 0.1); }
-    // the trailing foot pushes off late, hangs below the hip for a moment, then swings up and over clear of the edge
-    { const L = this.limb[q.trail]; L.hold = null;
-      const hang = add(this.pelvis, [0, -0.72, 0]), wallFoot = q.feet[q.trail], d = len(sub(wallFoot, this.pelvis)), v = ease(clamp((f - 0.3) / 0.18, 0, 1)), low = d < 0.8 ? lerp3(wallFoot, hang, v * 0.5) : lerp3(wallFoot, hang, Math.max(v, clamp((d - 0.8) / 0.08, 0, 1)));
-      if (!q.swing && f >= 0.56) q.swing = low.slice();
-      if (q.swing) { const sw = ease(clamp((f - 0.56) / 0.36, 0, 1)); L.p = bez(q.swing, at(0.28, 0.5, sideOf(q.trail) * 0.14), onTop(q.trail), sw); } else L.p = low; }
-    // the hands stay pressed on the edge, then come away one after the other as the shoulders rise above them
-    for (const [k, t0] of [[q.lead === 'rf' ? 'lh' : 'rh', 0.5], [q.lead === 'rf' ? 'rh' : 'lh', 0.56]]) { const g = ease(clamp((f - t0) / 0.3, 0, 1)), L = this.limb[k]; if (g > 0) L.hold = null; L.p = lerp3(q.hands[k], this.restEnd(k, this.pelvis), g); }
+    const start0 = sub(q.from, E), o0 = start0[0] * n[0] + start0[2] * n[2], y0 = q.from[1] - q.y, endUp = q.stand[1] - q.y + BODY.hipHeight, sd = sub(q.stand, E), outEnd = sd[0] * n[0] + sd[2] * n[2], sideEnd = sd[0] * R[0] + sd[2] * R[2], side0 = dot(sub(q.from, E), R);
+    // the hips and the lean of the back: [f, out from the edge, up from it, lean]
+    const low = q.drop > 0.3, K = [[0, o0, y0, 0], [0.12, Math.max(0.37, o0 * 0.6 + 0.15), y0 + 0.04, 0], [0.36, 0.4, -0.3, 0.2], [0.5, 0.37, -0.03, 0.45], [0.6, 0.31, 0.14, 0.62], [0.71, 0.17, 0.38, 0.78], [0.83, -0.16, low ? 0.74 : 0.72, 0.45], [1, outEnd, endUp, 0]];
+    const P = spline(K, f); this.pelvis = at(P[0], P[1], side0 * (1 - seg(f, 0, 0.5)) + sideEnd * seg(f, 0.6, 1)); q.lean = Math.max(0, P[2]);
+    const sideOf = k => isLeft(k) ? -1 : 1, onTop = k => add(add(q.stand, R, sideOf(k) * 0.11), [0, BODY.ankle, 0]);
+    const bez = (a, c, b, v) => { const w = 1 - v; return [0, 1, 2].map(i => w * w * a[i] + 2 * w * v * c[i] + v * v * b[i]); };
+    // the feet: up the wall a step each as you pull, then the leading one onto the top, and the other past it to where you stand. A foot on the
+    // wall is on the ball of it (toe), on the top flat.
+    for (const k of [q.lead, q.trail]) { const L = this.limb[k], lead = k === q.lead, s = sideOf(k) * 0.13; L.hold = null; L.f = 1;
+      const w0 = lead ? 0.08 : 0.24, up1 = lead ? -0.98 : -0.78, wall = at(0.2, Math.max(up1, q.feet[k][1] - q.y), s), a = seg(f, w0, w0 + 0.16), t0 = lead ? 0.53 : low ? 0.76 : 0.74, t1 = lead ? 0.66 : low ? 0.96 : 0.9, u = seg(f, t0, t1);
+      let p = add(lerp3(q.feet[k], wall, a), n, Math.sin(a * Math.PI) * 0.07), toe = add(add(p, n, -0.125), [0, 0.045, 0]), tk = a > 0 && a < 1 ? 0.6 : 1;
+      if (!lead) { const b = seg(f, 0.58, 0.76); if (b > 0) { p = add(add(p, n, 0.3 * b), [0, 1, 0], 0.22 * b); tk *= 1 - b; } const J = add(this.pelvis, [0, -BODY.hipDown, 0]), d = len(sub(p, J)); if (d > LEG * 0.98) { p = add(J, sub(p, J), LEG * 0.98 / d); tk = clamp(1 - (d / LEG - 0.98) / 0.15, 0, 1); } if (u <= 0) q.swing = p.slice(); }      // (left behind as the body goes up, it hangs)
+      if (u > 0) { const to = lead ? q.plant : onTop(k), from = lead ? wall : q.swing || p; p = bez(from, lead ? at(0.34, 0.42, s) : at(low ? 0.12 : 0.3, low ? 1.15 : 0.75, s), to, u); tk = u > 0.75 ? (u - 0.75) * 4 : Math.max(0, 1 - u * 5); }
+      if (lead) { const w = seg(f, low ? 0.83 : 0.86, 1); if (w > 0) p = add(lerp3(q.plant, onTop(k), w), [0, 1, 0], Math.sin(w * Math.PI) * (low ? 0.34 : 0.08)); }
+      if (u > 0) toe = add(add(p, n, -0.14), [0, -0.045, 0]);
+      L.p = p; L.toeAt = { toe, k: tk }; L.clear = f < 0.78 ? { E, n, y: q.y } : null; }
+    // the hands: hooked over the edge, then turned over to press on it, the one you were hanging by last, then off as the body goes past them
+    for (const k of ['lh', 'rh']) { const L = this.limb[k], H = q.hands[k], s = isLeft(k) ? -1 : 1; let i = 0; while (i < H.length - 1 && f >= H[i + 1].t0) i++;
+      const A = H[i], B = H[i - 1], v = B ? clamp((f - A.t0) / (A.t1 - A.t0), 0, 1) : 1, away = seg(f, k === q.off ? 0.74 : 0.8, k === q.off ? 0.9 : 0.96);
+      if (away > 0) { L.hold = null; L.grip = 0; const rest = add(add(add(this.pelvis, R, s * 0.26), [0, -0.06, 0]), n, -0.05); L.p = add(lerp3(H.at(-1).p, rest, away), add(n, R, s), Math.sin(away * Math.PI) * 0.07); continue; }
+      L.p = v < 1 ? add(add(lerp3(B.p, A.p, ease(v)), n, Math.sin(v * Math.PI) * 0.06), [0, 1, 0], Math.sin(v * Math.PI) * 0.07) : A.p;
+      L.hold = v < 0.3 && B ? B.hold : A.hold; L.grip = v < 0.3 ? 1 - v / 0.3 : clamp((v - 0.6) / 0.4, 0, 1); L.busy = v < 1; }
     // nothing reaches further than it can: a limb that would comes in as far as it has to
-    const fw = [-n[0], 0, -n[2]], L0 = Math.hypot(q.lean, 1), sh = add(this.pelvis, [fw[0] * q.lean / L0, 1 / L0, fw[2] * q.lean / L0], BODY.shoulderUp);
+    const L0 = Math.hypot(q.lean, 1), sh = add(this.pelvis, [-n[0] * q.lean / L0, 1 / L0, -n[2] * q.lean / L0], BODY.shoulderUp);
     const within = (p, c, most) => { const d = sub(p, c), l = len(d); return l > most ? add(c, d, most / l) : p; };
-    for (const k of ['lf', 'rf']) this.limb[k].p = within(this.limb[k].p, this.pelvis, (BODY.thigh + BODY.shin) * 0.98);
+    for (const k of ['lf', 'rf']) this.limb[k].p = within(this.limb[k].p, this.pelvis, (BODY.thigh + BODY.shin) * 0.995);
     for (const k of ['lh', 'rh']) this.limb[k].p = within(this.limb[k].p, add(sh, R, (k === 'lh' ? -1 : 1) * BODY.shoulderOut), (BODY.upperArm + BODY.foreArm + BODY.palm) * 0.98);
+    this.lookAt = at(-2.5, f < 0.4 ? 0.2 : 0.9);
     if (f >= 1) this.done = { kind: 'walk', pos: q.stand, facing: Math.atan2(-q.n[0], -q.n[1]) };
   }
 
@@ -582,6 +605,7 @@ export class Climber {
     let up = [f[0] * lean, 1, f[2] * lean]; const ul = len(up); up = [up[0] / ul, up[1] / ul, up[2] / ul];
     const limbs = {};
     for (const k of LIMBS) { const L = this.limb[k]; limbs[k] = { p: L.p.slice(), n: L.hold ? [L.hold.n[0], 0, L.hold.n[1]] : null, grip: L.hold && L.f >= 0.85 ? 1 : L.hold ? (L.f - 0.5) * 2 : 0, moving: this.inAir(k), kind: L.hold?.kind || null, hold: this.gripHold(k, L.hold) }; if (limbs[k].grip < 0) limbs[k].grip = 0;
+      if (this.state === 'top') { if (isHand(k)) { limbs[k].grip = L.hold ? L.grip ?? 1 : 0; limbs[k].hold = L.hold; limbs[k].moving = !!L.busy; } else if (L.toeAt) { limbs[k].toe = L.toeAt.toe; limbs[k].toeK = L.toeAt.k; limbs[k].clear = L.clear; } }
       const h = L.hold; if (!isHand(k) && h && h.kind !== 'ground' && !h.face.tower && this.state !== 'leap') {      // the boot on its toe: as the leg above it straightens, the heel comes up
         const T = toeOf(h), J = this.jointOf(k, this.pelvis, R), st = clamp((len(sub(L.p, J)) / LEG - 0.8) / 0.2, 0, 1) * 0.3, c = Math.cos(st), q = this.inAir(k) || this.state === 'mount' ? ease(clamp((L.f - 0.55) / 0.45, 0, 1)) : 1; void c;
         limbs[k].toe = T; limbs[k].toeK = q; limbs[k].ledge = !!h.felt?.ledge; limbs[k].heel = st * q; } }

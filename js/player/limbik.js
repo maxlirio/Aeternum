@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import { gripHand, wristFor, rollNeed, FOREARM_ROLL } from './grasp.js';
 import { gripOfHold } from './handhold.js';
+import { kneeClear } from './climber.js';
 
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _d = new THREE.Vector3(), _e = new THREE.Vector3();
 const _q = new THREE.Quaternion(), _pq = new THREE.Quaternion(), _wq = new THREE.Quaternion();
@@ -116,7 +117,7 @@ export function applyClimbPose(rig, pose, toRender = p => p, grounded = {}) {
     if (cUp) G.tilt = Math.max(-0.6, Math.min(1.5, slant(v3(G.E).sub(shoulder).normalize()) + 0.3));
     const gripAt = () => { hp.copy(hp0); if (G) { const w = v3(wristFor(G, RH)), e = H.grip >= 1 ? 1 : (H.grip * H.grip * (3 - 2 * H.grip)); hp.lerp(w, e); } };
     gripAt();
-    const elbowPole = shoulder.clone().addScaledVector(sd, 0.5).addScaledVector(new THREE.Vector3(0, 1, 0), -0.45).addScaledVector(F, 0.05);     // (out to the side and down: never back behind the body, which wrenches the shoulder)
+    const elbowPole = pose.state === 'ladder' ? shoulder.clone().addScaledVector(sd, 0.3).addScaledVector(F, -0.12).addScaledVector(new THREE.Vector3(0, 1, 0), -0.6) : shoulder.clone().addScaledVector(sd, 0.5).addScaledVector(new THREE.Vector3(0, 1, 0), -0.45).addScaledVector(F, 0.05);     // (out to the side and down: never back behind the body, which wrenches the shoulder)
     // the arm is put from its modelled pose every frame (so no roll is carried over from the last one), and where the hand has a grip the elbow
     // swings round the shoulder-to-wrist line to where the forearm needs least roll to bring the palm round: a forearm only turns so far
     // the shoulder rises with the arm, as a real one does (the collarbone lifts and the shoulder blade turns up, about a third of the lift
@@ -132,7 +133,9 @@ export function applyClimbPose(rig, pose, toRender = p => p, grounded = {}) {
     }
     const fromRest = () => { for (const b of [ua, la, ha]) if (b.userData.qi || b.userData.q0) b.quaternion.copy(b.userData.qi || b.userData.q0); ua.updateMatrixWorld(true); };      // (from the idle pose's own arm where there is one)
     let pole = elbowPole;
-    if (G && (ua.userData.qi || ua.userData.q0)) {
+    if (G?.kind === 'press') pole = shoulder.clone().addScaledVector(sd, 0.34).addScaledVector(F, -0.5).addScaledVector(new THREE.Vector3(0, 1, 0), -0.1);      // (pressing down: the elbow behind the hand, as in a dip)
+    else if (G && (H.hold.kind === 'rung' || H.hold.r)) pole = shoulder.clone().addScaledVector(sd, 0.3).addScaledVector(F, -0.12).addScaledVector(new THREE.Vector3(0, 1, 0), -0.6);      // (on a ladder the elbows hang, a little out)
+    else if (G && (ua.userData.qi || ua.userData.q0)) {
       const axis = hp.clone().sub(shoulder).normalize(); let best = null;
       for (const sw of [0, -0.35, 0.35, -0.7, 0.7, -1.05, 1.05]) {
         const pp = elbowPole.clone().sub(shoulder).applyAxisAngle(axis, sw).add(shoulder); fromRest(); solveLimb(ua, la, ha, hp, pp);
@@ -149,6 +152,7 @@ export function applyClimbPose(rig, pose, toRender = p => p, grounded = {}) {
     const hip = th.getWorldPosition(new THREE.Vector3());
     const kneeUp = Math.max(0, fp.y - hip.y + 0.5);     // (a foot up near hip height: the knee comes up and out, it doesn't go through what's in front)
     const kneePole = hip.clone().addScaledVector(sd, 0.3).addScaledVector(F, 0.5 + kneeUp * 0.6).addScaledVector(new THREE.Vector3(0, 1, 0), 0.1 + kneeUp * 0.45);     // (a foot up near the hip: the knee goes up and toward the wall, not splayed out to the side (that tears the skin at the hip), never back through the body)
+    if (Fo.clear) { const E = toRender(Fo.clear.E[0], Fo.clear.y, Fo.clear.E[2]); kneePole.fromArray(kneeClear(hip.toArray(), fp.toArray(), kneePole.toArray(), sd.toArray(), { E, y: E[1], n: Fo.clear.n }).pole); }      // (up against a wall, the knees turn out along it, not into it)
     for (const b of [th, ca, fo]) if (b.userData.qi || b.userData.q0) b.quaternion.copy(b.userData.qi || b.userData.q0);     // (the leg too from its idle pose each frame: nothing winds up)
     th.updateMatrixWorld(true);
     miss = Math.max(miss, solveLimb(th, ca, fo, fp, kneePole));
