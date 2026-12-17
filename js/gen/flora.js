@@ -6,6 +6,7 @@
 import { sitesNear, tracksNear, onTrack } from './outposts.js';
 import { hashInts, hashStr } from '../core/hash.js';
 import { surfaceAt, cleared } from './surface.js';
+import { treeLine,regionAt } from './geography.js';
 import { moisture } from './terrain.js';
 import { smoothstep } from '../core/noise.js';
 import { landTraits, gridTraits } from './land.js';
@@ -80,7 +81,8 @@ function floraTile0(planet, ti, tj) {
     const e = 1.5, hx = surfaceAt(planet, x + e, z).h - s.h, hz = surfaceAt(planet, x, z + e).h - s.h;
     const ny = e / Math.hypot(hx, e, hz);                                         // 1 = flat
     const moist = moisture(planet, x, z), above = s.h - planet.seaLevel, L = { trees: Lt, shrub: Ls, fern: Lf };
-    const alpine = 1 - smoothstep(C.treeline - 150, C.treeline + 80, s.h);
+    const line=treeLine(planet,regionAt(planet,x,z));
+    const alpine = 1 - smoothstep(line - 150, line + 80, s.h);
     const lush = smoothstep(0.5, 0.85, moist), flat = smoothstep(0.7, 0.88, ny);   // lush: where the ground colour (gen/chunk.js) is turning green
     // patchy: woods come in stands, not an even carpet
     const stand = 0.5 + 0.5 * Math.sin(x / 83 + Math.sin(z / 57) * 2) * Math.cos(z / 71 + Math.sin(x / 49) * 2);
@@ -91,7 +93,7 @@ function floraTile0(planet, ti, tj) {
     const roll = r(3);
     let sp = null;
     if (roll < pTree) {     // which tree: the planet's species, weighted by how well this spot suits each
-      const set = plantSet(planet), altF = Math.max(0, s.h - planet.seaLevel) / Math.max(1, C.treeline - planet.seaLevel);
+      const set = plantSet(planet), altF = Math.max(0, s.h - planet.seaLevel) / Math.max(1, line - planet.seaLevel);
       let tot = 0; const w = set.map(k => { const S = SPECIES[k]; const v = Math.exp(-((moist - S.moist) ** 2) / 0.08 - ((altF - S.alt) ** 2) / 0.12) + 0.02; tot += v; return v; });
       let q = r(4) * tot; sp = set[set.length - 1];
       for (let i = 0; i < set.length; i++) { q -= w[i]; if (q < 0) { sp = set[i]; break; } }
@@ -128,7 +130,7 @@ export function grassTile(planet, ti, tj) {
     const ci = ti * n + a, cj = tj * n + b, r = k => hashInts(seed, [ci, cj, k]) / 4294967296;
     const x = (ci + r(1)) * GCELL, z = (cj + r(2)) * GCELL;
     const s = surfaceAt(planet, x, z);
-    if (s.town > 0.01 || s.road > 0.01 || s.h < planet.seaLevel + 1.5 || s.h > planet.climate.treeline + 150) continue;
+    if (s.town > 0.01 || s.road > 0.01 || s.h < planet.seaLevel + 1.5 || s.h > treeLine(planet,regionAt(planet,x,z)) + 150) continue;
     const moist = moisture(planet, x, z), lush = smoothstep(0.2, 0.75, moist);
     if (r(3) > (0.25 + 0.7 * lush) * LG(x, z, 'grass')) continue;
     out.push(x, s.h, z, 0.35 + 0.55 * r(4) * (0.5 + lush), lush);

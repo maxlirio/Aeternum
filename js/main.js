@@ -36,6 +36,7 @@ import { FleetWarView } from './render/fleetwar.js';
 import { noteExplored } from './world/gencache.js';
 import { isCloudWorld, cloudOf } from './gen/skyisles.js';
 import { cultureOf } from './gen/culture.js';
+import { GEOGRAPHY_VERSION } from './gen/geography.js';
 import { makePlanet } from './gen/planet.js';
 import { getSettlement, settlementNear, townOfKey, address, regionOf } from './gen/settlement.js';
 import { DUTY, berthAt, inPort, shipAt as greatShipAt, tendersAt, patrolsAt } from './gen/voyages.js';
@@ -240,7 +241,7 @@ function newUniverse() {
   const words = fixed ? null : crypto.getRandomValues(new Uint32Array(2));
   const hex = fixed ? seedHex(seedFromHex(fixed.padStart(16, '0').slice(0, 16))) : seedHex(makeSeed(words[0], words[1]));
   store.create(hex, EPOCH, Date.now());
-  store.meta.frontier = 3;
+  store.meta.frontier = GEOGRAPHY_VERSION;
   store.meta.nextCharacter = 1;
   return { fresh: true };
 }
@@ -347,7 +348,7 @@ async function start(fresh) {
   let motor;
   function streetTopic(t) {
     const nation = townSociety(planet,s)?.nation;
-    return localNews(store,s,t,planet.dayLength,raid,nation && frontsOf(planet,nation).length,weatherAt(planet,t).wind);
+    return localNews(store,s,t,planet.dayLength,raid,nation && frontsOf(planet,nation).length,weatherAt(planet,t,ctrl.pos).wind);
   }
   if (arriving && ftl && !ftl.shipG.children.length) { const H = ftlHandoff(); if (H) ftlShipIn(shipView, H); }      // (your ship in the tunnel, if it isn't yet)
   const tenderLoads = new TenderLoads(root);
@@ -886,7 +887,7 @@ async function start(fresh) {
     const news = store.events.filter(e => NEWS.includes(e.type)).slice(-10).reverse();
     const owed = (player.fines || []).reduce((n, f) => n + f.amount, 0);
     const list = es => `<ul class="events">${es.map(e => `<li>${describeEvent(e, planet)}</li>`).join('') || '<li class="none">Nothing yet.</li>'}</ul>`;
-    await modal(() => ui.terminal({ title: tvOnly ? `${s.name} news` : `${b.owner} — terminal`, sections: tvOnly ? [{ h: 'Today', html: list(news) }, { h: 'Weather', html: `<p>${weatherAt(planet, t).label}</p>` }] : [
+    await modal(() => ui.terminal({ title: tvOnly ? `${s.name} news` : `${b.owner} — terminal`, sections: tvOnly ? [{ h: 'Today', html: list(news) }, { h: 'Weather', html: `<p>${weatherAt(planet, t, ctrl.pos).label}</p>` }] : [
       { h: 'Your account', html: `<p>${player.credits ?? 0} cr${owed ? ` · <b class="late">${owed} cr in fines</b>` : ''}${player.job ? ` · ${esc(player.job.employer)}, ${player.job.wage} cr/h` : ''}</p>` },
       { h: 'Messages', html: list(mine) }, { h: `${s.name} news`, html: list(news) },
       { h: 'Time', html: `<p>Day ${dayNumber(planet, t)}, ${formatHour(solarHour(planet, t))} · ${planet.name}, a ${(planet.dayLength / 3600).toFixed(1)}-hour day</p>` }] }));
@@ -1034,7 +1035,7 @@ async function start(fresh) {
     }
     // a wreck still moving carries on into whatever's next
     for (const D of wrecks.list.values()) { const sp = Math.hypot(D.vel[0], D.vel[2]); if (D.ride || sp < 4 || D.kind === 'ship') continue; const hitAny = (O, id, make) => { const d = Math.hypot(O.pos[0] - D.pos[0], O.pos[2] - D.pos[2]); if (d > (D.L + O.L) * 0.42 || d < 0.01) return; const M = make(), nx = (O.pos[0] - D.pos[0]) / d, nz = (O.pos[2] - D.pos[2]) / d, vn = D.vel[0] * nx + D.vel[2] * nz; if (vn < 1) return; wrecks.hit(M, vn, [0, M.H * 0.5, 0], [0, 0, 1]); wrecks.shove(M, nx * vn * 0.6, vn * 0.05, nz * vn * 0.6); wrecks.hit(D, vn * 0.7, [D.L * 0.45, D.H * 0.5, 0], [-1, 0, 0]); D.vel[0] -= nx * vn * 0.7; D.vel[2] -= nz * vn * 0.7; fx.sparks([(O.pos[0] + D.pos[0]) / 2, D.pos[1] + 0.7, (O.pos[2] + D.pos[2]) / 2], 22, 8); }; for (const O of wrecks.list.values()) if (O !== D && !O.ride && O.kind !== 'ship') hitAny(O, O.id, () => O); for (const v of vehicles) if (v.id !== D.id && ride?.v.id !== v.id) hitAny({ pos: v.pos, L: typeOf(v).L }, v.id, () => crashRec(v.id, v)); for (const v of traffic) if (!v.parked && !trafficGone.has(v.id)) hitAny({ pos: v.pos, L: typeOf(v).L }, v.id, () => { trafficGone.add(v.id); return crashRec(v.id, v, typeOf(v)); }); }
-    const wx = weatherAt(planet, t).wind;
+    const wx = weatherAt(planet, t, ctrl.pos).wind;
     wreckView.update(dt, wrecks, (x, z, y) => Math.max(world.groundAt(x, z, y).h, planet.seaLevel), fx, wx, ctrl.pos[0], ctrl.pos[2]);
     fx.update(dt, renderer);
     // forget the far old ones that aren't yours (saved all the same)
@@ -1427,7 +1428,7 @@ async function start(fresh) {
   // ---- interstellar travel: the holo map (ui/holomap.js), the jump, and coming out of it over another world
   const dropDelta = k => { const d = store.getDelta(k); if (d) store.patchDelta(k, Object.fromEntries(Object.keys(d).map(x => [x, undefined]))); };
   async function holoFlow() {
-    let pick = null; await modal(async () => { pick = await openHoloMap(U, HERE); });
+    let pick = null; await modal(async () => { pick = await openHoloMap(U, HERE, planet.frontier); });
     if (pick) await ftlJump(pick);
   }
   async function ftlJump(to) {
@@ -1692,7 +1693,7 @@ async function start(fresh) {
         if (r.a === 'work') say(p.given, workLine(pop, p));
         if (r.a === 'home') say(p.given, homeLine(pop, p));
         if (r.a === 'family') say(p.given, familyLine(pop, p));
-        if (r.a === 'chat') say(met ? p.given : 'They', smallTalk(pop, store, p, t, weatherAt(planet, t), a.activity, n++));
+        if (r.a === 'chat') say(met ? p.given : 'They', smallTalk(pop, store, p, t, weatherAt(planet, t, ctrl.pos), a.activity, n++));
         if (r.a === 'way') {
           const dests = directionsFrom(pop, polity, player, p);
           const w = await ui.choose({ title: 'Directions', sub: 'Where to?', options: dests.map((d, i) => ({ a: 'go', v: String(i), label: d.label[0].toUpperCase() + d.label.slice(1), note: `${Math.round(Math.hypot(d.pos[0] - ctrl.pos[0], d.pos[2] - ctrl.pos[2]))} m` })) });
@@ -2549,7 +2550,7 @@ async function start(fresh) {
     }
     dreadTick(now); airTick(now); awayBattles(dt);
     // the burnt towns smoke for days (and burn for the first hours)
-    if ((smokeK -= dt) <= 0) { smokeK = 0.2; const w = weatherAt(planet, now).wind;
+    if ((smokeK -= dt) <= 0) { smokeK = 0.2; const w = weatherAt(planet, now, ctrl.pos).wind;
       for (const R of ruinsNear) { const age = now - R.t0; if (age > planet.dayLength * 3) continue; for (let k = 0; k < 4; k++) { const a = hashStr(k * 31 + 7, R.key) / 4294967296 * 6.283, r = R.R * (0.2 + 0.6 * (hashStr(k * 17 + 3, R.key) / 4294967296)), x = R.cx + Math.cos(a) * r, z = R.cz + Math.sin(a) * r, y = landY(x, z);
         if (age < planet.dayLength / 6) { fx.flame([x, y + 2, z], 6, w); fx.burnLight?.([x, y + 2, z], 3, 1); } fx.smoke([x, y + 6, z], 14, w, 0.05, 0.5); } } }
     // the one going on: its ship, its sirens, its beam and what the beam does
@@ -2614,7 +2615,7 @@ async function start(fresh) {
       for (const m of V.beam.children) if (m !== V.core) { if (!B) { m.scale.set(0.001, 0.001, 0.001); continue; } const gy = landY(B[0], B[1]), L = keel[1] - gy, dx = B[0] - keel[0], dz = B[1] - keel[2];
         m.scale.set(1 + Math.sin(tt * 37 + m.id) * 0.08, Math.hypot(L, dx, dz), 1); m.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), new THREE.Vector3(dx, -L, dz).normalize()); } }
     V.hit.visible = !!B; if (B) { const gy = landY(B[0], B[1]); V.hit.position.set(...toRender(B[0], gy, B[1])); V.hit.scale.setScalar(0.85 + Math.sin(tt * 23) * 0.12 + Math.random() * 0.1); }
-    if (B) { const gy = landY(B[0], B[1]), p = [B[0], gy, B[1]], w = weatherAt(planet, now).wind;
+    if (B) { const gy = landY(B[0], B[1]), p = [B[0], gy, B[1]], w = weatherAt(planet, now, ctrl.pos).wind;
       fx.flame([p[0], gy + 3, p[2]], 12, w); fx.flame([p[0], gy + 3, p[2]], 9, w); fx.smoke([p[0], gy + 8, p[2]], 22, w, 0.04, 0.6); fx.burnLight?.(p, 6, 1);
       if ((beamSnd -= dt) <= 0) { beamSnd = 1.1; sound.beam(p); }
       // you, under it: there's nothing left of anyone under it, and near it the heat takes the skin off you
@@ -3153,7 +3154,7 @@ async function start(fresh) {
         // A keyboard turn hands its final heading back to the instructor.
         if (manual || flight.onGround || flight.airspeed <= 35) aimSt = {};     // (the instructor picks up from however the ship is flying when it's next in charge)
         flight.step(dt, { throttle: (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0), pitch: Math.max(-1, Math.min(1, stick[1] + kp + ip)), roll: Math.max(-1, Math.min(1, stick[0] + kr + ir)),
-          yaw: Math.max(-1, Math.min(1, rudder + iy)), up: keys.has('Space'), down: keys.has('KeyQ'), boost: input.run, brake: keys.has('KeyB'), wind: (w => { const k = 1 - bayShelter(fleet, ...flight.pos); return k >= 1 ? w : w && (Array.isArray(w) ? w.map(v => v * k) : typeof w === 'object' ? Object.fromEntries(Object.entries(w).map(([a, v]) => [a, typeof v === 'number' && a !== 'dir' && a !== 'heading' ? v * k : v])) : w * k); })(weatherAt(planet, t).wind) });
+          yaw: Math.max(-1, Math.min(1, rudder + iy)), up: keys.has('Space'), down: keys.has('KeyQ'), boost: input.run, brake: keys.has('KeyB'), wind: (w => { const k = 1 - bayShelter(fleet, ...flight.pos); return k >= 1 ? w : w && (Array.isArray(w) ? w.map(v => v * k) : typeof w === 'object' ? Object.fromEntries(Object.entries(w).map(([a, v]) => [a, typeof v === 'number' && a !== 'dir' && a !== 'heading' ? v * k : v])) : w * k); })(weatherAt(planet, t, ctrl.pos).wind) });
         if (manual) aimDir=flight.fwd.slice(); }
         ctrl.pos = [flight.pos[0], flight.pos[1] + 2.4, flight.pos[2]]; ctrl.facing = flight.facing; ctrl.speed = 0;
         afterFlight(dt, t);
@@ -3674,9 +3675,9 @@ async function start(fresh) {
     runOver(t);
     if (!inSpace) { fauna.update(dt, ctrl.pos[0], ctrl.pos[2], ctrl.pos[1]); faunaView.update(dt, fauna, ctrl.pos[0], ctrl.pos[2]); }
     if (!inSpace) { { const v = flight ? flight.vel : ride?.vel; outposts.update(ctrl.pos[0], ctrl.pos[2], flight ? ctrl.pos[1] - roughY(ctrl.pos[0], ctrl.pos[2]) : 0, v ? Math.hypot(v[0] || 0, v[2] || 0) : 0); } rivers.update(ctrl.pos[0], ctrl.pos[2], dt); harbour?.update(ctrl.pos[0], ctrl.pos[2], clock.now(), dt); }
-    if (!flight || flight.altitude() < 60) grass.update(ctrl.pos[0], ctrl.pos[2], dt, weatherAt(planet, t).wind, cam.yaw + (cam.cur != null && cam.cur < 1 ? 0 : 0)); grass.group.visible = (!flight || flight.altitude() < 60) && !params.has('nograss');
+    if (!flight || flight.altitude() < 60) grass.update(ctrl.pos[0], ctrl.pos[2], dt, weatherAt(planet, t, ctrl.pos).wind, cam.yaw + (cam.cur != null && cam.cur < 1 ? 0 : 0)); grass.group.visible = (!flight || flight.altitude() < 60) && !params.has('nograss');
     const camW = [camera.position.x + origin[0], camera.position.y + origin[1], camera.position.z + origin[2]];
-    const wx = params.has('weather') ? { ...weatherAt(planet, t), ...JSON.parse(params.get('weather')) } : weatherAt(planet, t);
+    const wx = params.has('weather') ? { ...weatherAt(planet, t, ctrl.pos), ...JSON.parse(params.get('weather')) } : weatherAt(planet, t, ctrl.pos);
     const skyState = sky.update(t, new THREE.Vector3(rp[0], rp[1], rp[2]), camera.position, wx, ctrl.pos[1] - altRef);
     try { helmLamp(dt, 1 - skyState.day); } catch (e) { console.warn('helmet lamp', e); }
     if (cloudW && !flight && ctrl.pos[1] < cloudOf(planet).deck + 40) {      // fell off a deck, down into the clouds: you come round back on your town's deck, hurt
@@ -3689,7 +3690,7 @@ async function start(fresh) {
       for (const b of s.buildings || []) { const D = store.getDelta('scorch/' + b.key); if (!D) continue; const age = t - D.t; if (age > planet.dayLength) continue;
         const [x, z] = s.toWorld(b.O[0] + b.ex[0] * b.w / 2 + b.ez[0] * b.d / 2, b.O[1] + b.ex[1] * b.w / 2 + b.ez[1] * b.d / 2), top = s.h + (b.floors || 2) * 3.2, hot = age < planet.dayLength / 12;
         if (Math.hypot(x - ctrl.pos[0], z - ctrl.pos[2]) > 1500) continue;
-        if (hot) { fx.flame([x, top, z], 3); fx.burnLight?.([x, top, z], 2.5, 1); } fx.smoke([x, top + 1, z], hot ? 6 : 3, weatherAt(planet, t).wind, hot ? 0.05 : 0.14, hot ? 0.55 : 0.3); } }
+        if (hot) { fx.flame([x, top, z], 3); fx.burnLight?.([x, top, z], 2.5, 1); } fx.smoke([x, top + 1, z], hot ? 6 : 3, weatherAt(planet, t, ctrl.pos).wind, hot ? 0.05 : 0.14, hot ? 0.55 : 0.3); } }
     if (skyIsles) skyIsles.update(ctrl.pos[0], ctrl.pos[1], ctrl.pos[2], dt, skyState.dir, origin, THREE.MathUtils.smoothstep(skyState.dir.y, -0.12, 0.08));
     { const alt = ctrl.pos[1] - altRef; terrainFar.value.set(8000, 15700, alt > 2500 ? alt : 0); { const fadeOn = alt > 2500, tm = terrain.material; if (tm.transparent !== fadeOn) { tm.transparent = fadeOn; tm.needsUpdate = true; root.traverse(o => { if (o.userData.land) o.renderOrder = fadeOn ? -1 : 6; }); } } inSpace = alt > 45000; root.visible = !inSpace; sea.visible = alt < 7000 && !cloudW; if (weatherView.clouds) weatherView.clouds.visible = alt < 22000;
       globeView.update(dt, ctrl.pos[0], ctrl.pos[2], rp[0], rp[2], alt, skyState.dir, camera, origin[1]);

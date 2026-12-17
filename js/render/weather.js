@@ -79,13 +79,14 @@ export class WeatherView {
     this.ru.uDay.value = sky.day;
     this.ru.uRain.value += (w.rain * (camera.position.y < this.base && !sheltered ? 1 : 0) - this.ru.uRain.value) * Math.min(1, dt * (sheltered ? 4 : 0.5));
     if (this.ru.uRain.value > 0.01) {
-      const vx = w.wind[0], vy = -11, vz = w.wind[1], R = this.rel, P = this.rpos.array, c = camera.position;
+      const snow=w.snow||0, drift=1-.68*snow, streak=.11-.093*snow;
+      const vx = w.wind[0]*drift, vy = -11+9.55*snow, vz = w.wind[1]*drift, R = this.rel, P = this.rpos.array, c = camera.position;
       const wrap = (v, h) => v > h ? v - 2 * h : v < -h ? v + 2 * h : v;
       const dx = c.x - (this.lastCam?.x ?? c.x), dy = c.y - (this.lastCam?.y ?? c.y), dz = c.z - (this.lastCam?.z ?? c.z);   // the box travels with you
       for (let i = 0, j = 0; i < R.length; i += 3, j += 6) {
         R[i] = wrap(R[i] + vx * dt - dx, 12); R[i + 1] = wrap(R[i + 1] + vy * dt - dy, 8); R[i + 2] = wrap(R[i + 2] + vz * dt - dz, 12);
         const x = c.x + R[i], y = c.y + R[i + 1], z = c.z + R[i + 2];
-        P[j] = x; P[j + 1] = y; P[j + 2] = z; P[j + 3] = x - vx * 0.11; P[j + 4] = y - vy * 0.11; P[j + 5] = z - vz * 0.11;
+        P[j] = x; P[j + 1] = y; P[j + 2] = z; P[j + 3] = x - vx * streak; P[j + 4] = y - vy * streak; P[j + 5] = z - vz * streak;
       }
       this.rpos.needsUpdate = true;
     }

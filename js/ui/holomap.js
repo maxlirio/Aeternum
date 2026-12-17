@@ -1,7 +1,10 @@
 // The holo map: the ship's navigation screen, opened in space. The stars of the home sector (gen/stars.js) as a slowly
 // turning projection; pick one and its worlds come up on their orbits; pick a world and what's known of it from orbit
 // (its kind, its peoples, how they build, whether they're at war) with the jump to it. Resolves { system, body } or null.
-import { starChart, worldPreview, jumpOf } from '../gen/stars.js';
+import { makePlanet } from '../gen/planet.js';
+import { surveyPoint } from '../gen/surface-map.js';
+import { GEOGRAPHY_VERSION } from '../gen/geography.js';
+import { addressOf, starChart, worldPreview, jumpOf } from '../gen/stars.js';
 
 const CSS = `
 .holo { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; background: radial-gradient(ellipse at center, rgba(4,20,30,0.55), rgba(0,4,8,0.88)); font: 13px/1.45 system-ui, sans-serif; color: #bdf4ff; }
@@ -9,7 +12,7 @@ const CSS = `
 .holo .screen::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: repeating-linear-gradient(0deg, rgba(150,240,255,0.05) 0 1px, transparent 1px 3px); animation: holoScan 6s linear infinite; }
 @keyframes holoScan { from { background-position: 0 0; } to { background-position: 0 60px; } }
 .holo canvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
-.holo .side { border-left: 1px solid rgba(120,230,255,0.25); padding: 22px 22px 18px; display: flex; flex-direction: column; gap: 10px; background: rgba(0,12,20,0.35); }
+.holo .side { overflow:auto; min-height:0; border-left: 1px solid rgba(120,230,255,0.25); padding: 22px 22px 18px; display: flex; flex-direction: column; gap: 10px; background: rgba(0,12,20,0.35); }
 .holo h2 { margin: 0; font-size: 20px; letter-spacing: 0.06em; color: #e6fdff; text-shadow: 0 0 12px rgba(90,220,255,0.7); font-weight: 600; }
 .holo .k { color: rgba(170,235,255,0.65); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; }
 .holo .row { display: flex; justify-content: space-between; border-bottom: 1px solid rgba(120,230,255,0.12); padding: 3px 0; }
@@ -19,24 +22,45 @@ const CSS = `
 .holo button.ghost { margin-top: 0; background: transparent; box-shadow: none; border-color: rgba(140,240,255,0.3); font-weight: 500; }
 .holo button[disabled] { opacity: 0.35; cursor: default; }
 .holo .here { color: #ffd890; }
-@media (max-width: 760px) { .holo .screen { grid-template-columns: 1fr; grid-template-rows: 1fr auto; } .holo .side { border-left: 0; border-top: 1px solid rgba(120,230,255,0.25); } }`;
+.holo .screen { grid-template-columns:minmax(0,1fr) 330px; grid-template-rows:minmax(0,1fr); }
+.holo .atlas { position:relative; flex:none; margin:0; }
+.holo .atlas canvas { height:auto; aspect-ratio:2; border-radius:4px; cursor:zoom-in; }
+.holo .atlas figcaption { font:11px/1.6 system-ui,sans-serif; letter-spacing:.03em; color:#a5d3df; margin-top:4px; }
+.holo .atlas.large { position:absolute; inset:0 330px 0 0; padding:4%; background:#031a24; z-index:1; display:flex; flex-direction:column; justify-content:center; }
+.holo .atlas .surface { position:relative; }
+.holo .atlas.large .surface { width:min(100%, 112vh); align-self:center; }
+.holo .atlas.large canvas { cursor:crosshair; max-height:none; }
+.holo .atlas.large .surface::after { content:''; position:absolute; left:var(--east); top:var(--south); transform:translate(-50%,-50%); width:13px; height:13px; pointer-events:none; border:1px solid #fff; border-radius:50%; box-shadow:0 0 0 1px #00111d, inset 0 0 0 1px #00111d; }
+.holo .atlas .survey, .holo .atlas small { display:none; }
+.holo .atlas.large small { display:block; margin-top:5px; font:12px/1.5 system-ui,sans-serif; color:#9db9c7; }
+.holo .atlas.large .survey { display:block; font:13px/1.5 ui-monospace,monospace; margin-top:10px; color:#9af8de; font-variant-numeric:tabular-nums; }
+.holo .atlas.large figcaption { font-size:14px; }
+.holo .side:has(.atlas) { gap:6px; }
+@media (max-width: 760px) { .holo .atlas.large { inset:0; } .holo .atlas canvas { max-height:120px; object-fit:contain; } .holo .side { max-height:52vh; } }
+@media (max-width: 760px) { .holo .screen { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr) auto; } .holo .side { border-left: 0; border-top: 1px solid rgba(120,230,255,0.25); } }`;
 const rgb = (c, a = 1, k = 1) => `rgba(${Math.round(Math.min(1, c[0] * k) * 255)},${Math.round(Math.min(1, c[1] * k) * 255)},${Math.round(Math.min(1, c[2] * k) * 255)},${a})`;
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const ARCH = { temperate: 'temperate', steppe: 'steppe', highland: 'highland', jungle: 'jungle', savanna: 'savanna', arid: 'desert', ocean: 'ocean', frozen: 'frozen', canyonland: 'canyon country', volcanic: 'volcanic', fungal: 'fungal', crystal: 'crystal', spireforest: 'spire forest', barren: 'barren', cloud: 'cloud world, no ground', archipelago: 'archipelago' };
 
 // U: universe seed; here: { system, body } you're over
-export function openHoloMap(U, here) {
+export function openHoloMap(U, here, frontier) {
   if (!document.getElementById('holo-css')) { const st = document.createElement('style'); st.id = 'holo-css'; st.textContent = CSS; document.head.append(st); }
   const chart = starChart(U), root = document.createElement('div'); root.className = 'holo';
   root.innerHTML = `<div class="screen"><canvas></canvas><div class="side"></div></div>`; document.body.append(root);
   const cv = root.querySelector('canvas'), side = root.querySelector('.side'), g = cv.getContext('2d');
   let sys = here.system, world = null, hover = null, t0 = performance.now(), raf = 0, view = 'stars';
   return new Promise(done => {
-    const close = v => { cancelAnimationFrame(raf); removeEventListener('keydown', key, true); root.remove(); done(v); };
-    const key = e => { if (e.code === 'Escape' || e.code === 'KeyE') { e.preventDefault(); e.stopPropagation(); if (view === 'system' && e.code === 'Escape') { view = 'stars'; world = null; panel(); } else close(null); } };
+    let worker;
+    const charts = new Map();
+    const close = v => { resize.disconnect(); worker?.terminate(); cancelAnimationFrame(raf); removeEventListener('keydown', key, true); root.remove(); done(v); };
+    const key = e => {
+      if (e.code === 'Escape' && side.querySelector('.atlas.large')) {
+        e.preventDefault(); e.stopPropagation(); side.querySelector('.atlas canvas').click(); return;
+      }
+      if (e.code === 'Escape' || e.code === 'KeyE') { e.preventDefault(); e.stopPropagation(); if (view === 'system' && e.code === 'Escape') { view = 'stars'; world = null; panel(); } else close(null); } };
     addEventListener('keydown', key, true);
     const size = () => { const r = cv.getBoundingClientRect(), d = devicePixelRatio || 1; cv.width = r.width * d; cv.height = r.height * d; g.setTransform(d, 0, 0, d, 0, 0); return r; };
-    let R = size(); addEventListener('resize', () => { R = size(); }, { once: true });
+    let R = size(); const resize = new ResizeObserver(() => { R = size(); }); resize.observe(cv);
     // where each thing is drawn this frame, for picking
     let hits = [];
     const project = (x, y, z, rot) => { const c = Math.cos(rot), s = Math.sin(rot), X = x * c - y * s, Y = x * s + y * c, tilt = 0.55; return [R.width / 2 + X, R.height / 2 + Y * tilt - z]; };
@@ -74,7 +98,89 @@ export function openHoloMap(U, here) {
       }
       raf = requestAnimationFrame(draw);
     }
+    function showSurface() {
+      const address = addressOf(sys, world), key = address.key, figure = document.createElement('figure');
+      figure.className='atlas';
+      figure.innerHTML='<figcaption>Surveying surface…</figcaption>';
+      side.querySelector('h2').after(figure);
+      const drawMap = ({data,stats}) => {
+        const m=document.createElement('canvas');
+        m.width=720; m.height=360; m.tabIndex=0;
+        m.title='Surface survey · north up · click to resize · use the pointer or arrow keys to inspect';
+        m.setAttribute('aria-expanded','false');
+        m.setAttribute('aria-label',m.title);
+        m.setAttribute('role','button');
+        m.getContext('2d').putImageData(new ImageData(data,m.width,m.height),0,0);
+        const frame = document.createElement('div');
+        frame.className = 'surface';
+        frame.append(m);
+        figure.prepend(frame);
+        const caption = figure.querySelector('figcaption');
+        const area = f => f > 0 && f < .005 ? '<1%' : Math.round(f * 100) + '%';
+        caption.textContent = stats.radius.toLocaleString() + ' km radius · ' + area(stats.water) + ' ocean · ' + area(stats.ice) + ' ice';
+        caption.title = 'Ocean coverage includes the water under sea ice.';
+        const output = document.createElement('output');
+        output.className = 'survey';
+        figure.append(output);
+        if (stats.ice > 0) {
+          const note = document.createElement('small');
+          note.textContent = 'Frozen seas count toward both ocean and ice coverage.';
+          figure.append(note);
+        }
+        const planet = Object.assign(makePlanet(U, address), { frontier });
+        let u = .5, v = .5;
+        function inspect() {
+          const lat = (.5 - v) * 180, lon = (u - .5) * 360;
+          const {height, heat, rain, ice} = surveyPoint(planet, lat * Math.PI / 180, lon * Math.PI / 180);
+          const coord = (n, neg, pos) => Math.abs(n).toFixed(1) + '°' + (n < 0 ? neg : pos);
+          const location = coord(lat, 'S', 'N') + '  ' + coord(lon, 'W', 'E');
+          const elevation = Math.max(1, Math.round(Math.abs(height))).toLocaleString() + ' m';
+          const feature = height < 0 ? (ice ? 'Sea ice' : height < -1000 ? 'Deep ocean' : height < -200 ? 'Ocean' : 'Shallows') : ice ? 'Permanent snow' :
+            (heat < .16 ? 'Cold' : heat < .4 ? 'Cool' : heat < .64 ? 'Mild' : 'Hot') +
+            (rain < .25 ? ' and dry' : rain > .69 ? ' and wet' : height > 700 ? ' uplands' : ' lowlands');
+          const measure = height < 0 ? 'Water depth ≈' + elevation : 'Elevation ≈' + elevation;
+          output.textContent = location + '  ·  ' + feature + '  ·  ' + measure;
+          figure.style.setProperty('--east', u * 100 + '%');
+          figure.style.setProperty('--south', v * 100 + '%');
+        }
+        function toggle() {
+          const open = figure.classList.toggle('large');
+          m.setAttribute('aria-expanded', String(open));
+          if (open) inspect();
+        }
+        m.onclick = toggle;
+        m.onpointermove = e => {
+          if (!figure.classList.contains('large')) return;
+          const r = m.getBoundingClientRect();
+          u = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+          v = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
+          inspect();
+        };
+        m.onkeydown = e => {
+          if (e.code === 'Enter' || e.code === 'Space') { e.preventDefault(); toggle(); return; }
+          if (!figure.classList.contains('large') || !e.code.startsWith('Arrow')) return;
+          e.preventDefault();
+          u = Math.max(0, Math.min(1, u + ((e.code === 'ArrowRight') - (e.code === 'ArrowLeft')) / 360));
+          v = Math.max(0, Math.min(1, v + ((e.code === 'ArrowDown') - (e.code === 'ArrowUp')) / 180));
+          inspect();
+        };
+      };
+      if(charts.has(key)) return drawMap(charts.get(key));
+      const job=worker=new Worker(new URL('../gen/globe-bake.js',import.meta.url),{type:'module'});
+      job.onmessage=({data})=>{
+        if (worker === job) {
+          if (charts.size >= 12) charts.delete(charts.keys().next().value);
+          charts.set(key, data);
+          drawMap(data);
+          worker = null;
+        }
+        job.terminate();
+      };
+      job.onerror = () => { figure.remove(); job.terminate(); if (job === worker) worker = null; };
+      job.postMessage({universe:U,address:key,frontier,atlas:360});
+    }
     function panel() {
+      worker?.terminate();worker=null;
       const S = chart[sys];
       if (view === 'stars') { const J = jumpOf(chart, here, { system: sys, body: 0 });
         side.innerHTML = `<div class="k">Navigation · local stars</div><h2>${esc(S.name)}</h2><div class="row"><span>Star</span><b>class ${S.cls}</b></div><div class="row"><span>Worlds</span><b>${S.bodies.length}</b></div><div class="row"><span>Distance</span><b>${sys === here.system ? '<span class="here">this system</span>' : J.ly.toFixed(1) + ' ly'}</b></div>
@@ -90,6 +196,7 @@ export function openHoloMap(U, here) {
         <div class="row"><span>Day</span><b>${W.dayH} h${W.moons ? ' · ' + W.moons + (W.moons === 1 ? ' moon' : ' moons') : ''}${W.ring ? ' · ringed' : ''}</b></div>
         <div class="row"><span>Jump</span><b>${mine ? '<span class="here">you are here</span>' : sys === here.system ? 'in-system' : J.ly.toFixed(1) + ' ly'}</b></div>
         <button data-a="jump" ${mine ? 'disabled' : ''}>Engage FTL</button><button class="ghost" data-a="back">Back to the stars</button>`;
+      if (frontier>=GEOGRAPHY_VERSION && !W.cloud) showSurface();
     }
     side.addEventListener('click', e => { const a = e.target.dataset?.a; if (!a) return;
       if (a === 'close') close(null); if (a === 'open') { view = 'system'; world = null; panel(); } if (a === 'back') { view = 'stars'; world = null; panel(); }

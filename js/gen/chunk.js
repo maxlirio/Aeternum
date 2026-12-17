@@ -7,6 +7,7 @@ import { moisture } from './terrain.js';
 import { smoothstep } from '../core/noise.js';
 import { workedNear, workedGround } from './outposts.js';
 import { groundAt, S } from './land.js';
+import { hasGeography, regionAt, treeLine } from './geography.js';
 import { geoAt } from './globe.js';
 
 const WRAP = 2 ** 17;
@@ -22,7 +23,8 @@ export function chunkData(planet, lod, i, j) {
   const vcount = n * n + skirt;
   const pos = new Float32Array(vcount * 3), nrm = new Float32Array(vcount * 3), col = new Float32Array(vcount * 3), uv = new Float32Array(vcount * 2), ground = new Uint8Array(vcount * 16), W = new Float32Array(16), GC = [0, 0, 0, 0, 0, 0], rockCol = new Uint8Array(vcount * 3);
   const lay = (k, t) => { if (t <= 0) return; if (t > 1) t = 1; for (let q = 0; q < 16; q++) W[q] *= 1 - t; W[k] += t; };
-  const far0 = Math.abs(x0) > 300000 || Math.abs(z0) > 300000, cold = far0 ? smoothstep(0.85, 1.3, Math.abs(geoAt(planet, x0, z0).lat)) : 0, C = cold ? { ...planet.climate, treeline: planet.climate.treeline * (1 - cold) - 200 * cold } : planet.climate, sea = planet.seaLevel, worked = lod <= 3 ? workedNear(planet, x0 + size / 2, z0 + size / 2, size * 0.75) : [];   // (ground people have worn away shows in the land's own colour, from any distance)
+  const localClimate=hasGeography(planet), region={};
+  const far0 = !localClimate && (Math.abs(x0) > 300000 || Math.abs(z0) > 300000), cold = far0 ? smoothstep(0.85, 1.3, Math.abs(geoAt(planet, x0, z0).lat)) : 0, C = cold ? { ...planet.climate, treeline: planet.climate.treeline * (1 - cold) - 200 * cold } : planet.climate, sea = planet.seaLevel, worked = lod <= 3 ? workedNear(planet, x0 + size / 2, z0 + size / 2, size * 0.75) : [];   // (ground people have worn away shows in the land's own colour, from any distance)
   for (let b = 0; b < n; b++) for (let a = 0; a < n; a++) {
     const k = (b + B) * m + (a + B), v = b * n + a;
     const h = H[k];
@@ -41,13 +43,16 @@ export function chunkData(planet, lod, i, j) {
     // How hollow the ground lies. Gully floors see little sky and hold what falls into them; crests are bare and catch the light. This is most of what makes land read as land.
     const hollowN = ((H[k - 1] + H[k + 1] + H[k - m] + H[k + m]) / 4 - h) / step, hollowW = ((H[k - 3] + H[k + 3] + H[k - 3 * m] + H[k + 3 * m]) / 4 - h) / (3 * step);
     const hollow = Math.max(-1, Math.min(1, hollowN * 1.3 + hollowW * 5));
-    const shore = 1 - smoothstep(sea + 1.5, sea + 6, h);
+    const zone=localClimate ? regionAt(planet,wx,wz,region) : null;
+    const treeline=zone ? treeLine(planet,zone) : C.treeline;
+    const frozen=zone ? Math.max(zone.ice,zone.pack*(1-smoothstep(4,24,h))) : 0;
+    const shore = (1 - smoothstep(sea + 1.5, sea + 6, h))*(1-frozen);
     c = mix3(c, C.sand, shore); lay(S.sand, shore);
     // rock shows high up too, banded by strata
     const band = 0.85 + 0.3 * planet.noise.detail.n(h / 23, wx / 4000);
-    const high = smoothstep(C.treeline, C.treeline + 350, h) * 0.6;
+    const high = smoothstep(treeline, treeline + 350, h) * 0.6;
     c = mix3(c, [C.rock[0] * band, C.rock[1] * band, C.rock[2] * band], high); lay(11, high);
-    const snow = smoothstep(C.treeline + 250, C.treeline + 500, h) * smoothstep(0.6, 0.8, ny);
+    const snow = Math.max(frozen,smoothstep(treeline + 250, treeline + 500, h)) * smoothstep(0.6, 0.8, ny);
     c = mix3(c, [C.snow, C.snow, C.snow * 1.02], snow); lay(S.snow, snow);
     c = mix3(c, [0.40, 0.37, 0.32], TOWN[k] * 0.85); lay(S.dirt, TOWN[k] * 0.85);
     c = mix3(c, [0.42, 0.33, 0.25], WET[k]); lay(S.dirt, WET[k]);             // river mud

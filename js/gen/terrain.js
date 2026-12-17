@@ -1,12 +1,22 @@
 // Raw planetary terrain: a pure function height(x, z) in metres on the surface patch.
 // "Raw" means before settlements grade the land (see gen/surface.js).
-import { clamp, smoothstep } from '../core/noise.js';
+import { clamp, smoothstep, lerp } from '../core/noise.js';
 import { shapeLand, setLandBase, landRill, landRough } from './land.js';
 import { globeOf, canon, seamAt, continentDrop, cornerDrop, HOME_LAND } from './globe.js';
 import { skyHeight } from './skyisles.js';
 
+import { hasGeography, regionAt } from './geography.js';
+const region = {};
+// Bring the bed up gradually beneath perennial ice. At the outer edge this
+// must return the original depth even where the ocean is kilometres deep.
+function packSurface(h, pack, brash, floe) {
+  const cover = smoothstep(.29, .56, pack + .08 * brash);
+  const underIce = lerp(-30, floe, cover);
+  return lerp(h, Math.max(h, underIce), smoothstep(.05, .32, pack));
+}
+
 // The bare continental shape: sea, ranges and rolling hills, before the kinds of land work on it.
-export function baseHeight(planet, x, z) {
+export function baseHeight(planet, x, z, sample = null, belowIce = false) {
   const N = planet.noise, T = planet.genome?.terrain || DEFAULT_T;
   // Domain warp gives the continents and ranges non-grid, flowing shapes.
   const wx = x + T.warp * N.warp.fbm(x / 6000, z / 6000, 3);
@@ -17,7 +27,22 @@ export function baseHeight(planet, x, z) {
   const landBias = (0.45 + Math.max(0, -T.contBias + 40) / 300) * (1 - smoothstep(4000, 14000, r));
   const c = cont + landBias;
   let h = T.contAmp * c + T.contBias;                                              // lowlands & seas
-  const mountMask = smoothstep(T.mountFrom, T.mountFrom + 0.5, c + 0.35 * N.mount.fbm(wx / 9000, wz / 9000, 2));
+  let mountMask = smoothstep(T.mountFrom, T.mountFrom + 0.5, c + 0.35 * N.mount.fbm(wx / 9000, wz / 9000, 2));
+  let regional = 0, hills = 1;
+  const R = sample || (hasGeography(planet) && regionAt(planet, x, z, region));
+  if (R) {
+    // Preserve a small dry foundation for the starting district. The first
+    // drive out of town already crosses the real regional relief.
+    regional = smoothstep(2300, 10800 + 2700 * N.warp.n(x / 9000, z / 9000), r);
+    const coastal = 1 - smoothstep(.025,.26,Math.abs(R.coast));
+    const local = T.contAmp * cont * (.32 + .52 * R.belt + .36 * coastal);
+    h = lerp(h, R.height + local, regional);
+    const fold = N.mount.fbm(wx / 18600 + 13.8, wz / 18600, 2);
+    const range = smoothstep(.06,.8,R.belt + .53 * fold);
+    mountMask = lerp(mountMask, (.14 + range * 1.23) * smoothstep(-.06,.22,R.coast + .27*cont)
+      * smoothstep(-.31,.32,cont + .5 * fold + R.belt * .63), regional);
+    hills = lerp(1,.38 + R.belt + .49 * range,regional);
+  }
   let m = N.mount.ridged(wx / T.mountScale, wz / T.mountScale, 4);                 // ranges (their finer shape is what water cut: see weathering)
   if (T.mount === 'domed') m = 0.55 * m + 0.45 * (0.5 + 0.5 * N.mount.fbm(wx / (T.mountScale * 1.6), wz / (T.mountScale * 1.6), 3));      // rounded old hills, worn down
   else if (T.mount === 'spire') m = m * m * (1 + T.spire * 2.2);                                                                       // knife ridges and needles
@@ -27,7 +52,17 @@ export function baseHeight(planet, x, z) {
     mh += Math.min(1, (mh - 8) / 40) * ((k + cliff) * T.terrace - mh);
   }
   h += mh;
-  h += T.hillAmp * N.hill.fbm(x / T.hillScale, z / T.hillScale, 5);              // rolling hills
+  h += hills * T.hillAmp * N.hill.fbm(x / T.hillScale, z / T.hillScale, 5);              // rolling hills
+  if (R && regional > 0 && !belowIce) {
+    // Perennial pack has a solid freeboard. Ease up from the ocean bed,
+    // preserving channels near the ragged edge instead of a vertical wall.
+    if (R.pack > .05) {
+      const brash = N.detail.fbm(x/660,z/660,3);
+      const floe = 1.6+1.25*brash+.32*N.detail.n(x/19,z/19);
+      h = lerp(h, packSurface(h, R.pack, brash, floe), regional);
+    }
+    if (h>0 && R.ice>.1) h += regional * smoothstep(0,105,h) * R.ice * (80 + 57*N.hill.n(x/5200,z/5200));
+  }
   // (the ground's small roughness isn't here: it depends on how closely it's being looked at. See weathering.)
   return h;
 }
@@ -45,6 +80,15 @@ export function rawHeight(planet, x, z) {
   if (x * x + z * z < HOME_LAND * HOME_LAND) return plain(planet, x, z);
   const G = globeOf(planet), [a, b] = canon(G, x, z), S = seamAt(G, a, b);
   let h = plain(planet, a, b); if (S) h += (plain(planet, S.x, S.z) - h) * S.w;
+  if (hasGeography(planet)) {
+    // Only the local detail must disappear at three-way joins.
+    const corner=cornerDrop(G,a,b);
+    if (corner) {
+      const r=regionAt(planet,a,b,region);
+      h = lerp(h, packSurface(r.height, r.pack, 0, 1.6), corner);
+    }
+    return h;
+  }
   h -= continentDrop(planet, G, a, b);
   const c = cornerDrop(G, a, b); if (c) h += (-140 - h) * c;
   return h;
@@ -123,7 +167,11 @@ export function weathering(planet, x, z, h, step = 0) {
 // How steep the land lies here, over a few tens of metres (cheap: read from the same lattice).
 export function slopeHere(planet, x, z) { fallAt(planet, x, z); return Math.sqrt(GX * GX + GZ * GZ); }
 
-const wet = (planet, x, z) => clamp(0.5 + 0.5 * planet.noise.moist.fbm(x / 5000, z / 5000, 4) + planet.climate.moistBias, 0, 1);
+function wet(planet,x,z) {
+  const local=planet.noise.moist.fbm(x / 5000, z / 5000, 4);
+  if (hasGeography(planet)) return clamp(regionAt(planet,x,z,region).rain+.32*local,0,1);
+  return clamp(.5+.5*local+planet.climate.moistBias,0,1);
+}
 export function moisture(planet, x, z) {
   if (x < HOME_LAND && x > -HOME_LAND && z < HOME_LAND && z > -HOME_LAND) return wet(planet, x, z);
   const G = globeOf(planet), [a, b] = canon(G, x, z), S = seamAt(G, a, b), m = wet(planet, a, b);

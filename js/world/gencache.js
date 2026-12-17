@@ -6,7 +6,7 @@ import { GEN_VERSION } from './store.js';
 
 const DB = 'orbis-gen', STORE = 'cells', BIG = new Set(['chunk', 'globe']);      // (big things go straight to disk, not held in memory too)
 export class GenCache {
-  constructor(planet) { this.prefix = `${planet.address.key}|${planet.seed.join(':')}|v${GEN_VERSION}|`; this.mem = new Map(); this.db = null; this.ready = this.open(); this.hits = 0; this.puts = 0; }
+  constructor(planet) { this.prefix = `${planet.address.key}|${planet.seed.join(':')}|v${GEN_VERSION}|f${planet.frontier || 0}|`; this.mem = new Map(); this.db = null; this.ready = this.open(); this.hits = 0; this.puts = 0; }
   async open() {
     if (typeof indexedDB === 'undefined') return null;
     try {

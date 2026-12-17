@@ -5,6 +5,7 @@
 // Pure; reads only (planet, x, z). Height, ground paint, plants and animals all read this one thing.
 import { hashInts, hashStr, mix32 } from '../core/hash.js';
 import { smoothstep, lerp } from '../core/noise.js';
+import { geography, regionAt } from './geography.js';
 import { globeOf, toSphere, axisOf } from './globe.js';
 
 export const CELL = 1500, BLEND = 300;
@@ -97,6 +98,11 @@ function planetLand(planet) {
     tones.sandstone = { red: tones.sandstone, warm: tones.sandstone, violet: [0.5, 0.36, 0.52], pale: [0.78, 0.72, 0.62], dark: [0.32, 0.24, 0.22], green: [0.42, 0.48, 0.36], grey: [0.6, 0.52, 0.44] }[G.keys.rock] || tones.sandstone;
   }
   L = { seed, weights, pull, total, warm: G ? C.warm : 0.42 + 0.3 * h(50), damp: G ? C.damp : 0.36 + 0.3 * h(51) + planet.climate.moistBias * 0.5, cells: new Map(), tones };
+  const g=geography(planet);
+  // Vary the size of the local transition patches separately from the
+  // climate bands. Nearby patches share an underlying geologic province.
+  L.step = g ? CELL*Math.sqrt(g.grain) : CELL;
+  L.blend = g ? .2*L.step : BLEND;
   memo.set(planet, L);
   return L;
 }
@@ -116,6 +122,14 @@ const clamp01 = v => v < 0 ? 0 : v > 1 ? 1 : v;
 // The climate at a place, from what actually sets one. Heat: the sun's height at this latitude, and the cold of altitude. Rain: the bands every
 // spinning planet's air sorts itself into (wet at the equator, dry around 30°, wet again near 60°, dry at the poles), wandering with the weather's big swirls.
 export function climateAt(planet, L, x, z, h = 0) {
+  const g=geography(planet);
+  if(g) {
+    const zone=regionAt(planet,x,z), N=planet.noise;
+    const local=N.moist.fbm(x / (33000*g.grain)+21.3,z/(33000*g.grain)-8.8,3);
+    const rain=clamp01(zone.rain+.22*local+.078*N.warp.n(x/4700,z/4700));
+    const heat=clamp01(zone.heat+.036*N.hill.n(x/33000,z/33000)-Math.max(0,h)/2600);
+    return {heat,rain,ice:Math.max(zone.ice,h<12?zone.pack:0),belt:zone.belt};
+  }
   const G = globeOf(planet), A = axisOf(planet), n = toSphere(G, x, z), sn = n[0] * A[0] + n[1] * A[1] + n[2] * A[2], N = planet.noise;
   const c2 = 1 - 2 * sn * sn, c6 = c2 * (4 * c2 * c2 - 3), cosLat = Math.sqrt(Math.max(0, 1 - sn * sn));   // (cos 2φ and cos 6φ, without the transcendental functions)
   const heat = clamp01(L.warm + 0.72 * (cosLat - 0.72) + 0.12 * N.warp.fbm(x / 61000 + 7.7, z / 61000 - 3.1, 2) - Math.max(0, h) / 2600);
@@ -126,6 +140,7 @@ const peak = (v, a, b, c, d) => smoothstep(a, b, v) * (1 - smoothstep(c, d, v));
 // What grows and what lies on the surface follows climate and the rock beneath: whole provinces of one kind of country, mixing at their edges.
 function kindOf(planet, L, c, x, z, h0, r) {
   const N = planet.noise, { heat, rain } = c, volc = N.mount.fbm(x / 23000 + 41.7, z / 23000 - 17.3, 2), lime = N.hill.fbm(x / 15000 - 13.9, z / 15000 + 29.1, 2), basin = N.hill.fbm(x / 4100 + 3.3, z / 4100 + 61.7, 2), low = 1 - smoothstep(60, 240, h0), up = smoothstep(280, 620, h0);
+  if (c.ice>.53 || (c.ice>.28 && heat<.055 && rain>.3)) return 'ice';
   const fit = {
     meadow: peak(rain, 0.24, 0.42, 0.62, 0.8) * peak(heat, 0.16, 0.3, 0.86, 1.01) + 0.03,
     forest: smoothstep(0.46, 0.66, rain) * peak(heat, 0.14, 0.28, 2, 3) * (1 - 0.6 * up),
@@ -145,15 +160,27 @@ function kindOf(planet, L, c, x, z, h0, r) {
     fungal: smoothstep(0.3, 0.6, rain) * 1.3 + 0.25,
     crystal: (1 - smoothstep(0.35, 0.65, rain)) * 1.1 + 0.3 * up + 0.2,
   };
+  if(c.belt!==undefined) {
+    const province=N.cont.fbm(x/59000+4,z/59000-13,3);
+    fit.meadow *= 1+.72*province;
+    fit.forest *= 1-.76*province;
+    fit.dunes *= 1-.79*province;
+    fit.lava *= .41+2.36*c.belt;
+    fit.spires *= .33+2.2*c.belt;
+    fit.marsh *= 1.35-.98*c.belt;
+    fit.ice *= smoothstep(.38,.13,heat);
+    // A cold dry pole may expose bare rock even on a tropical world.
+    if(heat<.13 && rain<.48) return 'rockfield';
+  }
   let best = 'meadow', top = -1;
-  for (let n = 0; n < KINDS.length; n++) { const k = KINDS[n], q = (L.weights[n] > 0 ? fit[k] * (L.pull ? L.pull[n] : 1) : 0) * (0.72 + 0.56 * r(10 + n)); if (q > top) { top = q; best = k; } }
+  for (let n = 0; n < KINDS.length; n++) { const k = KINDS[n], q = (L.weights[n] > 0 ? fit[k] * (L.pull ? L.pull[n] : 1) : 0) * (c.belt===undefined ? .72+.56*r(10+n) : .86+.28*r(10+n)); if (q > top) { top = q; best = k; } }
   return best;
 }
 
 function cellOf(planet, L, i, j, base) {
   const k = i * 65536 + j; let c = L.cells.get(k); if (c) return c;
   const r = n => hashInts(L.seed, [i, j, n]) / 4294967296;
-  const x = (i + 0.1 + 0.8 * r(1)) * CELL, z = (j + 0.1 + 0.8 * r(2)) * CELL, h0 = base ? Math.max(9, base(planet, x, z)) : 30, cl = climateAt(planet, L, x, z, h0), kind = kindOf(planet, L, cl, x, z, h0, r);
+  const x = (i + 0.1 + 0.8 * r(1)) * L.step, z = (j + 0.1 + 0.8 * r(2)) * L.step, h0 = base ? Math.max(9, base(planet, x, z)) : 30, cl = climateAt(planet, L, x, z, h0), kind = kindOf(planet, L, cl, x, z, h0, r);
   c = { i, j, x, z, kind, T: LANDS[kind], id: hashInts(L.seed, [i, j, 77]), h0, heat: cl.heat, rain: cl.rain };
   if (L.cells.size > 4000) L.cells.delete(L.cells.keys().next().value);
   L.cells.set(k, c);
@@ -165,10 +192,10 @@ let baseFn = null; const _nc = new Array(9), _nd = new Float64Array(9);
 export const setLandBase = f => { baseFn = f; };
 export function landAt(planet, x, z) {
   const L = planetLand(planet), N = planet.noise, wx = x + 340 * N.warp.fbm(x / 900 + 11.3, z / 900 - 7.1, 3), wz = z + 340 * N.warp.fbm(x / 900 - 3.9, z / 900 + 8.7, 3);
-  const ci = Math.floor(wx / CELL), cj = Math.floor(wz / CELL); let dmin = Infinity, k = 0;
+  const ci = Math.floor(wx / L.step), cj = Math.floor(wz / L.step); let dmin = Infinity, k = 0;
   for (let a = ci - 1; a <= ci + 1; a++) for (let b = cj - 1; b <= cj + 1; b++) { const c = cellOf(planet, L, a, b, baseFn), d = Math.hypot(c.x - wx, c.z - wz); _nc[k] = c; _nd[k++] = d; if (d < dmin) dmin = d; }
   const out = []; let tot = 0;
-  for (let n = 0; n < 9; n++) { const e = 1 - (_nd[n] - dmin) / BLEND; if (e > 0) { const w = e * e * (3 - 2 * e); out.push({ c: _nc[n], w }); tot += w; } }
+  for (let n = 0; n < 9; n++) { const e = 1 - (_nd[n] - dmin) / L.blend; if (e > 0) { const w = e * e * (3 - 2 * e); out.push({ c: _nc[n], w }); tot += w; } }
   for (const o of out) o.w /= tot;
   return out;
 }

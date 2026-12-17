@@ -2,14 +2,31 @@
 // background thread: what you see from high up, made from the same land you walk on.
 import { Address } from '../core/address.js';
 import { makePlanet } from './planet.js';
+import { bakeSurface } from './surface-map.js';
+import { geography } from './geography.js';
 import { globeOf, geoAt } from './globe.js';
 import { rawHeight, moisture } from './terrain.js';
 import { groundAt } from './land.js';
 import { smoothstep } from '../core/noise.js';
 
-self.onmessage = ({ data: { universe, address, sizes } }) => {
+self.onmessage = ({ data: { universe, address, frontier, sizes, atlas } }) => {
   const planet = makePlanet(universe, Address.parse(address)), G = globeOf(planet), C = planet.climate, W = new Float32Array(16), col = [0, 0, 0];
   if (planet.genome?.noGround) return cloudGlobe(planet, G, sizes);
+  planet.frontier=frontier || false;
+  const g=geography(planet);
+  if(g && atlas) {
+    const stats={},data=bakeSurface(planet,g,null,atlas,stats);
+    self.postMessage({stats,data},[data.buffer]);
+    return;
+  }
+  if(g) {
+    for(const n of sizes) for(const F of G.faces) {
+      const data=bakeSurface(planet,g,F,n);
+      self.postMessage({face:F.i,n,data},[data.buffer]);
+    }
+    self.postMessage({done:true});
+    return;
+  }
   for (const n of sizes) for (const F of G.faces) {
     const data = new Uint8ClampedArray(n * n * 4), H = new Float32Array(n * n), step = G.L / n;
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) H[j * n + i] = rawHeight(planet, F.x + (i + 0.5 - n / 2) * step, F.z + (j + 0.5 - n / 2) * step);

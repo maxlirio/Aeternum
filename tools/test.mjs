@@ -2805,6 +2805,74 @@ suites.cloud = async () => {
   check(D && Math.hypot(c.pos[0] - D.x, c.pos[2] - D.z) < D.r && Math.abs(c.pos[1] - D.h) < 0.5, `walked across the bridge onto the ${D?.kind} deck (${(c.pos[1] - (D?.h ?? 0)).toFixed(2)} m)`);
   console.log(`  ${p.genome.arch} world: ${P.decks.length} decks, ${P.bridges.length} bridges, town at ${s.h | 0} m`);
 };
+suites.geography = async () => {
+  const { seedFromHex } = await import('../js/core/hash.js');
+  const { addressOf } = await import('../js/gen/stars.js');
+  const { GEOGRAPHY_VERSION, geography, regionAt, regionOnSphere } = await import('../js/gen/geography.js');
+  const { fromSphere } = await import('../js/gen/globe.js');
+  const { bakeSurface, surveyPoint } = await import('../js/gen/surface-map.js');
+  const { GenCache } = await import('../js/world/gencache.js');
+  const { weatherAt } = await import('../js/gen/weather.js');
+  const survey = (system, body, frontier = GEOGRAPHY_VERSION) =>
+    Object.assign(realPlanet(seedFromHex('00c0ffee00b0a7e5'), addressOf(system, body)), { frontier });
+  const home = survey(0, 3), old = survey(0, 3, 3), hot = survey(3, 1), cold = survey(0, 0), ocean = survey(4, 5);
+  check(!geography(old) && !geography(survey(2, 2)), 'legacy saves and cloud worlds keep their terrain');
+  check(new GenCache(home).key('globe', 0) !== new GenCache(old).key('globe', 0), 'terrain caches are versioned');
+  const charts = [];
+  for (const p of [home, hot, cold, ocean, survey(0, 3)]) {
+    const g = geography(p), stats = {};
+    const chart = bakeSurface(p, g, null, 80, stats);
+    check(chart.length === 160 * 80 * 4 && stats.radius === Math.round(g.G.R / 1000), 'chart dimensions and scale');
+    charts.push({ ...stats, chart });
+  }
+  const [town, desert, polar, sea, repeat] = charts;
+  check(town.water > .5 && town.water < .8 && desert.water < .1 && sea.water > .9, 'distinct basin sizes');
+  check(polar.ice > .25 && polar.ice < .45 && desert.ice < .01, 'ice follows local climate');
+  check(town.chart.every((v, i) => v === repeat.chart[i]), 'rebuilding a system preserves its entire chart');
+  check(new Set([home, hot, cold, ocean].map(p => geography(p).grain)).size === 4, 'different regional scales');
+  for (const p of [cold, hot]) for (const sign of [-1, 1]) {
+    const g = geography(p), [x, z] = fromSphere(g.G, g.axis.map(v => v * sign));
+    const pole = regionAt(p, x, z), snow = weatherAt(p, 400, [x, 2, z]).snow;
+    check(pole.heat < regionOnSphere(p, g, 1, 0, 0).heat, 'polar latitude receives less sun');
+    if (p === cold) {
+      check(pole.pack > .9 && pole.height < 0 && rawHeight(p, x, z) > 0 && snow > .9, 'solid ice over the sea');
+    } else check(pole.ice === 0 && pole.pack === 0 && snow === 0, 'hot poles stay bare');
+  }
+  const underIce = surveyPoint(cold, 67 * Math.PI / 180, 56.8 * Math.PI / 180);
+  check(underIce.ice && underIce.height < -1500, 'a survey under polar sea ice reports the ocean floor');
+  const west = surveyPoint(home, .3, -Math.PI), east = surveyPoint(home, .3, Math.PI);
+  check(Math.abs(west.height - east.height) < .01, 'the survey agrees across the date line');
+  const { baseHeight } = await import('../js/gen/terrain.js');
+  const bed = { ...regionAt(home, 900000, 50000), height: -3500, coast: -.9 };
+  const edge = pack => baseHeight(home, 900000, 50000, { ...bed, pack });
+  check(Math.abs(edge(.05001) - edge(.04999)) < .1, 'the edge of the ice shelf leaves no step in deep water');
+  const g = geography(home), { L, faces } = g.G;
+  let wet = 0, cliff = 0, shadow = 0, deep = 0, windward = 0;
+  for (let i = 0; i < 1200; i++) {
+    const a = i * 2.39996323, y = 1 - 2 * (i + .5) / 1200, r = Math.sqrt(1 - y * y);
+    const v = [Math.cos(a) * r, y, Math.sin(a) * r], [x, z] = fromSphere(g.G, v);
+    const h = rawHeight(home, x, z), region = regionOnSphere(home, g, ...v);
+    if (h < 0) wet++;
+    deep = Math.min(h, deep);
+    shadow = Math.max(shadow, region.shadow);
+    windward = Math.max(windward, region.rise * region.fetch);
+  }
+  check(Math.abs(wet / 1200 - town.water) < .05, 'area-weighted navigation map agrees with independent ground samples');
+  check(deep < -1000 && shadow > .2 && windward > .1, 'deep ocean, sheltered valleys and rising maritime air');
+  for (const face of faces) for (const [sx, sz] of [[1,0], [-1,0], [0,1], [0,-1]]) {
+    for (const f of [-.3, .1, .35]) {
+      const h = d => rawHeight(home, face.x + sx * (L/2 + d) + sz * f * L, face.z + sz * (L/2 + d) + sx * f * L);
+      cliff = Math.max(cliff, Math.abs(h(-.02) - h(.02)));
+    }
+  }
+  check(cliff < 1, `largest step across a face edge ${cliff.toFixed(3)} m over 4 cm`);
+  for (let i = 0; i < 50; i++) {
+    const p = Object.assign(realPlanet(uni(i), HOMEWORLD), { frontier: GEOGRAPHY_VERSION });
+    if (!p.genome.noGround) check(getSettlement(p, 0, 0), `missing starting town on ${p.name}`);
+  }
+  console.log(`  Ocean ${Math.round(town.water * 100)}% on chart, ${Math.round(wet / 12)}% sampled. Deepest ${Math.round(deep)} m. Max seam step ${cliff.toFixed(3)} m.`);
+};
+
 suites.gencache = async () => {
   // explore-to-generate, remembered: far country is let go (memory stays flat over a long trip), and what comes back is the same; the cache round-trips; where you've been is noted
   const R = await import('../js/gen/rivers.js'), { GenCache, noteExplored } = await import('../js/world/gencache.js');
