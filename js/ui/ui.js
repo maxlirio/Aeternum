@@ -183,7 +183,7 @@ export class UI {
 <b>Body</b>: Z or Ctrl crouch (at a full run: slide) · X lie down, X again to get up (or move off)<br>
 <b>Fighting</b>: click or hold R fire, strike · aim: hold right click, or hold Alt, or tap right click / V to keep the gun up (same again to lower it) · G grenade · Q launcher · F force, hotwire<br>
 <b>Trackpad</b>: two-finger tap puts the gun up and leaves it up, then click to fire; or V to aim and R to fire<br><br>
-On a wall: WASD climb · Shift faster · Space leap · Q let go<br>Vehicles: W/S throttle · A/D steer · Shift boost · Space/Q up and down<br>Flying: W/S thrust · mouse stick · A/D rudder · Space/Q lift · B brakes · X assist · V view · hold click guns · F missile · G flares</p></details>`, 'menu');
+On a wall: WASD climb · Shift faster · Space leap · Q let go<br>Vehicles and tanks: V driver view · W/S throttle · A/D steer · E exit<br>Tank sight: right click or Alt · Space machine gun<br>Hover vehicles: Shift boost · Space/Q up and down when airborne<br>Flying: W/S thrust · mouse stick · A/D rudder · Space/Q lift · B brakes · X assist · V view · hold click guns · F missile · G flares</p></details>`, 'menu');
       p.addEventListener('click', e => { const a = e.target.dataset.a; if (a) res(a); });
     });
   }

@@ -3,6 +3,7 @@
 // Everything it touches comes from the collision world's logical data (terrain height,
 // walls, slabs), and its own size from SPEEDER: the model never matters.
 import { typeOf } from '../gen/vehicles.js';
+import { surfaceAt } from '../gen/surface.js';
 
 const BOOST = 1.4, REVERSE = 5, ACCEL = 7.5, BRAKE = 16, COAST = 0.35;
 const SPRING = 100, DAMP = 15, SAG = 9.81 / SPRING;       // about 1.6 Hz, well damped: a car's ride
@@ -14,6 +15,8 @@ export class Ride {
     this.world = world; this.planet = planet; this.v = v; this.T = typeOf(v);
     this.pos = v.pos.slice(); this.facing = v.facing;
     this.speed = 0; this.vy = 0; this.air = false; this.pitch = 0; this.roll = 0; this.yawRate = 0;
+    this.steer = 0; this.grip = 1; this.surfaceTimer = 0;
+    this.response = Math.max(0.64, Math.min(1.28, Math.sqrt(4.7 / this.T.L)));
     this.pos[1] = v.fly ? Math.max(this.pos[1], this.ground(this.pos[0], this.pos[2], this.pos[1] + 1)) : this.ground(this.pos[0], this.pos[2], this.pos[1] + 1);
     this.impact = 0;                       // last collision speed (m/s), for the caller to react to
     this.slide = [0, 0]; this.stun = 0; this.pitchV = 0; this.rollV = 0; this.crash = null; this.dead = false;     // what's left of a crash: sliding, spinning, not answering the wheel
@@ -47,15 +50,46 @@ export class Ride {
     if (this.dead) input = { fwd: 0, right: 0, boost: false, up: false, down: false };
     else if (this.stun > 0) { this.stun = Math.max(0, this.stun - dt); input = { ...input, right: input.right * 0.15, fwd: input.fwd * 0.2 }; }
     const f = this.facing, fx = Math.sin(f), fz = Math.cos(f), half = this.T.L / 2;
-    // throttle, brake, reverse
-    const top = this.T.top * (input.boost ? BOOST : 1) * (this.v.fly ? 1.6 : 1);
-    if (input.fwd > 0) this.speed += (this.speed < top ? ACCEL * (input.boost ? 1.5 : 1) : -COAST * 4) * dt * input.fwd;
-    else if (input.fwd < 0) this.speed += (this.speed > 0.3 ? -BRAKE : this.speed > -REVERSE ? -ACCEL * 0.6 : 0) * dt;
-    else this.speed -= Math.sign(this.speed) * Math.min(Math.abs(this.speed), (COAST + 0.012 * this.speed * this.speed) * dt);
-    // steering: screen-right turns the heading clockwise; tighter when slow
-    const want = -input.right * TURN / (1 + Math.abs(this.speed) / 14) * (this.speed < -0.2 ? -1 : 1) * Math.min(1, 0.3 + Math.abs(this.speed) / 3);
-    this.yawRate += (want - this.yawRate) * Math.min(1, dt * (this.stun > 0 || this.dead ? 1.1 : 6));      // (spinning from a hit, it takes a while to answer)
+    const agile = this.response, flying = this.v.fly;
+    this.surfaceTimer -= dt;
+    if (!flying && this.surfaceTimer <= 0 && this.planet.seed != null) {
+      const surface = surfaceAt(this.planet, this.pos[0], this.pos[2]);
+      this.grip = 0.7 + 0.3 * Math.max(surface.town || 0, surface.road || 0) - 0.17 * (surface.wet || 0);
+      this.surfaceTimer = 0.1;
+    }
+    const grip = flying ? 0.74 : this.grip;
+    const top = this.T.top * (input.boost ? BOOST : 1) * (flying ? 1.6 : 1);
+    const previous = this.speed;
+    if (input.fwd > 0) {
+      const drive = ACCEL * agile * (input.boost ? 1.5 : 1) * (0.68 + 0.32 * grip);
+      this.speed = this.speed < top ? Math.min(top, this.speed + drive * (1 - 0.38 * (this.speed / top) ** 2) * dt * input.fwd)
+        : Math.max(top, this.speed - COAST * 4 * dt);
+    } else if (input.fwd < 0) {
+      this.speed += (this.speed > 0.3 ? -BRAKE * grip : this.speed > -REVERSE ? -ACCEL * 0.6 : 0) * dt;
+    } else this.speed -= Math.sign(this.speed) * Math.min(Math.abs(this.speed), (COAST + 0.012 * this.speed ** 2) * dt);
+    this.transfer = (this.transfer || 0) + ((this.speed - previous) / Math.max(0.001, dt) - (this.transfer || 0)) * (1 - Math.exp(-dt * 9));
+    const speed = Math.abs(this.speed);
+    this.steer += (input.right - this.steer) * (1 - Math.exp(-dt * agile * (input.right ? 10 : 15)));
+    const lock = flying ? 0.45 + Math.min(.55, speed / 4) : Math.min(1, speed / 3.4);
+    const want = -this.steer * TURN * agile * lock / (1 + speed / 14) * (this.speed < 0 ? -1 : 1);
+    // The same contact patches have to steer and brake. Keep some lateral
+    // authority under emergency braking, as ABS would.
+    const braking = Math.min(.87, Math.max(0,-this.transfer) / (17*grip));
+    const limit = (flying ? 16 : 12*grip*Math.sqrt(1-braking*braking)) / Math.max(1,speed);
+    const commanded = Math.max(-limit, Math.min(limit, want));
+    this.yawRate += (commanded - this.yawRate) * (1 - Math.exp(-dt * (this.stun > 0 || this.dead ? 1.1 : 8 * agile)));
     this.facing += this.yawRate * dt;
+    // Keep lateral momentum during a fast turn. Grip pulls the vehicle back onto its heading.
+    if (!this.dead && !this.stun) {
+      const dx = Math.cos(this.facing), dz = -Math.sin(this.facing);
+      const side = this.slide[0] * dx + this.slide[1] * dz;
+      const regain = (flying ? 2.4 : 9 * grip) * agile;
+      const drift = (side - this.speed * Math.sin(this.facing - f)) * Math.exp(-regain * dt);
+      this.slide[0] += (drift - side) * dx;
+      this.slide[1] += (drift - side) * dz;
+      this.speed *= Math.exp(-Math.abs(drift * this.yawRate) * dt / Math.max(speed, 1));
+    }
+
     // the slope ahead slows it; too steep stops it
     const y = this.pos[1];
     const gF = this.ground(this.pos[0] + fx * half, this.pos[2] + fz * half, y + 1.2), gB = this.ground(this.pos[0] - fx * half, this.pos[2] - fz * half, y + 1.2);
@@ -109,7 +143,8 @@ export class Ride {
     this.pos = [x, ny, z];
     // how it sits (render only): nose follows the ground, leans into turns
     const tp = Math.atan2(gA - gR, reach * 2), tr = -this.yawRate * Math.abs(this.speed) * 0.035; this.lieP = (this.lieP ?? tp) + (tp - (this.lieP ?? tp)) * Math.min(1, dt * 9);      // (the ground's lie, felt through the springs)
-    this.tumble(dt, this.lieP, Math.max(-0.5, Math.min(0.5, tr)), 6, ny <= g + 0.2);
+    const lean = this.T.kind === 'bike' ? tr : -tr * 0.26;
+    this.tumble(dt, this.lieP + this.transfer * 0.004, Math.max(-0.5, Math.min(0.5, lean)), 6, ny <= g + 0.2);
   }
   // How it sits: springs to the ground's lie, unless a crash has set it turning over. It may end on its side or its roof.
   tumble(dt, wantP, wantR, stiff, onGround) {

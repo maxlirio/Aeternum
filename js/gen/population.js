@@ -8,6 +8,7 @@
 //
 // Nothing here is stored. Changes to people (moving out, dying, being hired) will be
 // deltas over this, like everything else.
+import { genderOf } from './resident-style.js';
 import { Rng } from '../core/prng.js';
 import { derive, hashStr } from '../core/hash.js';
 import { buildingPlan } from './building.js';
@@ -33,7 +34,7 @@ const JOB = {
 
 const cache = new Map();
 export function getPopulation(planet, s) {
-  const ck = planet.universeSeed.join(':') + '|' + s.key;
+  const ck = (planet.frontier || 0) + '|' + planet.universeSeed.join(':') + '|' + s.key;
   if (!cache.has(ck)) cache.set(ck, generate(planet, s));
   return cache.get(ck);
 }
@@ -87,6 +88,7 @@ function generate(planet, s) {
         seed: [hashStr(seed[0], unit.key + i), hashStr(seed[1], unit.key + i)],
         offDays: [rng.int(0, 6), rng.int(0, 6)], wakeBias: rng.range(-0.6, 0.6), social: rng.next(),
       };
+      p.gender=genderOf(p);
       p.name = `${p.given} ${p.surname}`;
       hh.members.push(p.id); pop.people.push(p); pop.byId.set(p.id, p);
     });

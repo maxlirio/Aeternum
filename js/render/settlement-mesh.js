@@ -1,3 +1,4 @@
+import { avenues } from './avenues.js';
 // Assembles a whole settlement's geometry: streets, sidewalks, pads, every building
 // (shell + interior + furniture), streetlights and door leaves. Static geometry is
 // merged per material per 128 m cell so the town costs tens of draw calls, not
@@ -14,10 +15,70 @@ import { materials } from './materials.js';
 import { buildBuilding, facadeOf, emitForm, formOfBuilding } from './building-mesh.js';
 import { buildingPlan } from '../gen/building.js';
 import { surfaceHeight } from '../gen/surface.js';
+import { terrainTime, terrainWind } from './terrain.js';
+import { frontages } from './frontages.js';
 
 import { PLINTH } from '../core/units.js';
 export { PLINTH };
 const CELL = 128, SIDEWALK = 2.5;
+
+function addPennants(group, poles, town) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 512;
+  const ink = canvas.getContext('2d');
+  ink.fillStyle = '#f4f0dd';
+  ink.fillRect(0, 0, 256, 512);
+  ink.fillStyle = '#152632';
+  ink.fillRect(0, 0, 256, 18);
+  ink.fillRect(0, 447, 256, 6);
+  for (let line = 0; line < 5; line++) {
+    ink.beginPath();
+    ink.moveTo(0, 240 + line * 27);
+    ink.lineTo(256, 107 + line * 27);
+    ink.lineTo(256, 121 + line * 27);
+    ink.lineTo(0, 254 + line * 27);
+    ink.fill();
+  }
+  ink.textAlign = 'center';
+  ink.font = 'bold 87px sans-serif';
+  ink.fillText(town.toUpperCase().slice(0, 3), 128, 108, 221);
+  ink.font = 'bold 31px sans-serif';
+  ink.fillText(town.toUpperCase(), 128, 409, 218);
+  for (let stitch = 0; stitch < 28; stitch++) ink.fillRect(2 + stitch * 9, 486, 5, 3);
+  const cloth = new THREE.CanvasTexture(canvas);
+  cloth.colorSpace = THREE.SRGBColorSpace;
+  cloth.anisotropy = 4;
+  const fabric = new THREE.MeshStandardMaterial({ map: cloth, roughness: 0.94, side: THREE.DoubleSide });
+  fabric.onBeforeCompile = shader => {
+    shader.uniforms.streetWind = terrainWind;
+    shader.uniforms.streetTime = terrainTime;
+    const clothColor = THREE.ShaderChunk.map_fragment.replace('vMapUv', '(gl_FrontFacing ? vMapUv : vec2(1.0 - vMapUv.x, vMapUv.y))');
+    shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', clothColor);
+    shader.vertexShader = 'uniform vec2 streetWind; uniform float streetTime;\n' + shader.vertexShader.replace('#include <begin_vertex>', `
+      #include <begin_vertex>
+      float loose = 1.0 - uv.y;
+      float gust = min(1.0, length(streetWind) * 0.09);
+      float phase = dot(instanceMatrix[3].xz, vec2(0.12, 0.21)) + streetTime * (1.7 + gust * 3.2);
+      float wave = sin(phase - loose * 5.0 + uv.x * 1.4) + 0.22 * sin(phase * 2.3 - loose * 8.0);
+      float lean = clamp(dot(streetWind, instanceMatrix[2].xz) * 0.047, -0.55, 0.55);
+      transformed.z += loose * (lean + (0.045 + gust * 0.14) * wave);
+      transformed.y += loose * (lean * lean * 0.42 + 0.03 * gust * wave);
+    `);
+  };
+  const count = Math.ceil(poles.count / 3);
+  const banners = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.78, 1.58, 5, 12), fabric, count);
+  const bars = new THREE.InstancedMesh(new THREE.BoxGeometry(1.06, 0.048, 0.05), materials().trim, count);
+  const anchor = new THREE.Matrix4(), offset = new THREE.Matrix4(), color = new THREE.Color();
+  const palette = [0xefa44d, 0x62bcb9, 0xd96643];
+  for (let index = 0; index < count; index++) {
+    poles.getMatrixAt(3 * index, anchor);
+    banners.setMatrixAt(index, offset.makeTranslation(0.54, 3.76, 0).premultiply(anchor));
+    banners.setColorAt(index, color.setHex(palette[index % palette.length]));
+    bars.setMatrixAt(index, offset.makeTranslation(0.45, 4.55, 0).premultiply(anchor));
+  }
+  group.add(banners, bars);
+}
 
 // Building-local → settlement-mesh space (metres, world axes, origin at the town centre).
 export function buildingFrame(s, b) {
@@ -28,37 +89,75 @@ export function buildingFrame(s, b) {
 
 // Streets, pavements, pads and the roads out of town, in the town's own space. Cheap enough to stand for a town seen from far off.
 import { townSignals } from '../gen/roadrules.js';
+import { streetFrame } from '../gen/street-frame.js';
 export function buildStreets(planet, s) {
   const M = materials();
   const rotFrame = () => [[0, 0, 0], [s.cos, 0, s.sin], [-s.sin, 0, s.cos]];
   // ---- streets (flat plateau: exact heights)
   const gb = new MeshBuilder(); gb.setFrame(...rotFrame());
+  const orient = lot => {
+    const [origin,ex,ez]=buildingFrame(s,lot);
+    origin[1]=0;
+    gb.setFrame(origin,ex,ez);
+  };
   const y = s.h;
   const flat = (mat, u0, v0, u1, v1, yy, col = [1, 1, 1]) =>
     gb.quad(mat, [[u0, yy, v1], [u1, yy, v1], [u1, yy, v0], [u0, yy, v0]], [0, 1, 0], [[u0, -v1], [u1, -v1], [u1, -v0], [u0, -v0]], col);
   const nodeRoads = new Map();
   for (const r of s.roads) for (const n of [r.na, r.nb]) (nodeRoads.get(n) || nodeRoads.set(n, []).get(n)).push(r);
   for (const r of s.roads) {
-    const hw = r.w / 2, alongU = r.a[1] === r.b[1];
-    const lo = Math.min(alongU ? r.a[0] : r.a[1], alongU ? r.b[0] : r.b[1]), hi = Math.max(alongU ? r.a[0] : r.a[1], alongU ? r.b[0] : r.b[1]);
-    const c = alongU ? r.a[1] : r.a[0];
+    const hw = r.w/2, alongU=r.skew || r.a[1]===r.b[1];
+    const basis=r.skew && streetFrame(r);
+    if (basis) orient({O:r.a,ex:[basis.u,basis.v],ez:[-basis.v,basis.u]});
+    const lo=basis ? 0 : Math.min(...[r.a,r.b].map(p=>p[alongU?0:1]));
+    const hi=basis ? basis.length : Math.max(...[r.a,r.b].map(p=>p[alongU?0:1]));
+    const c=basis ? 0 : r.a[alongU?1:0];
     const yy = y + 0.03 + (r.arterial ? 0.004 : 0);
-    if (alongU) flat(M.asphalt, lo - hw, c - hw, hi + hw, c + hw, yy); else flat(M.asphalt, c - hw, lo - hw, c + hw, hi + hw, yy);
+    // Use road metres along/across, even for skew streets. The unused
+    // lighting channel carries the half width so wear follows each lane.
+    const x0=alongU?lo-hw:c-hw, x1=alongU?hi+hw:c+hw;
+    const z0=alongU?c-hw:lo-hw, z1=alongU?c+hw:hi+hw;
+    const bed=[[x0,yy,z1],[x1,yy,z1],[x1,yy,z0],[x0,yy,z0]];
+    gb.quad(M.asphalt,bed,[0,1,0],bed.map(([x,,z])=>alongU?[x,c-z]:[z,x-c]),[1,1,1],hw);
     // sidewalks stop at crossing streets
-    const perp = n => Math.max(0, ...nodeRoads.get(n).filter(o => (o.a[1] === o.b[1]) !== alongU).map(o => o.w / 2));
-    const [nLo, nHi] = (alongU ? r.a[0] : r.a[1]) <= (alongU ? r.b[0] : r.b[1]) ? [r.na, r.nb] : [r.nb, r.na];
+    const perp = n => Math.max(0, ...nodeRoads.get(n).filter(o => s.lanes ? o.line!==r.line : (o.a[1] === o.b[1]) !== alongU).map(o => o.w / 2));
+    const [nLo, nHi] = basis || (alongU ? r.a[0] : r.a[1]) <= (alongU ? r.b[0] : r.b[1]) ? [r.na, r.nb] : [r.nb, r.na];
     const s0 = lo + perp(nLo), s1 = hi - perp(nHi);
     for (const side of [-1, 1]) {
       const e0 = c + side * hw, e1 = c + side * (hw + SIDEWALK);
       if (alongU) flat(M.pavers, s0, Math.min(e0, e1), s1, Math.max(e0, e1), y + 0.05); else flat(M.pavers, Math.min(e0, e1), s0, Math.max(e0, e1), s1, y + 0.05);
+      const edge = (material, start, stop, inset, width, lift, tint) => {
+        const outer = e0 + side * inset, inner = outer - side * width;
+        const low = Math.min(outer, inner), high = Math.max(outer, inner);
+        if (alongU) flat(material, start, low, stop, high, lift, tint);
+        else flat(material, low, start, high, stop, lift, tint);
+      };
+      if (s1 - s0 < 3) continue;
+      edge(M.pavers, s0, s1, 0.18, 0.18, y + 0.054, [0.58, 0.55, 0.5]);
+      if (r.w>=10 && s1-s0>10) {
+        edge(M.marking,s0+3.35,s1-3.35,-.51,.1,yy+.002,[.95,.55,.12]);
+        for(let d=s0+3.45;d<s1-3.7;d+=4.2)
+          edge(M.marking,d,d+.22,.14,.13,y+.058,[1,.78,.44]);
+      }
+      for (let at = s0 + (side > 0 ? 2 : 7); at < s1 - 2; at += 16) {
+        edge(M.asphalt, at - 0.32, at + 0.93, 0, 0.63, yy + 0.003, [0.53, 0.5, 0.47]);
+        edge(M.trim, at, at + 0.65, -0.04, 0.37, yy + 0.006, [0.6, 0.62, 0.64]);
+        for (let slot = 0; slot < 8; slot++) {
+          const start = at + 0.04 + slot * 0.075;
+          edge(M.asphalt, start, start + 0.036, -0.07, 0.31, yy + 0.009, [0.06, 0.06, 0.06]);
+        }
+        edge(M.pavers, at - 0.08, at + 0.73, 1.12, 0.93, y + 0.053, [0.66, 0.68, 0.7]);
+      }
     }
     for (let t = lo + hw + 3; t < hi - hw - 3; t += r.arterial ? 6 : 8) { // centre dashes: this side's yours, that side's theirs
       if (alongU) flat(M.marking, t, c - 0.08, t + 3, c + 0.08, yy + 0.003); else flat(M.marking, c - 0.08, t, c + 0.08, t + 3, yy + 0.003);
     }
+    if (basis) gb.setFrame(...rotFrame());
   }
   // corner squares between sidewalks at junctions
   for (const [n, rs] of nodeRoads) {
     const node = s.nodes[n];
+    if (rs.some(r=>r.skew)) continue;
     const hu = Math.max(0, ...rs.filter(r => r.a[1] !== r.b[1]).map(r => r.w / 2));   // roads along v → half-width in u
     const hv = Math.max(0, ...rs.filter(r => r.a[1] === r.b[1]).map(r => r.w / 2));
     if (!hu || !hv) continue;
@@ -101,13 +200,21 @@ export function buildStreets(planet, s) {
   // building forecourts and landing pads
   for (const b of s.buildings) {
     const r = s.roads[b.road], alongU = r.a[1] === r.b[1];
+    if (r.skew) {
+      orient(b);
+      const gap=Math.abs(streetFrame(r).local(b.O)[1])-r.w/2-SIDEWALK;
+      flat(M.pavers,0,-Math.max(.03,gap),b.w,0,y+.045);
+      gb.setFrame(...rotFrame());
+      continue;
+    }
     const c = alongU ? r.a[1] : r.a[0], edge = c + Math.sign((alongU ? b.O[1] : b.O[0]) - c) * (r.w / 2 + SIDEWALK);
     const [x0, z0, x1, z1] = b.rect, front = alongU ? b.O[1] : b.O[0];
     if (alongU) flat(M.pavers, x0, Math.min(edge, front), x1, Math.max(edge, front), y + 0.045);
     else flat(M.pavers, Math.min(edge, front), z0, Math.max(edge, front), z1, y + 0.045);
   }
   for (const p of s.pads) {
-    const [x0, z0, x1, z1] = p.rect;
+    orient(p);
+    const [x0,z0,x1,z1]=[0,0,p.w,p.d];
     gb.box({ py: M.concrete, default: M.concrete }, x0, y - 0.3, z0, x1, y + 0.12, z1, [0.55, 0.56, 0.55], new Set(['ny']));
     const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
     for (const [a, b2, c2, d2] of [[x0 + 1, z0 + 1, x1 - 1, z0 + 1.3], [x0 + 1, z1 - 1.3, x1 - 1, z1 - 1], [x0 + 1, z0 + 1, x0 + 1.3, z1 - 1], [x1 - 1.3, z0 + 1, x1 - 1, z1 - 1], [cx - 3, cz - 0.2, cx + 3, cz + 0.2], [cx - 0.2, cz - 3, cx + 0.2, cz + 3]])
@@ -147,6 +254,7 @@ export async function buildSettlementMesh(planet, s, onProgress = () => {}, prop
   const doors = [], spans = new Map(), ruins = new Map(), falls = [];
   const isGlass = mat => mat === M.glass || mat === M.pane || mat.transparent || !!mat.userData?.glassy;
   const t0 = performance.now();
+  const dress = typeof document !== 'undefined' && s.name ? frontages(s, M) : null;
   // how many buildings each block of the town has to come: a block is made into its meshes as soon as its last one is in, so the whole town's
   // vertices are never held twice over at once (as plain lists and as the meshes made of them: several hundred megabytes for a town)
   const toCome = new Map(); for (const b of s.buildings) { const mb = cellFor((b.rect[0] + b.rect[2]) / 2, (b.rect[1] + b.rect[3]) / 2); toCome.set(mb, (toCome.get(mb) || 0) + 1); }
@@ -161,6 +269,7 @@ export async function buildSettlementMesh(planet, s, onProgress = () => {}, prop
     const whole = !!st || !!panes?.(b)?.length;
     if (propView) { propView.live ||= new Set(); propView.owner = b.key; if (whole) propView.live.add(b.key); }
     buildBuilding(mbB, plan, b, frame, planet, whole ? null : 'shell');
+    if (!st && dress) dress(mbB, b, plan, frame, i);
     if (broken) { collapsePass(mbB, snap, frame, b, plan, structureOf(b, plan), { gone: HL.gone, flat: HL.flat, glass: new Set([M.glass, M.pane]) });
       const P = panes?.(b); if (P?.length) for (const [mat, g] of mbB.groups) if (isGlass(mat)) breakPanes(g.idx, g.p, snap.get(mat)?.i ?? 0, g.idx.length, frame, P); }
     else if (st === true) ruinPass(mbB, snap, frame, b, new Set([M.glass, M.pane]), plan.F * plan.H, {});
@@ -182,6 +291,12 @@ export async function buildSettlementMesh(planet, s, onProgress = () => {}, prop
   // ---- streetlights (instanced)
   const lamps = [];
   for (const r of s.roads) {
+    if (r.skew) {
+      const f=streetFrame(r);
+      for (let t=10,side=1;t<f.length-8;t+=30,side=-side)
+        lamps.push([...f.at(t,side*(r.w/2+.6)),f.v*side,-f.u*side]);
+      continue;
+    }
     const alongU = r.a[1] === r.b[1], c = alongU ? r.a[1] : r.a[0];
     const lo = Math.min(alongU ? r.a[0] : r.a[1], alongU ? r.b[0] : r.b[1]), hi = Math.max(alongU ? r.a[0] : r.a[1], alongU ? r.b[0] : r.b[1]);
     for (let t = lo + 10, side = 1; t < hi - 8; t += 30, side = -side) {
@@ -189,6 +304,7 @@ export async function buildSettlementMesh(planet, s, onProgress = () => {}, prop
       lamps.push(alongU ? [t, off, 0, -side] : [off, t, -side, 0]);
     }
   }
+  if (s.name && propView) avenues(group,propView.lib,s,planet,lamps,M);
   const pole = new THREE.CylinderGeometry(0.07, 0.1, 6, 8).translate(0, 3, 0);
   const arm = new THREE.BoxGeometry(0.08, 0.08, 1.4).translate(0, 5.9, 0.7);
   const head = new THREE.BoxGeometry(0.35, 0.12, 0.6).translate(0, 5.85, 1.3);
@@ -213,6 +329,7 @@ export async function buildSettlementMesh(planet, s, onProgress = () => {}, prop
   for (let i = 0; i < lamps.length; i++) { headMesh.getMatrixAt(i, m4); poolMesh.setMatrixAt(i, m4); }
   poolMesh.renderOrder = 1;
   group.add(...(lampParts.length ? lampParts : [poleMesh, headMesh]), poolMesh);
+  if (lamps.length && s.name && typeof document !== 'undefined') addPennants(group, poleMesh, s.name);
 
   onProgress(1);
   // A building hit after the town was built (main.js damageBuildings): 'shot', its glass is taken out of the block it was built into; 'down', the whole
@@ -261,7 +378,7 @@ export async function buildSettlementMesh(planet, s, onProgress = () => {}, prop
       if (F.press) { F.t += dt; const f = Math.min(1, F.t / 0.5); for (const { m, from, to } of F.press) { const a = m.geometry.attributes.position.array; for (let i = 0; i < a.length; i++) a[i] = from[i] + (to[i] - from[i]) * f; m.geometry.attributes.position.needsUpdate = true; } on = f < 1; }
       else { on = fallStep(F.A, dt, mat => F.pos(mat)?.array); for (const g of F.A.groups) { const at = F.pos(g.mat); if (at) at.needsUpdate = true; } }
       if (!on) falls.splice(k, 1); } };
-  return { group, doors, lamps: lamps.length, setState, breakGlass, tick, insides, spans };
+  return { group, doors, lampPosts:poolMesh, lamps: lamps.length, setState, breakGlass, tick, insides, spans };
 }
 
 let pool = null;

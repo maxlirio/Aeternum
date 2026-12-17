@@ -22,12 +22,12 @@ function wire(ui, p, res, keys = {}) {
 }
 
 // options: [{ a, label, note?, disabled? }] → keys 1..9
-UI.prototype.choose = function ({ title, sub = '', options }) {
+UI.prototype.choose = function ({ title, sub = '', options, conversation = false }) {
   return new Promise(res => {
     const p = this.panel(`<h2>${esc(title)}</h2>${sub ? `<p class="fine">${sub}</p>` : ''}
-      ${options.map((o, i) => `<button data-a="${o.a}" data-v="${esc(o.v ?? '')}" ${o.disabled ? 'disabled' : ''}><kbd>${i + 1}</kbd> ${esc(o.label)}${o.note ? `<small>${o.note}</small>` : ''}</button>`).join('')}
-      <button data-a="close" class="ghost">Cancel <small>Esc</small></button>`, 'use');
-    const keys = {}; options.forEach((o, i) => { if (!o.disabled) keys['Digit' + (i + 1)] = { a: o.a, v: o.v }; });
+      ${options.map((o, i) => `<button data-a="${o.a}" data-v="${esc(o.v ?? '')}" ${o.disabled ? 'disabled' : ''}>${i<10?'<kbd>'+((i+1)%10)+'</kbd>':''} ${esc(o.label)}${o.note ? `<small>${o.note}</small>` : ''}</button>`).join('')}
+      <button data-a="close" class="ghost">${conversation?'Goodbye':'Cancel'} <small>Esc</small></button>`, conversation?'use conversation':'use');
+    const keys = {}; options.forEach((o, i) => { if (!o.disabled && i<10) keys['Digit' + ((i + 1)%10)] = { a: o.a, v: o.v }; });
     wire(this, p, res, keys);
   });
 };

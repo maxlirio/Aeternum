@@ -33,6 +33,7 @@
 import { TownNav } from './townnav.js';
 const GUN_HP = 260, GUN_RANGE = 170;
 const R_OBJ = 16, CAP_T = 12, PER_SIDE = 16, RANGE = 130, SPAN = 220, LINE = 60, RALLY = 150, SQUAD = 4, NADE_R = 6;
+import {advanceAssault,muster} from './field-assault.js';
 export const INF = { LINE, RALLY, RANGE, NADE_R };
 
 const rnd = seed => () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -52,7 +53,9 @@ export class Infantry {
   // ground(x, z) → height; resolve(x, z, y) → [x, z] out of anything solid; hooks: hitPlayer(dmg, by, from)
   constructor({ ground, resolve = null, hooks = {} }) { this.ground = ground; this.resolve = resolve; this.hooks = hooks; this.F = null; this.armor = null; this.LINE = LINE; this.RALLY = RALLY; this.men = []; this.obj = []; this.cover = []; this.props = []; this.shots = []; this.nades = []; this.drops = []; this.barks = []; this.events = []; this.t = 0; this.n = 0; this.shotN = 0; this.reinf = 0; this.stabs = []; this.int = 0; this.phase = 'build'; this.phT = 0; this.press = { men: 1, tanks: 0, aim: 1 }; this.plan = null; this.orders = null; this.posts = []; this.nav = null; this.navV = null; this.postT = 0; }      // (plan, orders: sim/battleplan.js, when somebody's commanding it)      // (press: how hard the war's gone, sim/lineage.js pressOf: their numbers, armour, aim)
   // the line along front F: where everything stands. (a: across the border, + toward the enemy; s: along it)
+  muster(plan=null){return muster(this,plan);}
   setup(F) {
+    this.assault=null;
     this.plan = null; this.orders = null; this.F = F; this.men = []; this.shots = []; this.stabs = []; this.nades = []; this.drops = []; this.barks = []; this.int = 0; this.phase = 'build'; this.phT = 0;
     const ux = Math.sin(F.dir), uz = Math.cos(F.dir), px = -uz, pz = ux, r = rnd(Math.round(F.x * 7 + F.z * 13));
     const at = (a, s) => { const x = F.x + ux * a + px * s, z = F.z + uz * a + pz * s; return [x, this.ground(x, z), z]; };
@@ -105,7 +108,7 @@ export class Infantry {
     this.armor?.setup();
     this.events.push({ type: 'line', F });
   }
-  end() { this.plan = null; this.orders = null; this.F = null; this.men = []; this.shots = []; this.nades = []; this.drops = []; this.barks = []; this.armor?.end(); }
+  end() { this.assault=null; this.plan = null; this.orders = null; this.F = null; this.men = []; this.shots = []; this.nades = []; this.drops = []; this.barks = []; this.armor?.end(); }
   spawn(side) {
     // up from the rally point to near one of the objectives (the first of them straight into their own line)
     const [a0] = this.rally[side], O = this.obj[Math.floor(Math.random() * 3)], s = O.s + (Math.random() - 0.5) * 140, first = this.n < PER_SIDE * (1 + this.press.men), a = first ? (side === 'ours' ? -1 : 1) * (LINE + 3 + Math.random() * 5) : a0 + (Math.random() - 0.5) * 30, p = this.at(...(this.clear ? this.clear(a, s, 1) : [a, s]));
@@ -129,6 +132,10 @@ export class Infantry {
     if (!this.F) return; this.t += dt; this.shots = this.shots.filter(q => this.t - q.t < 0.3);
     for (const b of this.barks) b.t += dt; this.barks = this.barks.filter(b => b.t < 2.2 && b.M.hp > 0);
     const alive = this.men.filter(m => m.hp > 0), foeOfYou = you?.side === 'ours' ? 'theirs' : you?.side === 'theirs' ? 'ours' : null; let onYou = 0;
+    if(this.assault){
+      if(!this.assault.ready)return;
+      advanceAssault(this,dt,alive,you);
+    }else{
     this.director(dt); this.stepGuns(dt, you, alive); this.coordinate(dt, you, alive);
     const youL = you?.alive && you.side && !you.tank ? this.local(you.pos) : null;
     if (this.posts.length && (this.postT -= dt) <= 0) { this.postT = 1; const held = new Set(); for (const M of alive) { const P = M.post || M.goal?.post || M.walk?.P; if (P) held.add(P.id + M.id); } for (const P of this.posts) if (P.by && !held.has(P.id + P.by)) P.by = null; }
@@ -256,6 +263,7 @@ export class Infantry {
           if (hit) { const dmg = 30 + Math.random() * 22; if (tgt === 'you') { this.int += dmg * 0.5 / 55; this.hooks.hitPlayer?.(Math.round(dmg * 0.5), `a ${this.F.b.name} rifleman`, M.pos); } else if (this.hurt(tgt, dmg, M.side, [tp[0] - M.pos[0], tp[2] - M.pos[2]])) this.bark(M, 'got'); }
         }
       }
+    }
     }
     // grenades: flying, then going off
     for (const N of this.nades) { N.age += dt; if (N.age >= N.T && !N.done) { N.done = true; this.explode(N, you); } } this.nades = this.nades.filter(N => !N.done);
@@ -445,7 +453,12 @@ export class Infantry {
   }
   // dir: [dx, dz] the blow came along (he falls that way)
   hurt(M, dmg, by, dir = null, how = null, part = null) {      // how: 'blast' — a shell or a grenade (he's thrown by it, away from where it went off); part: 'head' | 'body' | 'leg', where a round took him
-    if (M.hp <= 0) return false; M.hp -= dmg; M.flinch = Math.min(0.7, 0.22 + dmg / 180); M.sup = Math.min(1, M.sup + 0.35); if (by === 'player') M.threat = 10;      // (stopped by it, longer by a heavier round)
+    if (M.hp <= 0) return false;
+    if(this.assault){
+      M.hitTime=this.t;
+      if(by==='player')this.assault.log.push({t:this.assault.elapsed,from:'player',to:M.id,id:part,down:M.hp<=dmg});
+    }
+    M.hp -= dmg; M.flinch = Math.min(0.7, 0.22 + dmg / 180); M.sup = Math.min(1, M.sup + 0.35); if (by === 'player') M.threat = 10;      // (stopped by it, longer by a heavier round)
     // knocked back along the way it came, a short step (not a man at a window, on a ladder or on the gun)
     if (dir && M.hp > 0 && !M.post && !M.walk && !M.gun) { const l = Math.hypot(dir[0], dir[1]) || 1, k = Math.min(0.45, 0.1 + dmg / 300); let x = M.pos[0] + dir[0] / l * k, z = M.pos[2] + dir[1] / l * k; const q = this.push(x, z, this.ground(x, z), 1.7, 0.3); if (q) [x, z] = q; if (this.resolve) [x, z] = this.resolve(x, z, this.ground(x, z)); M.pos = [x, this.ground(x, z), z]; }
     if (dir) M.fall = Math.atan2(dir[0], dir[1]);
@@ -460,6 +473,7 @@ export class Infantry {
     }
     const free = !M.post && !M.walk && !M.gun;
     // in the leg: he goes down where he is and fights from the ground, and is slow on it after
+    if (this.assault){ M.lame ||= part==='leg'; M.wounded ||= M.hp<45; return false; }
     if (part === 'leg' && !M.lame) { M.lame = true; this.bark(M, 'leg', true); if (free && !(M.state === 'hold' && M.goal?.C)) { if (M.goal?.C?.by === M.id) M.goal.C.by = null; M.flank = null; M.goal = { pos: M.pos.slice(), C: null }; M.state = 'hold'; M.moving = false; M.prone = true; M.dwell = 4 + Math.random() * 3; } }
     // badly hit: back to the wall behind, and he stays there a good while
     if (M.hp < 45 && !M.wounded) { M.wounded = true; if (part !== 'leg') this.bark(M, 'wounded', true); if (free && !M.prone) this.fallBack(M, 10, 25 + Math.random() * 15); }

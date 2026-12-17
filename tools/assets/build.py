@@ -1710,6 +1710,7 @@ def jet(p, L_, D_, H_, r, model):
     else:
         fuse = [(0.0, fy, fr * 0.55, xc, fr * 0.7, 2.4), (D * 0.12, fy, fr * 0.85, xc, fr * 1.05, 2.6), (D * 0.5, fy, fr, xc, fr * 1.1, 2.8),
                 (cz1, fy + 0.05, fr * 0.85, xc, fr * 0.85, 2.4), (D * 0.8, fy, fr * 0.56, xc, fr * 0.54, 2.3), (D * 0.9, fy - 0.05, fr * 0.3, xc, fr * 0.28, 2.1), (D, fy - 0.1, 0.015, xc, 0.015, 2)]
+    fuse = [(t, y, h, x, w, max(3.4, e)) for t,y,h,x,w,e in fuse]
     BJ = Body(fuse, 7); add_loft(p, BJ.secs, 'tint', 56, axis='z')
     _plating(p, BJ, D * 0.1, D * 0.86, r, lambda z, ang: not (cz0 - 0.8 < z < cz1 + 1.2 and abs(ang - 90) < 60), 0.8)
     # the cockpit tub around the layout's cockpit, then the bubble canopy over it
@@ -1731,14 +1732,48 @@ def jet(p, L_, D_, H_, r, model):
     half = W / 2
     for s_ in (-1, 1):
         root = xc + s_ * fr * 0.8; tip = xc + s_ * half
+        # Broad engine shoulders with a dogtooth at the root of each outer wing.
+        root_z = {'swept': .64, 'forward': .48, 'straight': .55, 'delta': .69, 'flying': .58}[J['wing']]
+        nac = xc + s_ * (1.05 if J['wing'] != 'flying' else 1.64)
+        _chines(p, nac, fy + .13, .48, D * root_z, .68, .61, s_, .32, True)
+        def panel(points, y, thick, mat):
+            _plate(p, [(xc + s_*a*half, y, D*t) for a,t in points], mat, thick)
+        if J['wing'] != 'flying':
+            shoulder = wing_y + (.3 if J['wing']=='straight' else 0)
+            panel([(.12,.14),(.41,.23),(.53,root_z-.19),(.24,root_z),(.12,.755)],shoulder,.24,'tint')
+            panel([(.14,.26),(.34,.31),(.36,root_z-.13),(.18,root_z+.03)],shoulder+.102,.09,'heatshield')
+            # Ram inlet above the missile rail, separating vanes and a chevron.
+            inlet = xc+s_*1.24
+            _beam(p,(inlet-.37,fy+.24,root_z*D-.42),(inlet+.37,fy+.24,root_z*D-.42),.33,'rubber')
+            for blade in range(-2,3):
+                xx = inlet + blade*.135
+                _beam(p,(xx,fy+.12,root_z*D-.22),(xx,fy+.4,root_z*D-.22),.028,'metal')
+        else:
+            panel([(.15,.07),(.87,.25),(.75,.49),(.12,.79)],fy+.18,.19,'tint')
         if J['wing'] == 'delta': pts = [(root, wing_y, D * 0.62), (root, wing_y, D * 0.08), (tip, wing_y, D * 0.06), (tip, wing_y, D * 0.16)]
         elif J['wing'] == 'swept': pts = [(root, wing_y, D * 0.55), (root, wing_y, D * 0.25), (tip, wing_y - 0.1, D * 0.08), (tip, wing_y - 0.1, D * 0.2)]
         elif J['wing'] == 'forward': pts = [(root, wing_y, D * 0.32), (root, wing_y, D * 0.12), (tip, wing_y + 0.1, D * 0.42), (tip, wing_y + 0.1, D * 0.5)]
         elif J['wing'] == 'straight': pts = [(root, wing_y + 0.3, D * 0.55), (root, wing_y + 0.3, D * 0.4), (tip, wing_y + 0.3, D * 0.42), (tip, wing_y + 0.3, D * 0.54)]
         else: pts = None
         if pts:
+            # Carry the outer rail over the pylon station all the way to the tip.
+            tz = .28 if J['wing']=='forward' else .30
+            pts[2] = (tip,pts[2][1],min(pts[2][2],D*(tz-.044)))
+            pts[3] = (tip,pts[3][1],max(pts[3][2],D*(tz+.042)))
+            _chines(p,tip-s_*.12,pts[2][1],pts[2][2],pts[3][2]+.55,.115,.12,s_,.07,True)
+            # Dark, inset panels follow the wing's sweep and leave the flap free.
+            def stripe(a, b, mat):
+                def at(u, fraction):
+                    lead = pts[0][2]*(1-u)+pts[3][2]*u
+                    aft = pts[1][2]*(1-u)+pts[2][2]*u
+                    return (root+(tip-root)*u,pts[0][1]*(1-u)+pts[3][1]*u+.177*(1-u*.78),lead+(aft-lead)*fraction)
+                _plate(p,[at(a,.16),at(b,.16),at(b,.57),at(a,.57)],mat,.026)
+            stripe(.71,.82,'heatshield')
+            stripe(.85,.88,'hazard')
+            _beam(p,(root,pts[0][1],pts[0][2]),(tip,pts[3][1],pts[3][2]),.085,'metal')
             _wing(p, root, pts[0][1], pts[0][2], pts[1][2], tip, pts[3][1], pts[3][2], pts[2][2], 0.36, n=8)
             add_cyl(p, tip, pts[3][1], pts[3][2] - 0.2, pts[3][2] + 0.1, 0.06, 'navgreen' if s_ > 0 else 'navred', 8, axis='z')
+
         # missiles on pylons under the wings
         nm = lay['weapons']['missiles'] // 2
         for m in range(nm):
@@ -2354,8 +2389,14 @@ def build_props():
     for ob in list(bpy.data.objects): bpy.data.objects.remove(ob)
     made = []
     for name, fn, L, D, H, kind in variants():
+        if 'craft-only' in argv and not (kind.startswith('veh_') or kind.endswith('_ramp') or kind in SHIPKINDS): continue
         if ONLY and name not in ONLY and kind not in ONLY: continue
-        p = Part(); fn(p, L, D, H, random.Random(name)); ob = finish(p, name)
+        p = Part()
+        if kind in ('shuttle', 'courier', 'patrol'):
+            designed_ship(p,L,D,H,random.Random(name),kind)
+        else:
+            fn(p, L, D, H, random.Random(name))
+        ob = finish(p, name)
         ob['kind'] = kind; ob['dims'] = [L, D, H]
         made.append(ob); print('prop', name, len(ob.data.polygons), 'faces')
     if ONLY and os.environ.get('EYE'):           # the pilot's eye in each ship built: what the cockpit looks like from the seat (EYE=dx,dy,yaw-ish target)

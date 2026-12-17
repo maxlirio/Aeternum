@@ -266,7 +266,7 @@ export class TerrainStreamer {
   dropWorkers() { for (const w of this.pool || []) w.terminate(); for (const [k, J] of this.inflight || []) this.queue.unshift(J); this.pool = null; this.inflight = null; }
   send(w, J) {
     const P = this.planet, cr = P.craters?.length || 0; w.job = J; this.inflight.set(J.k, J);
-    w.postMessage({ universe: P.universeSeed, address: P.address.key, craters: w.crN !== cr ? (P.craters || []) : null, l: J.l, i: J.i, j: J.j }); w.crN = cr;
+    w.postMessage({ frontier: P.frontier, universe: P.universeSeed, address: P.address.key, craters: w.crN !== cr ? (P.craters || []) : null, l: J.l, i: J.i, j: J.j }); w.crN = cr;
   }
   landed(w, d) {
     const J = w.job; w.job = null; if (!J || !this.inflight) return; this.inflight.delete(J.k);

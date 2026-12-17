@@ -9,6 +9,7 @@ import { rawHeight } from './terrain.js';
 import { riverAt } from './rivers.js';
 import { REGION } from '../core/units.js';
 import { smoothstep, lerp } from '../core/noise.js';
+import { plateauWeight } from './grading.js';
 
 export const MAX_GRADE = 0.09;          // road profile never steeper than 9%
 export const ROUTE_STEP = 4;
@@ -104,7 +105,7 @@ function route(planet, s, o, idx, earlier) {
   const pts = resample(path, STEP);
   // profile: terrain, smoothed over ±32 m, then clamped to the maximum grade from the town outward
   // the ground the road is cut into: raw terrain blended into the town plateau (as gen/surface.js does)
-  const ground = (x, z) => { const [u, v] = s.toLocal(x, z), wp = 1 - smoothstep(s.R + 15, s.R + 200, Math.hypot(u, v)); return lerp(rawHeight(planet, x, z), s.h, wp); };
+  const ground = (x, z) => { const [u, v] = s.toLocal(x, z), wp = plateauWeight(s,u,v); return lerp(rawHeight(planet, x, z), s.h, wp); };
   const raw = pts.map(([x, z]) => Math.max(sea + 1.5, ground(x, z)));
   const W = Math.round(32 / STEP);
   let prof = raw.map((_, i) => { let a = 0, c = 0; for (let j = Math.max(0, i - W); j <= Math.min(raw.length - 1, i + W); j++) { a += raw[j]; c++; } return a / c; });

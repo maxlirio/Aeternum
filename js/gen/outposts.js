@@ -9,6 +9,7 @@ import { derive, hash01 } from '../core/hash.js';
 import { surfaceAt, bareSurfaceAt } from './surface.js';
 import { riverWithin } from './rivers.js';
 import { moisture } from './terrain.js';
+import { mainLand } from './land.js';
 import { cultureOf } from './culture.js';
 import { designOf, footOf } from './designs.js';
 import { designById, designPlan, FORMS } from './housegen.js';
@@ -54,6 +55,42 @@ const KINDS = {
 // a front (-z in the kit) that looks toward (fx, fz); a long axis (+z) that runs along it
 const facing = (fx, fz) => Math.atan2(-fx, -fz), along = (dx, dz) => Math.atan2(dx, dz);
 // a lane with houses either side looking onto it, a green with the well or fountain at its middle, a gate where the track comes in
+// Separate from the original weighted table to preserve older universes.
+const BACKCOUNTRY = {
+  homestead: { label: 'a forest homestead', clear: 23, must: /^gb_(cottage|hut)_/, plan(put,x,z,a,rng) {
+    const c = Math.cos(a), s = Math.sin(a);
+    const home = put.big(rng.chance(.7) ? 'cottage' : 'hut', x,z,a);
+    if (!home) return [];
+    x = home.x; z = home.z;
+    const back = home.box[1] + 1.6;
+    const lane = [x-back*s,z-back*c,x-(back+10)*s,z-(back+10)*c,1.35];
+
+    for (const [k,u,v] of [['lamp',4,-8],['barrels',-6,-7],['bench',-2,-10],
+      [rng.chance(.5) ? 'windpump' : 'shed',11,4],['villagewell',9,-9]]) put(k,x+c*u+s*v,z-s*u+c*v,a);
+    return [lane];
+  } },
+  gallery: { label: 'a mining town beneath the ridge', clear: 129, must: /^gb_(longhouse|cottage|tenement)_/, plan(put,x,z,a,rng) {
+    const c=Math.cos(a), s=Math.sin(a), at=(u,v)=>[x+c*u-s*v,z+s*u+c*v];
+    const lanes = [[...at(-106,0),...at(106,0),5], [...at(0,-46),...at(0,46),3.8]];
+    const row = rng.shuffle(['shop','longhouse','cottage','smithy','tenement','shop','inn','cottage','longhouse','cottage','hall','cottage']);
+    for (const side of [-1,1]) {
+      const inward = facing(s*side,-c*side);
+      for (const u of [-65,-44,-22,22,44,65]) {
+        put(row.pop(), ...at(u+rng.range(-1.2,1.2),side*rng.range(13,16)),inward);
+        put('lamp',...at(u-5,side*4.1),inward);
+      }
+      for (const u of [-52,-30,30,52]) put(rng.pick(['hut','cottage','shed']),...at(u,side*35),inward);
+      put('headframe',...at(11*side,31*side),inward);
+      put('drillrig',...at(-11*side,34*side),inward);
+      put('generatorset',...at(11*side,19*side),inward);
+      for (const u of [-56,-9,10,54]) put('orecart',...at(u,side*5.5),a);
+      put('bandstall',...at(9*side,10*side),inward);
+      put('bench',...at(-8*side,10*side),inward);
+    }
+    return lanes;
+  } }
+};
+
 function village(put, x, z, a, rng) {
   const ux = Math.cos(a), uz = Math.sin(a), n = rng.int(4, 6), gap = 13.5, L = (n + 0.6) * gap, lanes = [[x - ux * L, z - uz * L, x + ux * L, z + uz * L, 3.4]];
   const at = (s, o) => [x + ux * s - uz * o, z + uz * s + ux * o];
@@ -210,7 +247,7 @@ function overlaps(a, b, m = 0.6) {
 }
 // Which kind of place stands in a tile, read off the land as it is before anyone levels it: consumes the same
 // numbers from rng every time, so sitesInTile can carry on with the same rng and get the same place.
-const GRADED = { airfield: [185, 150], base: [112, 90], factory: [96, 80] };     // levelled ground: radius, and how far it eases back into the land
+const GRADED = { gallery: [130,88], airfield: [185, 150], base: [112, 90], factory: [96, 80] };     // levelled ground: radius, and how far it eases back into the land
 function siteHead(planet, ti, tj, rng) {
   if (rng.next() >= 0.5) return null;     // about every other 900 m square has someone in it
   const x = (ti + rng.range(0.15, 0.85)) * TILE, z = (tj + rng.range(0.15, 0.85)) * TILE, S = bareSurfaceAt(planet, x, z);
@@ -226,7 +263,24 @@ function siteHead(planet, ti, tj, rng) {
   if (room && riverWithin(planet, x, z, 300)) room = 0;
   const land = { river, plain: !room ? 0 : spread < 22 ? 1 : spread < 45 ? 0.4 : 0, flat: d < 3 ? 1 : d < 7 ? 0.45 : 0.05, steep: d > 6 ? 1 : 0.15, wet: moisture(planet, x, z), low: S.h < 180 ? 1 : 0.4, high: S.h > 150 ? 1 : 0.25, shore, road };
   const bias = outpostBias(planet);      // (the world's industries fill its countryside: mines everywhere on a crystal world, landings on a fishing one)
-  const pick = rng.weighted(Object.entries(KINDS).map(([k, K]) => [k, Math.max(0.0001, K.fit(land)) * (bias?.[k] || 1)])), rot0 = rng.range(0, 6.28), G = GRADED[pick];
+  let pick = rng.weighted(Object.entries(KINDS).map(([k, K]) => [k, Math.max(0.0001, K.fit(land)) * (bias?.[k] || 1)]));
+  const rot0 = rng.range(0, 6.28);
+  if (planet.frontier) {
+    const forest = /jungle|forest/.test(mainLand(planet,x,z).kind);
+    const chance = hash01(planet.seed, [ti,tj,927]);
+    if (forest && d < 7 && chance < .49) pick = 'homestead';
+    else if (room && spread < 54 && !road && !river && !shore &&
+             chance > (land.high === 1 || d > 3 ? .72 : .87)) {
+      let open = true;
+      for (let u=-120; u<=120 && open; u+=18) for (let v=-120; v<=120; v+=18) {
+        if (Math.hypot(u,v)>130) continue;
+        const q = q0(u,v);
+        if (q.roadW > .01 || q.town > 0 || q.wet > .02) { open=false; break; }
+      }
+      if (open) pick = 'gallery';
+    }
+  }
+  const G = GRADED[pick];
   return { x, z, S, pick, rot0, shoreDir, riverDir, land, pad: G ? { x, z, h: sum / n, R: G[0], F: G[1] } : null };
 }
 // Levelled ground near (x, z): { h, w } or null. Called for every point of ground anywhere, so it's kept cheap.
@@ -251,10 +305,10 @@ export function padAt(planet, x, z) {
 const cache = new Map();
 export function sitesInTile(planet, ti, tj) {
   if (planet.genome?.noGround) return [];
-  const ck = planet.seed.join(':') + '|' + ti + ',' + tj; if (cache.has(ck)) return cache.get(ck); if (cache.size > 400) cache.clear();
+  const ck = (planet.frontier || 0) + '|' + planet.seed.join(':') + '|' + ti + ',' + tj; if (cache.has(ck)) return cache.get(ck); if (cache.size > 400) cache.clear();
   const out = [], rng = new Rng(derive(planet.seed, 'outposts', [ti, tj])), cul = cultureOf(planet), head = siteHead(planet, ti, tj, rng);
   if (head) {
-    const { x, z, pick, rot0, shoreDir, riverDir } = head, S = surfaceAt(planet, x, z), K = KINDS[pick], items = [];
+    const { x, z, pick, rot0, shoreDir, riverDir } = head, S = surfaceAt(planet, x, z), K = BACKCOUNTRY[pick] || KINDS[pick], items = [];
     {
       const h = (dx, dz) => surfaceAt(planet, x + dx, z + dz).h;
       const fields = [];
@@ -307,7 +361,7 @@ export function sitesInTile(planet, ti, tj) {
       // something big looks about for a spot it fits: the ground under it, level enough, near where it was meant to go
       place.big = (k0, px, pz, rot) => { for (const [ox, oz] of [[0, 0], [7, 0], [-7, 0], [0, 7], [0, -7], [13, 6], [-13, 6], [13, -6], [-13, -6], [20, 0], [-20, 0], [0, 20], [0, -20]]) { const n = items.length; place(k0, px + ox, pz + oz, rot); if (items.length === n) continue;
         const it = items[n], reach = Math.hypot(it.box?.[0] || 1, it.box?.[1] || 1); if ((place.lanes || []).some(([x0, z0, x1, z1, w]) => { const L = Math.hypot(x1 - x0, z1 - z0) || 1, u = Math.max(0, Math.min(L, ((it.x - x0) * (x1 - x0) + (it.z - z0) * (z1 - z0)) / L)); return Math.hypot(x0 + (x1 - x0) * u / L - it.x, z0 + (z1 - z0) * u / L - it.z) < reach + w + 2; })) { items.length = n; continue; }   // (not on the lane)
-        return true; } return false; };
+        return it; } return false; };
       let lanes = [];
       if (K.plan) lanes = K.plan(place, x, z, rot0, rng, { culture: cul.key, h: (a, b) => h(a, b), wet: (a, b) => surfaceAt(planet, x + a, z + b).wet, riverDir, sea: planet.seaLevel, shoreDir });
       else {
@@ -317,14 +371,14 @@ export function sitesInTile(planet, ti, tj) {
       // a place people live has a way in: a track from the end of its lane to the nearest road, wandering a little
       if (K.must && (!items.some(i => K.must.test(i.k)) || (pick === 'mill' && !(items.some(i => i.k === 'waterwheel') && items.some(i => i.k.startsWith('gb_')))))) items.length = 0, fields.length = 0;      // what it's all for wouldn't stand here: nobody built it
       const tracks = [];
-      if (items.length && /^(village|township|hamlet|depot|lumber|airfield|base|factory|harbour|observatory)$/.test(pick)) {
+      if (items.length && /^(gallery|village|township|hamlet|depot|lumber|airfield|base|factory|harbour|observatory)$/.test(pick)) {
         const ends = lanes.length ? [[lanes[0][0], lanes[0][1]], [lanes[0][2], lanes[0][3]]] : [[x, z]]; let to = null;
         for (let r = 80; r <= 1300 && !to; r += 70) for (let k = 0; k < 14 && !to; k++) { const a = k * 0.449, X = x + Math.cos(a) * r, Z = z + Math.sin(a) * r; if (surfaceAt(planet, X, Z).road > 0.5) to = [X, Z]; }
         if (to) { const from = ends.slice().sort((p, q) => Math.hypot(p[0] - to[0], p[1] - to[1]) - Math.hypot(q[0] - to[0], q[1] - to[1]))[0], L = Math.hypot(to[0] - from[0], to[1] - from[1]), n = Math.max(2, Math.round(L / 9)), nx = -(to[1] - from[1]) / L, nz = (to[0] - from[0]) / L, p1 = rng.range(0, 6.28), p2 = rng.range(0, 6.28), pts = []; let ok = true;
           for (let i = 0; i <= n; i++) { const f = i / n, off = Math.sin(f * Math.PI) * (Math.sin(f * 7 + p1) * 14 + Math.sin(f * 17 + p2) * 5), px = from[0] + (to[0] - from[0]) * f + nx * off, pz = from[1] + (to[1] - from[1]) * f + nz * off, Q = surfaceAt(planet, px, pz); if (Q.h < planet.seaLevel + 0.4 || Q.town > 0.05) { ok = false; break; } pts.push([+px.toFixed(1), +pz.toFixed(1)]); }
           if (ok) tracks.push({ pts, w: lanes[0]?.[4] ? Math.min(2.8, lanes[0][4]) : 2.4 }); }
       }
-      if (items.length) out.push({ guarded: !!K.guarded, tracks, kind: pick, label: K.label, x, y: S.h, z, items, lanes, fields, clear: K.clear || 62, id: `site:${ti},${tj}`, wear: cul.wear });
+      if (items.length) out.push({ axis: rot0, guarded: !!K.guarded, tracks, kind: pick, label: K.label, x, y: S.h, z, items, lanes, fields, clear: K.clear || 62, id: `site:${ti},${tj}`, wear: cul.wear });
     }
   }
   cache.set(ck, out);
@@ -355,6 +409,10 @@ export function onTrack(T, x, z) {
 // → 1 a field, 2 a lane or track, 3 under a floor, or false
 export function workedGround(sites, x, z) {
   for (const S of sites) {
+    if (S.kind === 'gallery') {
+      const u = x-S.x, v = z-S.z, c = Math.cos(S.axis), s = Math.sin(S.axis);
+      if (Math.max(Math.abs(c*u+s*v),Math.abs(c*v-s*u)) <= 93) return 4;
+    }
     if (S.tracks) for (const T of S.tracks) if (onTrack(T, x, z)) return 2;
     for (const it of S.items) if (it.box && it.k.startsWith('gb_') && Math.abs(x - it.x) < 32 && Math.abs(z - it.z) < 32) { const c = Math.cos(it.rot), s = Math.sin(it.rot), dx = x - it.x, dz = z - it.z; if (Math.abs(dx * c - dz * s) < it.box[0] + 0.2 && Math.abs(dx * s + dz * c) < it.box[1] + 0.2) return 3; }
     for (const f of S.fields) { const c = Math.cos(f.rot), s = Math.sin(f.rot), dx = x - f.x, dz = z - f.z; if (Math.abs(dx * c - dz * s) < f.box[0] && Math.abs(dx * s + dz * c) < f.box[1]) return 1; }

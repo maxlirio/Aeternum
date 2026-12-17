@@ -1,3 +1,4 @@
+import { trunkAt } from '../gen/street-trees.js';
 // Collision against the same data the renderer draws: the graded ground surface plus
 // building plans (walls with door gaps, floor slabs, stair ramps, furniture).
 // Buildings are axis-aligned in their own frame, so every test is circle-vs-AABB in
@@ -13,6 +14,7 @@ import { rocksNear, ledgesNear, outOfRock, rockSurface, rockSolid } from '../gen
 import { towerOf } from '../gen/towers.js';
 import { deckAt, railHold } from '../gen/surface.js';
 import { sitesNear } from '../gen/outposts.js';
+import { stoneAt, clearRock } from '../gen/gallery.js';
 import { hulkPush, hulkTop, hulkSolid } from '../gen/hulk.js';
 import { formFor } from '../gen/forms.js';
 import { formShape, formKey, formReach, groundIn, ceilIn, solidIn, pushIn, rayIn, shapeOfTris } from '../gen/formshape.js';
@@ -250,7 +252,12 @@ export class CollisionWorld {
     { const d = deckAt(this.planet, x, z); if (d !== null && d <= yFeet + STEP && d > best) { best = d; where = { bridge: true }; } }
     // the roof of a standing car; the deck of a watchtower
     if (this.carBoxes) for (const V of this.carBoxes) { if (!V.roof || Math.abs(x - V.x) > V.reach || Math.abs(z - V.z) > V.reach) continue; const dx = x - V.x, dz = z - V.z, top = V.y + V.h; if (top <= yFeet + STEP && top > best && Math.abs(dx * V.fx + dz * V.fz) < V.hl && Math.abs(dx * V.fz - dz * V.fx) < V.hw) { best = top; where = { car: true, roof: true, V }; } }
-    if (this.flora) sitesNear(this.planet, x, z, 6, S => { if (Math.abs(S.x - x) > S.clear + 60 || Math.abs(S.z - z) > S.clear + 60) return; for (const it of S.items) { if (!/watchtower/.test(it.k) || Math.abs(it.x - x) > 4 || Math.abs(it.z - z) > 4) continue; const T = towerOf(this.planet, it); if (!T?.deck) continue; const top = it.y + T.deck.y, c = Math.cos(it.rot || 0), s = Math.sin(it.rot || 0), dx = x - it.x, dz = z - it.z; if (top <= yFeet + STEP && top > best && Math.abs(dx * c - dz * s) < T.deck.half && Math.abs(dx * s + dz * c) < T.deck.half) { best = top; where = { deck: true, roof: true }; } } });
+    if (this.flora) sitesNear(this.planet, x, z, 6, S => { if (Math.abs(S.x - x) > S.clear + 60 || Math.abs(S.z - z) > S.clear + 60) return;
+      if (S.kind === 'gallery') {
+        const q = stoneAt(S,x,z);
+        if (q && q.floor <= yFeet+STEP && q.floor > best) { best=q.floor; where=null; }
+      }
+      for (const it of S.items) { if (!/watchtower/.test(it.k) || Math.abs(it.x - x) > 4 || Math.abs(it.z - z) > 4) continue; const T = towerOf(this.planet, it); if (!T?.deck) continue; const top = it.y + T.deck.y, c = Math.cos(it.rot || 0), s = Math.sin(it.rot || 0), dx = x - it.x, dz = z - it.z; if (top <= yFeet + STEP && top > best && Math.abs(dx * c - dz * s) < T.deck.half && Math.abs(dx * s + dz * c) < T.deck.half) { best = top; where = { deck: true, roof: true }; } } });
     this.cityNear(x, z, 0, (box, u, v) => { if (box[5] <= yFeet + STEP && box[5] > best && inBox(box, u, v)) { best = box[5]; where = { city: true, roof: box[5] - box[4] > 2 }; } });
     this.crownNear(x, z, 0, (G, lx, lz, K) => { const h = K.y + K.k * groundIn(G, lx, lz, (yFeet + STEP - K.y) / K.k); if (h > best) { best = h; where = { city: true, roof: true, form: true }; } }, yFeet + STEP);
     // the tops of the stones: stood on as the land is (no where: steep is steep, on stone as on a hillside)
@@ -296,6 +303,11 @@ export class CollisionWorld {
   ceilingAt(x, z, yFeet) {
     if (yFeet > SPACE) return Infinity;
     let c = Infinity;
+    if (this.planet.frontier && this.flora) sitesNear(this.planet,x,z,0,S=>{
+      if (S.kind !== 'gallery') return;
+      const q = stoneAt(S,x,z);
+      if (q && q.ceiling > yFeet) c = Math.min(c,q.ceiling);
+    });
     this.cityNear(x, z, 0, (box, u, v) => { if (box[4] >= yFeet + 0.3 && inBox(box, u, v)) c = Math.min(c, box[4]); });
     this.crownNear(x, z, 0, (G, lx, lz, K) => { c = Math.min(c, K.y + K.k * ceilIn(G, lx, lz, (yFeet + 0.3 - K.y) / K.k)); }, yFeet + 3);
     for (const b of this.near(x, z)) {
@@ -385,7 +397,12 @@ export class CollisionWorld {
         if (you) for (const pbox of c.soft) test(pbox, false);
       }
       // tree trunks and boulders out in the open (gen/flora.js): circles
-      if (this.flora) sitesNear(this.planet, x, z, 14, S => { if (Math.abs(S.x - x) > S.clear + 60 || Math.abs(S.z - z) > S.clear + 60) return; for (const it of S.items) {     // the country's barns and masts (gen/outposts.js)
+      if (this.flora) sitesNear(this.planet, x, z, 14, S => { if (Math.abs(S.x - x) > S.clear + 60 || Math.abs(S.z - z) > S.clear + 60) return;
+        if (S.kind === 'gallery') {
+          const out = clearRock(S,x,z,yFeet,h,r);
+          if (out) { [x,z]=out; moved=true; }
+        }
+        for (const it of S.items) {     // the country's barns and masts (gen/outposts.js)
         if (it.live) continue;                                      // (you're close enough that it's a real building: see render/sitereal.js)
         if (it.box) {                                               // a building: its own walls, turned with it
           if (yFeet > it.y + (it.top ?? it.box[2] + 2.5) || yFeet + h < it.y - 1) continue;     // (a fence you can get over)
@@ -397,6 +414,15 @@ export class CollisionWorld {
         const dx = x - it.x, dz = z - it.z, d = Math.hypot(dx, dz), R = r + it.r; if (d >= R) continue;
         const ux = d > 1e-6 ? dx / d : 1, uz = d > 1e-6 ? dz / d : 0; x = it.x + ux * R; z = it.z + uz * R; moved = true;
       } });
+      if (this.flora) {
+        const tree=trunkAt(settlementNear(this.planet,x,z),x,z,yFeet,h,r);
+        if(tree){
+          const dx=x-tree.x, dz=z-tree.z, d=Math.hypot(dx,dz), reach=tree.radius+r;
+          x=tree.x+(d>1e-6?dx/d:1)*reach;
+          z=tree.z+(d>1e-6?dz/d:0)*reach;
+          moved=true;
+        }
+      }
       if (this.flora && natural) floraNear(this.planet, x, z, r + 1.4, p => {
         if (!p.solid || p.felled || yFeet > p.y + p.size || yFeet + h < p.y) return;
         const dx = x - p.x, dz = z - p.z, d = Math.hypot(dx, dz), R = r + p.solid;
@@ -469,6 +495,15 @@ export class CollisionWorld {
   solidAt(x, y, z, pad = 0.15, ground = true) {      // (ground false: only what's built, not the land)
     if (y > SPACE) return false;
     if (ground && y < surfaceHeight(this.planet, x, z) + 0.15) return true;
+    if (this.planet.frontier && this.flora) {
+      let rock = false;
+      sitesNear(this.planet,x,z,0,S=>{
+        if (S.kind !== 'gallery') return;
+        const q = stoneAt(S,x,z);
+        if (q && y >= q.ceiling-pad && y <= q.floor+pad) rock=true;
+      });
+      if (rock) return true;
+    }
     let hit = false;
     this.cityNear(x, z, pad, (box, u, v) => { if (!hit && y > box[4] - pad && y < box[5] + pad && inBox(box, u, v, pad)) hit = true; });
     if (!hit && pad <= 2) this.crownNear(x, z, pad, (G, lx, lz, K) => { if (!hit && solidIn(G, lx, (y - K.y) / K.k, lz, Math.min(pad, 0.1) / K.k)) hit = true; }, y + pad);
@@ -503,6 +538,7 @@ export class CollisionWorld {
     if (this.stones) for (const S of this.stones) if (y >= S.y && y <= S.y + S.h && Math.hypot(x - S.x, z - S.z) < S.r) return true;
     if (this.hulks) for (const H of this.hulks) if (hulkSolid(H, x, y, z)) return true;
     if (!this.flora) return false;
+    if (trunkAt(settlementNear(this.planet,x,z),x,z,y,0,0)) return true;
     let hit = false;
     floraNear(this.planet, x, z, 1.4, p => { if (!hit && p.solid && !p.felled && y >= p.y && y <= p.y + Math.max(2.5, p.size) && Math.hypot(x - p.x, z - p.z) < p.solid) hit = true; });
     if (hit) return true;

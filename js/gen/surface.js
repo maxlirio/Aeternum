@@ -13,10 +13,8 @@ import { padAt } from './outposts.js';
 
 const NO_LINKS = [];
 const roadsAt = (planet, x, z) => { const s = settlementNear(planet, x, z), links = linksAt(planet, x, z); return s ? outRoutes(planet, s).concat(links) : links; };
-export function plateauWeight(s, u, v) {
-  const r = Math.hypot(u, v);
-  return 1 - smoothstep(s.R + 15, s.R + 200, r);
-}
+import { plateauWeight, clearance } from './grading.js';
+export { plateauWeight };
 
 // The ground with everything but the graded sites. (What chooses those sites has to read this: it can't read itself.)
 // step: how far apart the caller's samples are, so a coarse tile doesn't sample gullies it can't hold (it would alias into teeth).
@@ -26,7 +24,13 @@ export function bareSurfaceAt(planet, x, z, far = false, step = 0) {
   if (cw > 0) return { h: lerp(raw, c.h, cw), town: cw, road: 0, city: cw };     // the megacity stands on one graded level
   const s = settlementNear(planet, x, z), links = far ? NO_LINKS : linksAt(planet, x, z);     // (a distant tile's samples are further apart than a road is wide)
   if (!s && !links.length) return { h: raw, town: 0, road: 0, wet };
-  let wp = 0; if (s) { const [u, v] = s.toLocal(x, z); wp = plateauWeight(s, u, v); }
+  let wp = 0, town = 0;
+  if (s) {
+    const [u,v] = s.toLocal(x,z);
+    wp = plateauWeight(s,u,v);
+    // Grass and trees return much sooner than the end of the earthworks.
+    town = s.contours && wp ? 1 - smoothstep(2, 12, clearance(s,u,v)) : wp;
+  }
   let h = wp > 0 ? lerp(raw, s.h, wp) : raw;
   let road = 0, roadW = 0, deck = 0;
   // two roads running close share the ground between them, so neither leaves a step where the other starts
@@ -42,7 +46,7 @@ export function bareSurfaceAt(planet, x, z, far = false, step = 0) {
     road = Math.max(road, (1 - smoothstep(hw, hw + 1.5, q.d)) * (endFade > 0.5 ? 1 : 0));
   }
   if (sumW > 0) { h = lerp(h, sumH / sumW, top); roadW = top; }      // (the profile already starts flat at the plateau)
-  return { h, town: wp, road, wet, roadW, deck };
+  return { h, town, road, wet, roadW, deck };
 }
 
 // Returns { h, town } — town ∈ [0,1] is how much the ground is graded/compacted. An airfield or a

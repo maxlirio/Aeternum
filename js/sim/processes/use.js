@@ -236,3 +236,38 @@ export function reportTheft(ctx, b, room, value, items, t, witnesses) {
   return store.log({ t, type: 'theft', building: b.key, buildingType: b.type, owner: own.owner || b.owner, settlement: s.key, settlementName: s.name,
     by: p.id, byName: p.name, value, items, witnesses, shop: b.type === 'store', status: 'unresolved' });
 }
+
+
+// A basket reserves only the displayed copy. Nothing can be used or sold until
+// the whole transaction has been validated against this store's current stock.
+export function checkout(ctx,b,cart,t){
+  const {store,planet}=ctx,p=store.player;
+  const fail=why=>({ok:false,why});
+  if(!shopOpen(planet,b,t)||!cart.length)return fail('No sale');
+  const shelves=new Map(),goods=[];
+  let cost=0,mass=massOf(inventoryOf(p)),replacement=false;
+  for(const item of cart){
+    const {u,id}=item;
+    if(u.b!==b||!u.box?.shop)return fail('Wrong store');
+    if(!shelves.has(u.i))shelves.set(u.i,contents(store,planet,b,u,t).map(x=>({...x})));
+    const stock=shelves.get(u.i),row=stock.find(x=>x.id===id&&x.n>0);
+    if(!row)return fail('Sold out');
+    row.n--;cost+=buyPrice(id);
+    if(id==='replacement'){
+      const K=store.meta.kit;
+      if(replacement||!K||!(K.condition?.[K.loadout.armour]?.hp<100))return fail('Your armour is already intact');
+      replacement=true;
+    }else{mass+=ITEMS[id].kg;goods.push(id);}
+  }
+  if((p.credits??0)<cost)return fail('You need '+cost+' cr');
+  if(mass>carryLimit(p)+1e-9)return fail('Too heavy to carry');
+  for(const {u} of cart)if(shelves.has(u.i)){
+    setContents(store,planet,b,u,t,shelves.get(u.i).filter(x=>x.n));shelves.delete(u.i);
+  }
+  for(const id of goods)giveItem(p,id,1);
+  if(replacement){
+    const K=store.meta.kit;delete K.condition[K.loadout.armour];store.dirty.meta=true;
+  }
+  p.credits-=cost;store.touchPlayer();
+  return {ok:true,cost,replacement};
+}

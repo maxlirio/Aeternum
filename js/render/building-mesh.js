@@ -25,9 +25,10 @@ const WHITE = [1, 1, 1];
 const OUTER = { front: 'nz', back: 'pz', left: 'nx', right: 'px' };
 
 // What a building's outside is made of, and its colour. (The first thing its generator draws, so a distant block matches the real one.)
-export function facadeOf(b, M) {
-  const rng = new Rng(seedFromString(b.key)), corr = b.type === 'workshop' || b.type === 'hangar', own = !corr ? townFacade(b.type) : null, col = rng.pick(PALETTE[b.type]);
-  return { mat: own || (corr ? M.corrugated : M.panels), col: own ? col.map(v => 0.72 + 0.28 * v) : col };
+export function facadeOf(b, M, rng = new Rng(seedFromString(b.key))) {
+  const corr = b.type === 'workshop' || b.type === 'hangar', own = !corr ? townFacade(b.type) : null, col = rng.pick(PALETTE[b.type]);
+  const paint = own ? col.map(v => b.tint ? .14 + .88*v : .72 + .28*v) : col;
+  return { mat: own || (corr ? M.corrugated : M.panels), col: b.tint ? paint.map((v,i) => v*b.tint[i]) : paint };
 }
 
 // a building's form (gen/forms.js) into a mesh builder: roof in the world's roof stuff and colour, walls in its own facade
@@ -48,10 +49,8 @@ function buildParts(mb, plan, b, frame, planet, shell, inner, only) {
   const skin = b.skin, M = skin ? { ...materials(), trim: skin.trim, darkTrim: skin.trim, ...(skin.floor ? { tiles: skin.floor } : {}) } : materials();
   mb.setFrame(...frame);
   const rng = new Rng(seedFromString(b.key));
-  const corr = b.type === 'workshop' || b.type === 'hangar';
-  const own = !skin && !corr ? townFacade(b.type) : null;       // (faced as this world's people face their buildings: brick, earth, sandstone, timber…)
-  const facade = skin ? skin.wall : own || (corr ? M.corrugated : M.panels);
-  const fcol = skin ? WHITE : own ? rng.pick(PALETTE[b.type]).map(v => 0.72 + 0.28 * v) : rng.pick(PALETTE[b.type]);
+
+  const {mat:facade, col:fcol} = skin ? {mat:skin.wall, col:WHITE} : facadeOf(b,M,rng);
   const typeIdx = WINDOW_TYPES.indexOf(b.type);
   const { w, d, F, H } = plan;
   const top = F * H;
@@ -137,7 +136,7 @@ function buildParts(mb, plan, b, frame, planet, shell, inner, only) {
 
   // furniture
   const saved = [mb.o, mb.ex, mb.ez];
-  for (const pr of plan.props) { buildProp(mb, M, pr, rng); mb.setFrame(...saved); }
+  for (const pr of plan.props) { buildProp(mb, M, pr, rng,b.type==='store'&&pr.kind==='shelf'); mb.setFrame(...saved); }
 }
 
 // What makes a room look lived in, drawn only (no collision, no gameplay): skirting
@@ -347,7 +346,7 @@ function wallGeometry(mb, M, wl, mat, col, typeIdx, rng, plan) {
 
 // ---- furniture: each kind is a few boxes in a prop-local frame where x ∈ [0, len]
 // along the item, z ∈ [0, dep] from its front (z = 0) to its back.
-function buildProp(mb, M, pr, rng) {
+function buildProp(mb, M, pr, rng,stocked=false) {
   const F = [[0, -1], [1, 0], [0, 1], [-1, 0]][pr.face];        // front direction (x, z)
   const ez = [-F[0], -F[1]], ex = [ez[1], -ez[0]];
   const corners = [[pr.x0, pr.z0], [pr.x1, pr.z0], [pr.x0, pr.z1], [pr.x1, pr.z1]];
@@ -356,7 +355,7 @@ function buildProp(mb, M, pr, rng) {
   const len = Math.abs((pr.x1 - pr.x0) * ex[0] + (pr.z1 - pr.z0) * ex[1]);
   const dep = Math.abs((pr.x1 - pr.x0) * ez[0] + (pr.z1 - pr.z0) * ez[1]);
   const fr = subFrame(mb, [o[0], pr.y, o[1]], ex, ez);
-  if (mb.propSink?.(pr, fr, len, dep, rng)) return;           // drawn from the asset library instead (render/props.js)
+  if (!stocked && mb.propSink?.(pr, fr, len, dep, rng)) return;           // drawn from the asset library instead (render/props.js)
   mb.setFrame(...fr);
   const h = pr.h, B = (m, x0, y0, z0, x1, y1, z1, c = WHITE) => mb.box(m, x0, y0, z0, x1, y1, z1, c);
   const fab = rng.pick(FABRIC), legs = (m, top, inset = 0.05, s = 0.05) => {
@@ -401,7 +400,7 @@ function buildProp(mb, M, pr, rng) {
       for (let i = 0; i < levels; i++) {
         const y = 0.12 + i * (h - 0.2) / (levels - 1 || 1);
         B(M.metal, 0, y, 0, len, y + 0.03, dep, [0.62, 0.64, 0.66]);
-        if (i < levels - 1) for (let x = 0.08; x < len - 0.3;) { // goods on the shelf
+        if (!stocked && i < levels - 1) for (let x = 0.08; x < len - 0.3;) { // goods on the shelf
           const gw = rng.range(0.15, 0.45), gh = Math.min(rng.range(0.12, 0.38), (h - 0.2) / (levels - 1) - 0.08), gd = dep * rng.range(0.5, 0.9);
           if (rng.chance(0.8)) B(pr.kind === 'rack' ? M.corrugated : M.fabric, x, y + 0.03, (dep - gd) / 2, x + gw, y + 0.03 + gh, (dep + gd) / 2, rng.pick(FABRIC));
           x += gw + rng.range(0.02, 0.12);

@@ -469,7 +469,7 @@ def _cockpit(p, lay, ck, zc0):
 def sleek_ship(p, lay, r, C, v):
     """Fast, clean, nothing bolted on: a long smooth body, blended wings with real aerofoils and their flaps, engines faired in, glass in a frame. A bright trim line, lights in the tips."""
     hx0, hz0, hx1, hz1 = lay['hull']; deck = lay['deck']; ceil = lay['ceiling']; xc = (hx0 + hx1) / 2; W, D = lay['W'], lay['D']; a, b = (hx1 - hx0) / 2 + 0.06, (ceil + 0.14 - (deck - 0.24)) / 2; cy = (ceil + 0.14 + deck - 0.24) / 2; nose = D - 0.45; NL = nose - hz1; L = hz1 - hz0
-    e = {'racer': 2.6, 'arrow': 2.3}.get(C, 2.0); hw = max(a * ({'racer': 1.26}.get(C, 1.34)), W / 2 * {'arrow': 0.24, 'manta': 0.62, 'wraith': 0.27, 'racer': 0.2}[C]); hh = _fit_ry(a, b, hw, e) * 1.04
+    e = 3.65; hw = max(a * ({'racer': 1.26}.get(C, 1.34)), W / 2 * {'arrow': 0.24, 'manta': 0.62, 'wraith': 0.27, 'racer': 0.2}[C]); hh = _fit_ry(a, b, hw, e) * 1.04
     # the nose is drawn out as a curve: flat-sided and dropping at the tip on the racers, spade-broad on the manta
     pw, ph, droop = {'arrow': (1.7, 1.5, 0.3), 'racer': (1.5, 1.35, 0.34), 'manta': (2.7, 1.8, 0.2), 'wraith': (1.8, 1.55, 0.26)}[C]
     secs = [(hz0, cy, hh * 0.97, xc, hw * 0.97, e), (hz0 + 0.6, cy, hh, xc, hw, e), (hz1 + 0.3, cy, hh, xc, hw, e)]
@@ -489,6 +489,7 @@ def sleek_ship(p, lay, r, C, v):
     _GLASS[0] = lambda z, ang: not clear(z, ang)
     _plating(p, B, hz0 + 0.5, hz1 + NL * 0.62, r, clear, 0.72)
     span = W / 2; y0 = cy - hh * 0.2
+    _flight_deck(p, lay, cy, hw, hh, C, v)
     if C == 'arrow':
         for s in (-1, 1):
             root = xc + s * hw * 0.72
@@ -538,9 +539,85 @@ def sleek_ship(p, lay, r, C, v):
     for (gx, gz) in ((xc - hw * 0.55, hz0 + 1), (xc + hw * 0.55, hz0 + 1), (xc, hz1 + NL * 0.2)): _gear(p, gx, gz, cy - hh * 0.6, 0.07)
     ship_interior(p, lay, CK)
 
+# A split taper makes a flat cut on each face of the casing. Dark gaps between
+# the shells expose the structural rail and the intercooler underneath.
+def _chines(p, x, y, z, end, w, h, s, rake, wing=False):
+    def frame(t, width, height, rise=0):
+        return (z + t*(end-z), y + rise*h, height*h, x - s*rake*t*t, width*w, 5)
+    def panels(material, *stations):
+        add_loft(p, [frame(*row) for row in stations], material, 12, axis='z')
+    panels('heatshield', (0,.57,.68), (.18,.89,.87), (.73,.81,.73), (.98,.42,.31,-.17))
+    panels('metal', (.04,.70,.79), (.09,.88,.94), (.14,.96,1))
+    panels('heatshield', (.15,.98,1), (.29,1,1), (.42,.95,.94))
+    panels('tint', (.48,.95,.93), (.72,.90,.88), (.91,.64,.56,-.1))
+    panels('rubber', (.912,.63,.54,-.1), (.99,.36,.26,-.19))
+    panels('glow' if not wing else 'metal', (.99,.32,.15,-.19), (1,.27,.12,-.19))
+    for i in range(6):
+        a = .3 + .018*i
+        _beam(p, (x-s*rake*a*a-.54*w,y+h*(1-(a-.29)*.46),z+a*(end-z)),
+                 (x-s*rake*a*a+.54*w,y+h*(1-(a-.29)*.46),z+a*(end-z)), .052, 'rubber')
+    for a,b in ((.17,.27),(.52,.69)):
+        def edge(t):
+            return (x+s*(w*.6-rake*t*t), y+h*(1 if t < .3 else .916-(t-.48)*.24), z+t*(end-z))
+        _beam(p, edge(a), edge(b), .075, 'hazard' if a < .3 else 'metal')
+
+def _flight_deck(p, lay, cy, hw, hh, C, v):
+    x0,z,x1,end = lay['hull']; x = (x0+x1)/2; span = lay['W']/2; D = lay['D']
+    fast = C in ('arrow','manta','wraith','racer')
+    work = C in ('miner','hauler','dropship')
+    for s in (-1,1):
+        if C == 'runabout':
+            width = (span - hw*.81)*.39
+            center = x+s*(span-width-.06)
+            top = cy + hh*(.18 + .16*v)
+            run = D*(.52+.082*v)
+            # Armoured lift booms, canted rudders and recessed twin drives
+            _plate(p, [(x+s*hw*.67,cy,z*.62),(center,top,.8),(center,top,run*.85),(x+s*hw*.7,cy,end)],'heatshield',.45)
+            _chines(p,center,top,.25,run,width,width*1.24,s,.28)
+            _bell(p,center,top,0,1.2,width*.69)
+            _fin(p,[(center-s*width*.3,top+.24,1.2),(center-s*width*.3,top+.24,run*.65),
+                    (center+s*width*.42,lay['H']+.08,run*.21),(center+s*width*.42,lay['H']-.12,.55)],'tint',.12)
+            add_cyl(p,center+s*width*.8,top+.2,run*.62,run*.67,.068,'navgreen' if s>0 else 'navred',8,axis='z')
+            # A second, low winglet sweeps back from the windscreen to the lift pod.
+            _plate(p,[(x+s*hw*.6,cy-.28,.88*D),(x+s*(span-.08),cy-.28,.45*D),
+                      (x+s*(span-.08),cy-.28,.34*D),(x+s*hw*.58,cy-.28,.4*D)],'heatshield',.26)
+            _beam(p,(x+s*hw*.91,cy-.15,D*.78),(x+s*(span-.16),cy-.15,D*.45),.105,'metal')
+            if v == 2:
+                gun = x+s*(span-.4)
+                add_cyl(p,gun,cy-.49,D*.42,D*.74,.13,'heatshield',10,axis='z')
+                add_cyl(p,gun,cy-.49,D*.74,D*.85,.071,'metal',10,axis='z')
+
+        # Spine bus, segmented access covers and vented heat sinks.
+        if C in ('runabout','gunship','dropship','ferry') or fast:
+            rail = x+s*hw*.45
+            deck = cy+hh
+            _beam(p,(rail,deck-.05,z),(rail,deck-.05,end-.44),.235,'heatshield')
+            for i in range(5):
+                a = z+.16+i*(end-z-.7)/5
+                _beam(p,(rail,deck+.055,a),(rail,deck+.055,a+(end-z-.7)*.174),.092,'metal' if i%3 else 'hazard')
+            _beam(p,(rail,deck-.05,z),(rail+s*hw*.31,cy+hh*.5,z*.67),.21,'metal')
+        # Layered shoulders bridge pressure cabin and swept prow.
+        y = cy + hh*(.18 if fast else -.18)
+        w = min(span - hw*.86, hw*(.33 if work else .26))
+        out = x + s*hw*.86
+        finish = D*(.94 if fast else .97-.014*v)
+        _chines(p,out,y,z*.84,finish,w,hh*(.49 if fast else .6),s,hw*(.76 if fast else .27))
+        if fast:
+            _plate(p,[(out,cy,z),(x+s*span*.89,cy-.19,D*(.19+.05*v)),(out,cy,end+.3),
+                      (x+s*hw*.65,cy,D*.82)],'tint',.126)
+        elif work:
+            for k in range(4):
+                zz = z + (end-z)*(.16+.176*k)
+                _beam(p,(x+s*hw*.45,cy+hh,zz),(x+s*hw*.94,cy+hh*.66,zz-.4),.16,'metal')
+                _beam(p,(x+s*hw*.94,cy+hh*.66,zz-.4),(x+s*hw*1.09,cy+.14,zz-.65),.16,'metal')
+
 def designed_ship(p, L_, D_, H_, r, model):
     _GLASS[0] = None
-    lay = SHIPCAT[model]; C = lay['cls']; v = int(model[-1])
+    if model in SHIPCAT:
+        lay = SHIPCAT[model]; C = lay['cls']; v = int(model[-1])
+    else:
+        lay = json.load(open(os.path.join(ROOT, 'assets', 'ships', model + '.json')))
+        C = 'runabout'; v = {'shuttle': 1, 'courier': 0, 'patrol': 2}[model]
     if C in ('arrow', 'manta', 'wraith', 'racer'): return sleek_ship(p, lay, r, C, v)
     hx0, hz0, hx1, hz1 = lay['hull']; deck = lay['deck']; ceil = lay['ceiling']; xc = (hx0 + hx1) / 2; W, D = lay['W'], lay['D']
     a, b = (hx1 - hx0) / 2 + 0.06, (ceil + 0.14 - (deck - 0.24)) / 2; cy = (ceil + 0.14 + deck - 0.24) / 2
@@ -552,7 +629,9 @@ def designed_ship(p, L_, D_, H_, r, model):
     elif C == 'miner':   e, wide, ns = 3.0, 0.52, [(0.42, 0.04, 0.88, 0.92, 2.8), (0.82, -0.06, 0.6, 0.66, 2.4), (1, -0.14, 0.26, 0.3, 2.2)]
     elif C == 'ferry':   e, wide, ns = 2.2, 0.66, [(0.4, -0.06, 0.8, 0.8, 2.1), (0.76, -0.2, 0.42, 0.44, 2.0), (1, -0.3, 0.05, 0.06, 2)]
     elif C == 'explorer':e, wide, ns = 2.2, 0.6, [(0.36, 0.02, 0.84, 0.84, 2.1), (0.72, 0.0, 0.5, 0.5, 2.0), (1, -0.02, 0.1, 0.1, 2)]
-    else:                e, wide, ns = 2.0, 0.62, [(0.42, -0.04, 0.84, 0.84, 2.0), (0.8, -0.12, 0.5, 0.52, 2.0), (1, -0.18, 0.08, 0.1, 2)]     # runabout: a smooth egg
+    else: e, wide, ns = 5.0, 0.58, [(0.36,-0.08,.81,.93,4),(.8,-.28,.41,.74,4),(1,-.34,.115,.34,4)]
+    e = max(3.6, e)
+    ns = [(t, dy, ry, rx, max(3.5, ee)) for t, dy, ry, rx, ee in ns]
     hw = max(a * 1.1, W / 2 * wide); hh = _fit_ry(a, b, hw, e) * 1.05
     secs = [(hz0, cy, hh * 0.97, xc, hw * 0.97, e), (hz0 + 0.8, cy, hh, xc, hw, e), (hz1 + 0.35, cy, hh, xc, hw, e)]
     for (t, dy, ry, rx, ee) in ns: secs.append((hz1 + 0.35 + (NL - 0.35) * t, cy + dy * hh, max(0.02, hh * ry), xc, max(0.02, hw * rx), ee))
@@ -571,7 +650,7 @@ def designed_ship(p, L_, D_, H_, r, model):
     _sloft(p, [(hz0 + 0.9, cy_t, ry_t, xc, hw * 0.88, tail_e), (hz0, cy_t, ry_t, xc, tail_w, tail_e), (hz0 * 0.5 + tail * 0.5, cy_t + ry_t * 0.1, ry_t * 0.86, xc, tail_w * 0.92, tail_e), (tail, cy_t + ry_t * 0.2, ry_t * 0.66, xc, tail_w * 0.78, tail_e)], 'tint', 48)
     deck_y = cy_t + ry_t * 0.2; deck_ry = ry_t * 0.66; deck_rx = tail_w * 0.78
     # the canopy: glass in a frame; how much of the nose it takes is the ship's character. Squarer on the working ships, more bows across it.
-    half, bg, kk, gf = {'runabout': (66, 0.22, 2.4, 1.0), 'ferry': (54, 0.14, 4, 0.9), 'explorer': (60, 0.18, 3, 1.0), 'gunship': (36, 0.1, 5, 0.7), 'dropship': (52, 0.12, 5, 0.85), 'hauler': (54, 0.1, 6, 0.85), 'miner': (50, 0.1, 6, 0.8)}[C]
+    half, bg, kk, gf = {'runabout': (52, 0.11, 4.6, 1.0), 'ferry': (54, 0.14, 4, 0.9), 'explorer': (60, 0.18, 3, 1.0), 'gunship': (36, 0.1, 5, 0.7), 'dropship': (52, 0.12, 5, 0.85), 'hauler': (54, 0.1, 6, 0.85), 'miner': (50, 0.1, 6, 0.8)}[C]
     cz0, cz1, edge = _glass_plan(BD, lay, gf); bows = (0.25, 0.5, 0.75) if kk > 3 else (0.34, 0.62)
     _canopy(p, BD, cz0, cz1, half, bg, kk, bows=bows, edge=edge); CK = dict(B=BD, cz0=cz0, cz1=cz1, half=half, bulge=bg, k=kk, bows=bows, edge=edge)
     clear = lambda z, ang: not (cz0 - 0.1 < z < cz1 + 0.1 and abs(ang - 90) < edge(min(cz1, max(cz0, z))) + 4)
@@ -711,15 +790,8 @@ def designed_ship(p, L_, D_, H_, r, model):
             _bell(p, xc + s * deck_rx * 0.5, deck_y, 0.0, tail + 0.05, min(0.78, deck_ry), 12)
         _beam(p, (xc, nose - NL * 0.05, cy) if False else (xc, cy, nose - NL * 0.1), (xc, cy, nose + 0.1), 0.04)
 
-    else:   # runabout: small, friendly, rounded; over-wing pods on curved arms, a big bubble of glass
-        for s in (-1, 1):
-            nx = xc + s * (hw + 0.6); ny = cy + hh * 0.42
-            _nacelle(p, nx, ny, tail + 0.4, hz0 + L * 0.72, 0.56)
-            for z in (hz0 + L * 0.18, hz0 + L * 0.48):
-                _beam(p, (xc + s * hw * 0.74, cy + hh * 0.05, z), (nx - s * 0.3, ny - 0.15, z), 0.26, 'heatshield')
-            _fin(p, [(nx, ny + 0.5, hz0 + 0.1), (nx, ny + 0.5, hz0 + 1.3), (nx + s * 0.18, ny + 1.35, hz0 + 0.3), (nx + s * 0.18, ny + 1.35, hz0 - 0.2)], 'tint', 0.07)
-            add_cyl(p, nx, ny + 0.57, hz0 + L * 0.6, hz0 + L * 0.65, 0.05, 'navgreen' if s > 0 else 'navred', 8, axis='z')
-        for dx in (-0.3, 0.3): add_cyl(p, xc + dx, cy - hh * 0.2, nose - NL * 0.42, nose - NL * 0.4, 0.13, 'glow', 12, axis='z')
+    _flight_deck(p, lay, cy, hw, hh, C, v)
+
 
     # what a real ship has on its skin: vents, thruster blocks, a sensor mast, its lights
     for s in (-1, 1):

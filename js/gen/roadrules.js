@@ -7,13 +7,14 @@ const phase = (seed, t) => { const x = (((t + seed * CYCLE) % CYCLE) + CYCLE) % 
 
 // The junctions in a town that have lights: anywhere roads cross or meet at a T.
 const made = new WeakMap();
+import { streetFrame } from './street-frame.js';
 export function townSignals(s) {
   let L = made.get(s); if (L) return L;
   const by = new Map(); for (const r of s.roads || []) for (const n of [r.na, r.nb]) (by.get(n) || by.set(n, []).get(n)).push(r);
   L = [];
   for (const [n, rs] of by) {
     const node = s.nodes[n], alongU = rs.filter(r => r.a[1] === r.b[1]), alongV = rs.filter(r => r.a[1] !== r.b[1]);
-    if (rs.length < 3 || !alongU.length || !alongV.length) continue;
+    if (rs.some(r=>r.skew) || rs.length < 3 || !alongU.length || !alongV.length) continue;
     const arm = (list, ax, sg) => list.some(r => { const a = ax ? r.a[0] : r.a[1], b = ax ? r.b[0] : r.b[1], c = ax ? node.u : node.v; return sg > 0 ? Math.max(a, b) > c + 1 : Math.min(a, b) < c - 1; });
     const [x, z] = s.toWorld(node.u, node.v);
     L.push({ n, u: node.u, v: node.v, x, z, hu: Math.max(...alongV.map(r => r.w / 2)), hv: Math.max(...alongU.map(r => r.w / 2)), seed: ((n * 2654435761) >>> 0) / 4294967296, arms: { up: arm(alongU, 1, 1), um: arm(alongU, 1, -1), vp: arm(alongV, 0, 1), vm: arm(alongV, 0, -1) } });
@@ -53,6 +54,12 @@ export function speedLimit(planet, x, z) { const q = surfaceAt(planet, x, z); if
 export function wrongSideTown(s, x, z, fx, fz) {
   const [u, v] = s.toLocal(x, z), [du, dv] = toAxes(s, fx, fz), alongU = Math.abs(du) > Math.abs(dv);
   for (const r of s.roads || []) {
+    if (r.skew) {
+      const f=streetFrame(r), [p,off]=f.local([u,v]), dot=du*f.u+dv*f.v;
+      if (Math.abs(dot)>.7 && p>r.w && p<f.length-r.w && Math.abs(off)<=r.w/2)
+        return off*Math.sign(dot)<-.8;
+      continue;
+    }
     if ((r.a[1] === r.b[1]) !== alongU) continue;
     const c = alongU ? r.a[1] : r.a[0], lo = Math.min(alongU ? r.a[0] : r.a[1], alongU ? r.b[0] : r.b[1]), hi = Math.max(alongU ? r.a[0] : r.a[1], alongU ? r.b[0] : r.b[1]), p = alongU ? u : v, off = (alongU ? v : u) - c;
     if (p < lo + r.w || p > hi - r.w || Math.abs(off) > r.w / 2) continue;

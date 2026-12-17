@@ -82,7 +82,7 @@ export class CityTrafficView {
       } else v = { id: car.id, i, car, type: car.type, ship: car.ship, pos: [x, y, z], facing: Math.atan2(this.fx[i], this.fz[i]), colour: car.colour, speed: Math.hypot(this.vx[i], this.vy[i], this.vz[i]), parked: !moving, air: car.air && y > c.h + 1 };
       if (d < 70) this.nearby.push(v);
       const rp = toRender(...v.pos);
-      if (car.ship ? d < SHIP : d < NEAR) (car.ship ? ships : near).push(car.ship ? { id: car.id, model: car.ship, c: rp, facing: v.facing, colour: car.colour, rampDown: false, d } : { type: car.type, pos: rp, facing: v.facing, colour: car.colour, d, pitch: car.air && moving ? Math.max(-0.2, Math.min(0.2, this.vy[i] * 0.02)) : 0 });
+      if (car.ship ? d < SHIP : d < NEAR) (car.ship ? ships : near).push(car.ship ? { id: car.id, model: car.ship, c: rp, facing: v.facing, colour: car.colour, rampDown: false, d } : { type: car.type, pos: rp, facing: v.facing, colour: car.colour, speed: v.speed, air: v.air, d, pitch: car.air && moving ? Math.max(-0.2, Math.min(0.2, this.vy[i] * 0.02)) : 0 });
       else this.putBox({ ship: car.ship, type: car.type, pos: rp, facing: v.facing, colour: car.colour }, nb++);
     }
     this.life.step(dt, managed.map(v => ({ ...v, speed: v.pace })).concat(alsoManaged), people, t);
@@ -94,7 +94,7 @@ export class CityTrafficView {
     this.points.geometry.attributes.position.needsUpdate = true; this.points.geometry.attributes.color.needsUpdate = true;
     this.points.geometry.setDrawRange(0, k);
     this.mat.opacity = 0.04 + 0.9 * night * night; this.mat.size = 2.2 + 2.5 * night;
-    this.vehicles.update(near); this.ships.update(ships, 0);
+    this.vehicles.update(near, dt); this.ships.update(ships, 0);
     this.drawn = near.length;
   }
   // The lights near you, lit for what the junction's doing: [{ pos (render), state }]

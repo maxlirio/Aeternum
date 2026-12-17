@@ -11,6 +11,7 @@ import { weekOf } from './careers.js';
 // cat: food | drink | ingredient | meal | medicine | clothing | tool | part | valuable | data | supply
 // eat: changes to the body when consumed (hunger/fatigue, −1…1)
 export const ITEMS = {
+  replacement: { name: 'Replacement armour shell', cat:'clothing', kg:2.5, value:240 },
   ration:      { name: 'Ration bar', cat: 'food', kg: 0.1, value: 4, eat: { hunger: -0.2 } },
   fruit:       { name: 'Hydroponic fruit', cat: 'food', kg: 0.2, value: 3, eat: { hunger: -0.1 } },
   bread:       { name: 'Loaf of bread', cat: 'food', kg: 0.5, value: 5, eat: { hunger: -0.3 } },
@@ -111,6 +112,10 @@ export function generatedContents(planet, b, propIndex, pool, period) {
   const rng = new Rng(derive(planet.universeSeed, 'stock', [hashStr(3, b.key), propIndex, period]));
   const out = [];
   for (const [id, chance, lo, hi] of POOLS[pool]) if (rng.next() < chance) out.push({ id, n: rng.int(lo, hi) });
+  if(pool==='shop'){
+    if(!out.some(q=>ITEMS[q.id].cat==='weapon'))out.push({id:'pistol',n:1});
+    out.push({id:'replacement',n:2});
+  }
   return out;
 }
 export const restockPeriod = (planet, t) => weekOf(planet, t);

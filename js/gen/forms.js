@@ -60,7 +60,20 @@ export function formsOf(planet) {
 export function formFor(planet, key, type, w, d, floors) {
   const W = formsOf(planet), h = hashStr(91, key) / 4294967296, h2 = hashStr(92, key) / 4294967296;
   if ((type === 'hangar' || type === 'workshop') && h2 < 0.4) return null;
-  const S = h < W.share ? W.main : W.second;
+  let S = h < W.share ? W.main : W.second;
+  if (planet.frontier>=3 && key.includes('/settlement:')) {
+    // A shared local material palette, different construction for each use.
+    const district=hashStr(174,key.split('/building:')[0])%3;
+    const profiles={
+      office:['spire','ziggurat','dome'], store:['gable','flat','shell'],
+      house:['gable','dome','cone'], hab:['stack','ziggurat','flat'],
+      workshop:['gable','shell','flat'], hangar:['shell','flat','gable']
+    };
+    if(profiles[type] && h2>.36) {
+      const kind=profiles[type][(district+(h<.37?1:0))%3], roofs=FORMS[kind].roofs;
+      S={...S,kind,roof:roofs[hashStr(109,key)%roofs.length],tall:S.tall*(type==='store'?.65:1)};
+    }
+  }
   if (S.kind === 'flat') return null;
   const r = new Rng(derive(planet.seed, 'form', [hashStr(93, key)]));
   return { ...S, seed: hashStr(94, key), w, d, floors, closed: FORMS[S.kind].closed, j: r.range(0.88, 1.14), jt: r.range(0.85, 1.2), tone: r.range(0.82, 1.12) };

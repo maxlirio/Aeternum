@@ -3,7 +3,8 @@
 // sun and looks down into them. They fill in with time and wind. Plus a kick of dust at each step, and sand blowing off
 // the dunes when it's windy, thickest over the crests.
 import * as THREE from 'three';
-import { groundFeel, landAt, landTones } from '../gen/land.js';
+import { landAt, landTones } from '../gen/land.js';
+import { underfoot } from '../gen/underfoot.js';
 import { surfaceHeight } from '../gen/surface.js';
 import { terrainMarks } from './terrain.js';
 
@@ -54,22 +55,56 @@ export class GroundMarks {
     for (const P of this.steps) if (Math.abs(P.x - x) < SPAN / 2 + 1 && Math.abs(P.z - z) < SPAN / 2 + 1) this.stamp(P, P.soft * Math.max(0, 1 - (P.age / P.life) ** 2));
     this.dirty = true;
   }
-  step(x, z, facing, F) {
-    const px = x + Math.cos(facing) * this.side * 0.11, pz = z - Math.sin(facing) * this.side * 0.11, h = surfaceHeight(this.planet, px, pz); this.side = -this.side;
+  step(px, pz, facing, F, force) {
+    const h = surfaceHeight(this.planet, px, pz);
     if (F.print > 0) { const P = { x: px, z: pz, rot: facing, soft: F.print, age: 0, life: 120 + 480 * F.print, seed: Math.random() * 100 }; this.steps.push(P); if (this.steps.length > MAX) this.steps.shift(); this.stamp(P, P.soft); }
-    if (F.dust > 0.05 && !F.firm) for (let k = 0; k < 4 + 8 * F.dust; k++) this.spawn(px, h + 0.05, pz, (Math.random() - 0.5) * 0.9, 0.25 + Math.random() * 0.7, (Math.random() - 0.5) * 0.9, 0.5 + Math.random() * 0.7, 0.05 + 0.05 * F.dust, 0.22 * F.dust);
+    if (F.dust > 0.05) for (let grain = 0; grain < (4 + 8 * F.dust) * force; grain++) {
+      const kick = Math.random() * force * 0.55;
+      this.spawn(px, h + 0.04, pz, Math.random() - 0.5 - Math.sin(facing) * kick,
+        0.18 + Math.random() * force * 0.48, Math.random() - 0.5 - Math.cos(facing) * kick,
+        0.5 + Math.random() * 0.7, 0.045 + 0.06 * F.dust, 0.2 * F.dust);
+    }
+  }
+  footprints(ctrl, avatar, landing, dt) {
+    const [x, y, z] = ctrl.pos, speed = ctrl.speed || 0;
+    const stride = STRIDE * THREE.MathUtils.clamp(0.72 + speed * 0.1, 0.72, 1.65);
+    this.dist += speed * dt;
+    if (!landing && this.dist < stride * 0.65) return;
+    const feet = avatar.rig?.toe;
+    if (!landing && feet?.l && feet?.r) {
+      const left = feet.l.getWorldPosition(new THREE.Vector3()).y, right = feet.r.getWorldPosition(new THREE.Vector3()).y;
+      const lower = left < right ? 1 : -1;
+      if (this.dist < stride * 1.35 && (lower !== this.side || Math.abs(left - right) < 0.015)) return;
+      this.side = lower;
+    } else if (!landing && this.dist < stride) return;
+    this.dist = 0;
+    const force = landing ? Math.min(2.2, landing / 3) : Math.min(1.5, 0.55 + speed * 0.14);
+    const root = avatar.object;
+    for (const side of landing ? [-1, 1] : [this.side]) {
+      let facing = ctrl.facing, px = x + Math.cos(facing) * side * 0.11, pz = z - Math.sin(facing) * side * 0.11;
+      const leg = side > 0 ? 'l' : 'r', ankle = avatar.rig?.legs?.[leg]?.[2], toe = avatar.rig?.toe?.[leg];
+      if (toe && ankle && !landing) {
+        const heel = ankle.getWorldPosition(new THREE.Vector3()), tip = toe.getWorldPosition(new THREE.Vector3());
+        facing = Math.atan2(tip.x - heel.x, tip.z - heel.z);
+        px = x + (heel.x + tip.x) / 2 - root.position.x;
+        pz = z + (heel.z + tip.z) / 2 - root.position.z;
+      }
+      const surface = underfoot(this.planet, px, pz, y);
+      if (!surface.firm) this.step(px, pz, facing, surface, force);
+    }
+    if (!landing) this.side *= -1;
   }
   spawn(x, y, z, vx, vy, vz, life, size, a) {
     const i = this.pi; this.pi = (this.pi + 1) % GRAINS;
     this.pos[i * 3] = x; this.pos[i * 3 + 1] = y; this.pos[i * 3 + 2] = z; this.vel[i * 3] = vx; this.vel[i * 3 + 1] = vy; this.vel[i * 3 + 2] = vz; this.life[i * 2] = life; this.life[i * 2 + 1] = life; this.size[i] = size; this.alpha[i] = a;
   }
-  update(dt, ctrl, wind) {
+  update(dt, ctrl, wind, avatar, impact) {
     const [x, y, z] = ctrl.pos;
     if (!this.c || Math.abs(x - this.c[0]) > SPAN / 4 || Math.abs(z - this.c[1]) > SPAN / 4) this.rebuild(x, z);
     // a footfall every stride, on what holds one
-    if (ctrl.mode === 'walk' && ctrl.grounded && !ctrl.where && ctrl.feel && !ctrl.feel.firm) {
-      this.dist += (ctrl.speed || 0) * dt;
-      if (this.dist > STRIDE) { this.dist = 0; this.step(x, z, ctrl.facing, ctrl.feel); }
+    const landing = impact > 2.5 ? impact : 0;
+    if (avatar && ctrl.mode === 'walk' && ctrl.grounded && !ctrl.where && !ctrl.swimming && !ctrl.onRock && (landing || ctrl.feel && !ctrl.feel.firm)) {
+      if (!ctrl.slide) this.footprints(ctrl, avatar, landing, dt);
       if (ctrl.sliding > 0.2) for (let k = 0; k < 3; k++) this.spawn(x + (Math.random() - 0.5) * 0.8, y + 0.05, z + (Math.random() - 0.5) * 0.8, (Math.random() - 0.5) * 0.5, 0.15, (Math.random() - 0.5) * 0.5, 0.6, 0.07, 0.25);
     } else this.dist = 0;
     // prints fill in, faster when it's blowing; redrawn now and then, not every frame
@@ -90,9 +125,12 @@ export class GroundMarks {
         for (let k = 0, n = crest ? 5 : 1; k < n; k++) this.spawn(px + Math.random() * 2, h + 0.05 + Math.random() * (crest ? 0.8 : 0.25), pz + Math.random() * 2, wind[0] * (0.7 + 0.4 * Math.random()), crest ? 0.5 + Math.random() : 0.15, wind[1] * (0.7 + 0.4 * Math.random()), 1 + Math.random() * 2, crest ? 0.11 : 0.06, crest ? 0.13 : 0.09);
       }
     }
+    const drag = 1 - Math.exp(-dt * 0.85);
     let live = 0; for (let i = 0; i < GRAINS; i++) {
       if (this.life[i * 2] <= 0) { this.alpha[i] = 0; continue; } live++;
       this.life[i * 2] -= dt; const f = Math.max(0, this.life[i * 2] / this.life[i * 2 + 1]);
+      this.vel[i * 3] += (wind[0] * 0.66 - this.vel[i * 3]) * drag;
+      this.vel[i * 3 + 2] += (wind[1] * 0.66 - this.vel[i * 3 + 2]) * drag;
       this.vel[i * 3 + 1] -= dt * 0.5; this.pos[i * 3] += this.vel[i * 3] * dt; this.pos[i * 3 + 1] += this.vel[i * 3 + 1] * dt; this.pos[i * 3 + 2] += this.vel[i * 3 + 2] * dt;
       this.size[i] *= 1 + dt * 0.5; if (f < 0.4) this.alpha[i] *= 1 - dt * 3;
     }

@@ -8,6 +8,7 @@ import { Rng } from '../core/prng.js';
 import { derive } from '../core/hash.js';
 import { buildingPlan } from './building.js';
 import { tripPoints } from './paths.js';
+import { pavement } from './street-frame.js';
 import { buildingToWorld } from './place.js';
 
 const WALK = 1.3;                                 // m/s
@@ -29,8 +30,34 @@ const homeAnchors = (pop, p, kinds) => {
 
 // ---- day plan
 const plans = new Map();
+// Friends who have the same day off walk to opposite ends of a shop window.
+// Reserve each frontage only once, with a staggered break by neighbourhood.
+const breaks = new WeakMap();
+function meetups(pop, day) {
+  if (breaks.get(pop)?.day === day) return breaks.get(pop).places;
+  const places = new Map(), order = new Rng(derive(pop.s.seed, 'neighbours', [day]));
+  const people = pop.people.filter(p => p.age >= 18 && (!p.job || p.offDays.includes(day%7)))
+    .map(p => [p, order.range(0,1) + p.social*.5]).sort((a,b) => b[1]-a[1]);
+  const shops = pop.s.buildings.filter(b => b.type === 'store' && b.w >= 10 && b.hours[0] <= 12 && b.hours[1] >= 14)
+    .sort((a,b) => Math.hypot(...a.O)-Math.hypot(...b.O));
+  for (let i=0; i<Math.min(shops.length,Math.floor(people.length*.33),18); i++) {
+    const shop=shops[i];
+    const hour = i%5===3 ? Math.max(shop.hours[0],9.6) :
+      i%5===4 ? Math.min(shop.hours[1]-1.6,15.35) : 11.72;
+    const start=hour+order.range(0,.6), end=start+order.range(.52,.96);
+    for (const side of [-1,1]) {
+      const p=people[2*i+(side===1?1:0)][0], mate=people[2*i+(side===1?0:1)][0];
+      const street=shop.O.map((v,j) => v+shop.ex[j]*(shop.w*.21+.86*side)-shop.ez[j]*1.48);
+      const [x,z]=pop.s.toWorld(...street);
+      const face=worldFacing(pop.s,shop,-side*1.68);
+      places.set(p.id,{ start,end, place:{ street,road:shop.road,pos:[x,pop.s.h+.05,z],facing:face,pose:'stand',friend:mate.id,side } });
+    }
+  }
+  breaks.set(pop,{ day,places });
+  return places;
+}
 export function dayPlan(pop, p, D) {
-  const key = p.id + '|' + (p.rev || '') + '|' + D;   // rev: a live resident's home/job/age (world/town.js)
+  const key = (pop.planet.frontier || 0) + '|' + p.id + '|' + (p.rev || '') + '|' + D;   // rev: a live resident's home/job/age (world/town.js)
   let plan = plans.get(key);
   if (plan) return plan;
   if (plans.size > 4000) plans.clear();
@@ -77,7 +104,7 @@ function buildDay(pop, p, D) {
     if (!node) return;
     const road = pop.s.roads.findIndex(r => r.na === pop.s.nodes.indexOf(node) || r.nb === pop.s.nodes.indexOf(node));
     const r = pop.s.roads[road], off = r.w / 2 + 1.6;
-    const uv = r.a[1] === r.b[1] ? [node.u, node.v + off] : [node.u + off, node.v];
+    const uv = r.skew ? pavement(r,node,off) : r.a[1] === r.b[1] ? [node.u, node.v + off] : [node.u + off, node.v];
     const [x, z] = pop.s.toWorld(uv[0], uv[1]);
     // walk further afield: a junction within a few blocks
     go({ street: uv, road, y: pop.s.h, pos: [x, pop.s.h + 0.05, z], facing: rng.range(0, 6.28), pose: 'stand' }, 'out for a walk');
@@ -88,7 +115,7 @@ function buildDay(pop, p, D) {
     const node = rng.pick(pop.s.nodes), ni = pop.s.nodes.indexOf(node);
     const road = pop.s.roads.findIndex(r => r.na === ni || r.nb === ni);
     if (road < 0) return;
-    const r = pop.s.roads[road], off = r.w / 2 + 1.4, uv = r.a[1] === r.b[1] ? [node.u, node.v - off] : [node.u - off, node.v];
+    const r = pop.s.roads[road], off = r.w / 2 + 1.4, uv = r.skew ? pavement(r,node,-off) : r.a[1] === r.b[1] ? [node.u, node.v - off] : [node.u - off, node.v];
     const [x, z] = pop.s.toWorld(uv[0], uv[1]);
     if (go({ street: uv, road, pos: [x, pop.s.h + 0.05, z], facing: rng.range(0, 6.28), pose: 'stand' }, 'on patrol')) stay(here, t + rng.range(0.05, 0.15) * HR, 'on patrol');
   };
@@ -126,6 +153,13 @@ function buildDay(pop, p, D) {
       if (spot && go(spot, 'at home')) stay(spot, Math.min(at(18), t + rng.range(0.5, 1.5) * HR), 'at home');
     }
   } else {
+    const meet = !child && planet.frontier && meetups(pop,D).get(p.id);
+    if (meet && t < at(meet.start)) {
+      const spot = homeSpot(['living','sit','stand']);
+      if (spot) go(spot,'at home');
+      stay(here,Math.max(t,at(meet.start)-220),'at home');
+      if (go(meet.place,'meeting a friend')) stay(here,at(meet.end),meet.start>11.5 && meet.start<13 ? 'on a lunch break' : 'taking a break');
+    }
     const n = child ? 0 : rng.int(0, 2);
     for (let i = 0; i < 6 && t < at(17); i++) {
       const spot = homeSpot(['sit', 'stand', 'browse']);
@@ -142,7 +176,7 @@ function buildDay(pop, p, D) {
   // a gang member's evening is out on the corner with the crew (gen/gangs.js), till late
   const G = pop.gangOf ? pop.gangOf(p.id) : null;
   if (G && t < at(sleep) - 1 * HR) { const n = pop.s.nodes.find(q => q.u === G.turf.u && q.v === G.turf.v), road = n ? pop.s.roads.findIndex(r => r.na === pop.s.nodes.indexOf(n) || r.nb === pop.s.nodes.indexOf(n)) : -1;
-    if (road >= 0) { const r = pop.s.roads[road], off = r.w / 2 + 1.5 + rng.range(0, 3), uv = r.a[1] === r.b[1] ? [n.u + rng.range(-6, 6), n.v + off] : [n.u + off, n.v + rng.range(-6, 6)], [x, z] = pop.s.toWorld(uv[0], uv[1]);
+    if (road >= 0) { const r = pop.s.roads[road], off = r.w / 2 + 1.5 + rng.range(0, 3), uv = r.skew ? pavement(r,n,off) : r.a[1] === r.b[1] ? [n.u + rng.range(-6, 6), n.v + off] : [n.u + off, n.v + rng.range(-6, 6)], [x, z] = pop.s.toWorld(uv[0], uv[1]);
       if (go({ street: uv, road, pos: [x, pop.s.h + 0.05, z], facing: rng.range(0, 6.28), pose: 'stand' }, 'out with the gang')) stay(here, at(sleep) + 0.5 * HR, 'with the gang'); } }
   const evening = homeSpot(['sit', 'living']);
   if (evening && t < at(sleep) - 0.3 * HR && go(evening, 'at home')) stay(evening, at(sleep) - 0.05 * HR, 'at home');

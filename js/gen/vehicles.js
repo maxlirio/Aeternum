@@ -21,7 +21,7 @@ export const VEHICLE_COLOURS = 7;   // render/props.js PAINTS_VEHICLE
 
 const cache = new Map();
 export function parkedVehicles(planet, s) {
-  const ck = planet.universeSeed.join(':') + '|' + s.key;
+  const ck = (planet.frontier || 0) + '|' + planet.universeSeed.join(':') + '|' + s.key;
   if (cache.has(ck)) return cache.get(ck);
   const pop = getPopulation(planet, s), rng = new Rng(derive(planet.universeSeed, 'vehicles', [hashStr(5, s.key)]));
   const want = new Map();                        // building key → [{ type, owner, ownerName, forSale }]

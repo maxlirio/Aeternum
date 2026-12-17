@@ -13,7 +13,7 @@ const cache = new Map();
 const OUT = 0.42;                 // ladder centreline, out from the wall face (m)
 
 export function ladderOf(planet, s, b) {
-  const ck = planet.universeSeed.join(':') + '|' + b.key;
+  const ck = (planet.frontier || 0) + '|' + planet.universeSeed.join(':') + '|' + b.key;
   if (cache.has(ck)) return cache.get(ck);
   cache.set(ck, b.type === 'house' || (planet.genome && formCloses(planet, b.key, b.type)) ? null : place(planet, s, b));     // (no ladder up to a roof its form closes over)
   return cache.get(ck);

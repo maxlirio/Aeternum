@@ -4,6 +4,7 @@ import { cultureOf } from '../gen/culture.js';
 import { share } from './share.js';
 import * as THREE from 'three';
 import { sitesNear } from '../gen/outposts.js';
+import { gallery } from './gallery.js';
 import { kitTint } from './city.js';
 import { surfaceAt } from '../gen/surface.js';
 
@@ -38,7 +39,7 @@ export class OutpostView {
     const pos = [], uv = [], col = [], idx = [];
     sitesNear(this.planet, x, z, NEAR + 300, s => { if (!s.lanes?.length || Math.hypot(s.x - x, s.z - z) > NEAR + 300) return;
       for (const [x0, z0, x1, z1, w] of s.lanes) { const L = Math.hypot(x1 - x0, z1 - z0), n = Math.max(1, Math.ceil(L / 3)), ux = (x1 - x0) / L, uz = (z1 - z0) / L, b = pos.length / 3;
-        for (let i = 0; i <= n; i++) { const t = i / n, f = t * L, wob = Math.sin(f * 0.09) * 1.1 + Math.sin(f * 0.031 + 2) * 1.6, W = w * (0.85 + 0.15 * Math.sin(f * 0.21)), cx = x0 + ux * f - uz * wob, cz = z0 + uz * f + ux * wob;
+        for (let i = 0; i <= n; i++) { const t = i / n, f = t * L, wob = s.kind === 'gallery' ? 0 : Math.sin(f * 0.09) * 1.1 + Math.sin(f * 0.031 + 2) * 1.6, W = s.kind === 'gallery' ? w : w * (0.85 + 0.15 * Math.sin(f * 0.21)), cx = x0 + ux * f - uz * wob, cz = z0 + uz * f + ux * wob;
           for (const q of [-1, -0.45, 0.45, 1]) { const px = cx - uz * W * q, pz = cz + ux * W * q; pos.push(px, surfaceAt(this.planet, px, pz).h + 0.05, pz); uv.push(px, pz); col.push(1, 1, 1, Math.abs(q) === 1 ? 0 : 0.92 * Math.min(1, Math.min(i, n - i) / 2)); } }     // (both edges and both ends fade into the ground)
         for (let i = 0; i < n; i++) for (let j = 0; j < 3; j++) { const a = b + i * 4 + j, c = a + 4; idx.push(a, a + 1, c, a + 1, c + 1, c); }
       } });
@@ -65,9 +66,18 @@ export class OutpostView {
     if (agl > R * 1.5) return;     // (sites are things you see from near them: from higher up they wait till you come down)
     if (spd > 120) { const now = performance.now(); if (now - (this.fastAt || 0) < 400) return; this.fastAt = now; }
     if (this.at && Math.hypot(this.at[0] - x, this.at[1] - z) < 120) return; this.at = [x, z];
-    this.group.traverse(o => { if (o.isInstancedMesh) o.dispose(); else if (o.name === 'lanes') o.geometry.dispose(); }); this.group.clear();
+    this.group.traverse(o => { if (o.isInstancedMesh) o.dispose(); else if (o.name === 'lanes' || o.name === 'ridge') o.geometry.dispose(); }); this.group.clear();
     const by = new Map(); let n = 0; this.where.clear();
-    sitesNear(this.planet, x, z, R, s => { const d = Math.hypot(s.x - x, s.z - z); if (d > R) return; for (const it of s.items) { if (d > NEAR && !FAR_ONLY.test(it.k)) continue; (by.get(it.k) || by.set(it.k, []).get(it.k)).push(it); n++; } });
+    sitesNear(this.planet, x, z, R, s => { const d = Math.hypot(s.x - x, s.z - z); if (d > R) return;
+      if (s.kind === 'gallery') {
+        if (!this.stone) {
+          this.stone = this.lib?.surface('granite').clone() || new THREE.MeshStandardMaterial({color:0x776354});
+          this.stone.vertexColors = true;
+          this.stone.side = THREE.DoubleSide;
+        }
+        this.group.add(gallery(s,this.stone));
+      }
+      for (const it of s.items) { if (d > NEAR && !FAR_ONLY.test(it.k)) continue; (by.get(it.k) || by.set(it.k, []).get(it.k)).push(it); n++; } });
     this.count = n;
     const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), S = new THREE.Vector3(1, 1, 1), P = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), col = new THREE.Color();
     for (const [k, list] of by) {

@@ -1,3 +1,5 @@
+import { ornament } from './wild-form.js';
+import { wearMap } from './weathering.js';
 // Animals drawn: one skinned model per species at two levels of detail, a skeleton per animal, moved each frame by
 // hand. Feet are planted where they land on the actual ground and the leg solved to reach them, so nothing skates or
 // sinks; the body follows the land; heads drop to graze and turn to watch you; tails, ears and wings live a little.
@@ -11,16 +13,51 @@ const NEAR_LOD = 42, DRAW = 300, MAX_DRAWN = 40;
 const V = () => new THREE.Vector3(), Q = () => new THREE.Quaternion();
 const v0 = V(), v1 = V(), v2 = V(), v3 = V(), q0 = Q(), q1 = Q(), euler = new THREE.Euler(), IDENT = Q(), UP = new THREE.Vector3(0, 1, 0);
 
-function skinMaterial(skin, tile) {
+function skinMaterial(skin, tile, S) {
   const b = baked(skin, 1), m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: skin === 'scales' ? 0.55 : skin === 'hide' ? 0.75 : 0.95, metalness: 0, side: THREE.DoubleSide });
+  const pulse = m.userData.pulse = {value:0};
   m.onBeforeCompile = sh => {
-    sh.uniforms.tSkin = { value: b?.map }; sh.uniforms.uTile = { value: tile };
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vBind; varying vec3 vBindN;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvBind = position; vBindN = normal;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D tSkin; uniform float uTile; varying vec3 vBind; varying vec3 vBindN; float gSkinH;')
+    sh.uniforms.uPulse=pulse;
+    sh.uniforms.polar={value: THREE.MathUtils.smoothstep(S.display.cold,.63,.87)};
+    sh.uniforms.ash={value: S.display.habitat==='volcanic'?1:0};
+    sh.uniforms.uMark={value:S.plan==='jelly'?4:S.plan==='shell'?3:S.plan==='trundler'?2:S.plan==='strider'?0:S.pattern};
+    sh.uniforms.uBody={value:new THREE.Vector4(S.size,S.display.band,S.display.glow,S.display.stripe)};
+    sh.uniforms.tMottle={value:wearMap()};
+    sh.uniforms.accent={value:new THREE.Color().setHSL(S.display.hue,.78,.56)};
+    sh.uniforms.tSkin = { value: b?.map || wearMap() }; sh.uniforms.uTile = { value: tile };
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float signal; varying float vSignal; varying vec3 vBind; varying vec3 vBindN;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvBind = position; vBindN = normal;vSignal=signal;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D tSkin,tMottle; uniform vec4 uBody; uniform float uTile,uPulse,uMark,polar,ash; uniform vec3 accent; varying float vSignal; varying vec3 vBind; varying vec3 vBindN; float gSkinH;')
       .replace('#include <map_fragment>', `
         vec3 bwS = pow(abs(normalize(vBindN)), vec3(3.0)); bwS /= bwS.x + bwS.y + bwS.z;
         vec3 cS = texture2D(tSkin, vBind.zy / uTile).rgb * bwS.x + texture2D(tSkin, vBind.xz / uTile).rgb * bwS.y + texture2D(tSkin, vBind.xy / uTile).rgb * bwS.z;
-        gSkinH = dot(cS, vec3(0.333)); diffuseColor.rgb *= 0.55 + 0.9 * gSkinH;`)
+        gSkinH = dot(cS, vec3(0.333)); diffuseColor.rgb *= 0.52 + 1.33 * gSkinH;
+        vec3 localP=vBind/uBody.x;
+        vec2 plane=vec2(localP.z+.28*abs(localP.x),localP.y-.61*abs(localP.x));
+        float dapple=texture2D(tMottle,plane*1.84).r;
+        float speck=texture2D(tMottle,plane*7.1).r;
+        float band=.5+.5*sin(6.283*uBody.y*(plane.x*.81+.27*plane.y+.064*dapple+.017*speck));
+        float flank=smoothstep(.2,.68,abs(vBindN.x));
+        float pattern=flank*smoothstep(.7,.91,band)*smoothstep(.2,.58,dapple);
+        if(uMark<.5) pattern=smoothstep(.53,.78,dapple+.1*speck)*.76;
+        else if(uMark<1.5){
+          float cells=texture2D(tMottle,plane*4.06).r;
+          pattern=smoothstep(.56,.68,cells)*(1.-smoothstep(.71,.8,cells))*.85;
+        } else if(uMark>2.5) pattern=.47*smoothstep(.5,.75,speck);
+        if(uMark>3.5){
+          float veins=pow(.5+.5*cos(14.*atan(localP.x,localP.z)),5.);
+          diffuseColor.rgb=mix(diffuseColor.rgb,accent,.31+.37*veins);
+          totalEmissiveRadiance+=.29*accent*(.4+veins)*(.74+.26*sin(12.*localP.y-uPulse*2.));
+        }
+        diffuseColor.rgb*=mix(vec3(.69,.65,.61),vec3(1.38),dapple)*(.83+.34*speck);
+        diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*.21,pattern*.86);
+        float pearl=smoothstep(.68,.87,speck)*smoothstep(.51,.7,dapple)*flank;
+        diffuseColor.rgb=mix(diffuseColor.rgb,accent,pearl*uBody.w);
+        float frost=polar*smoothstep(-.6,.44,vBindN.y+.6*(dapple-.5))*(1.-clamp(vSignal,0.,1.));
+        diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.77,.84,.89)*(.51+.83*speck),.71*frost);
+        diffuseColor.rgb*=1.-ash*(.62-.25*speck);
+        float wave=.61+.39*sin(plane.x*7.+localP.y*4.-uPulse*2.);
+        totalEmissiveRadiance+=uBody.z*(vSignal*diffuseColor.rgb*(.8+1.95*wave)+.15*pearl*accent);`)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor=clamp(roughnessFactor-.48*vSignal+.14*(speck-.5),.23,.96);')
       .replace('#include <normal_fragment_maps>', `{   // the skin's relief, from its own shading (bump)
         vec3 dpx = dFdx(-vViewPosition), dpy = dFdy(-vViewPosition); float hx = dFdx(gSkinH), hy = dFdy(gSkinH); vec3 r1 = cross(dpy, normal), r2 = cross(normal, dpx); float det = dot(dpx, r1); vec3 grad = sign(det) * (hx * r1 + hy * r2);
         normal = normalize(abs(det) * normal - 0.012 * clamp(1.0 - vViewPosition.z / 40.0, 0.0, 1.0) * grad); }`);
@@ -32,6 +69,7 @@ function geometryOf(d) {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(d.pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(d.nrm, 3)); g.setAttribute('color', new THREE.BufferAttribute(d.col, 3));
   g.setAttribute('skinIndex', new THREE.BufferAttribute(d.ski, 4)); g.setAttribute('skinWeight', new THREE.BufferAttribute(d.skw, 4)); g.setIndex(new THREE.BufferAttribute(d.idx, 1));
+  if(d.signal)g.setAttribute('signal',new THREE.BufferAttribute(d.signal,1));
   g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 50);
   return g;
 }
@@ -41,7 +79,7 @@ function eyeGeometry(R, coat) {
   const pos = [], nrm = [], col = [], ski = [], skw = [], idx = [], base = new THREE.IcosahedronGeometry(1, 3), P = base.attributes.position;
   for (const E of R.eyes) {
     const o = pos.length / 3, side = Math.sign(E.at[0]) || 1, look = new THREE.Vector3(side * 0.82, 0.05, 0.56).normalize();
-    for (let i = 0; i < P.count; i++) { const x = P.getX(i), y = P.getY(i), z = P.getZ(i), t = x * look.x + y * look.y + z * look.z; pos.push(E.at[0] - side * E.r * 0.35 + x * E.r, E.at[1] + y * E.r, E.at[2] + z * E.r); nrm.push(x, y, z); /* nearly all pupil: a large soft dark eye */ const c = t > 0.42 ? [0.012, 0.01, 0.01] : t > 0.2 ? [0.16, 0.09, 0.04] : [0.05, 0.04, 0.035]; col.push(...c); ski.push(E.bone, 0, 0, 0); skw.push(1, 0, 0, 0); }
+    for (let i = 0; i < P.count; i++) { const x = P.getX(i), y = P.getY(i), z = P.getZ(i), t = x * look.x + y * look.y + z * look.z; pos.push(E.at[0] - side * E.r * 0.11 + x * E.r, E.at[1] + y * E.r, E.at[2] + z * E.r); nrm.push(x, y, z); /* nearly all pupil: a large soft dark eye */ const c = t > 0.76 ? [0.006, 0.005, 0.009] : t > 0.44 ? [0.42, 0.23, 0.036] : [0.05, 0.04, 0.035]; col.push(...c); ski.push(E.bone, 0, 0, 0); skw.push(1, 0, 0, 0); }
     for (let i = 0; i < P.count; i += 3) idx.push(o + i, o + i + 1, o + i + 2);
   }
   return geometryOf({ pos: new Float32Array(pos), nrm: new Float32Array(nrm), col: new Float32Array(col), ski: new Uint16Array(ski), skw: new Float32Array(skw), idx: new Uint32Array(idx) });
@@ -52,7 +90,10 @@ export class FaunaView {
   kind(S) {
     let K = this.kinds.get(S.id); if (K) return K;
     const r = rigOf(S), R = r.R;
-    K = { S, r, R, hi: geometryOf(skinOf(R, 62, S.coat, S.pattern, S.patternSeed)), lo: geometryOf(skinOf(R, 26, S.coat, S.pattern, S.patternSeed)), eye: R.eyes.length ? eyeGeometry(R, S.coat) : null, mat: skinMaterial(S.skin, S.skin === 'scales' ? S.size * 0.1 : S.skin === 'hide' ? S.size * 0.3 : S.size * 0.12) };
+    const mesh=(res,detail)=>geometryOf(ornament(skinOf(R,res,S.coat,S.pattern,S.patternSeed),S,r,detail));
+    K = { S, r, R, hi: mesh(70,true), lo:mesh(28,false),
+      eye: R.eyes.length ? eyeGeometry(R, S.coat) : null,
+      mat: skinMaterial(S.skin, S.skin === 'scales' ? S.size * 0.17 : S.skin === 'hide' ? S.size * 0.37 : S.size * 0.18,S) };
     this.kinds.set(S.id, K);
     return K;
   }
@@ -68,12 +109,14 @@ export class FaunaView {
     return { obj, bones, sk, hi, lo, eye, rest, qm, pm, feet: K.R.legs.map(() => ({ plant: null, from: null, was: false })), phase: Math.random(), yb: 0 };
   }
   update(dt, sim, px, pz) {
+    this.time=(this.time || 0)+dt;
     const near = sim.animals.map(A => [A, Math.hypot(A.x - px, A.z - pz)]).filter(q => q[1] < DRAW).sort((a, b) => a[1] - b[1]).slice(0, MAX_DRAWN);
     const keep = new Set(near.map(q => q[0]));
-    for (const [A, B] of this.drawn) if (!keep.has(A)) { this.group.remove(B.obj); const K = A.sp.id; (this.pool.get(K) || this.pool.set(K, []).get(K)).push(B); B.feet.forEach(f => { f.plant = null; }); this.drawn.delete(A); }
+    for (const [A, B] of this.drawn) if (!keep.has(A)) { this.group.remove(B.obj); const K = A.sp.id; (this.pool.get(K) || this.pool.set(K, []).get(K)).push(B); B.feet.forEach(f => { f.plant = null; f.was = false; f.from = f.to = null; }); this.drawn.delete(A); }
     for (const [A, d] of near) {
       let B = this.drawn.get(A);
-      if (!B) { const K = this.kind(A.sp); B = this.body(K); B.K = K; this.drawn.set(A, B); this.group.add(B.obj); }
+      if (!B) { const K = this.kind(A.sp); B = this.body(K); B.K = K; B.gr=0; B.al=0; B.scan=0; B.phase=(A.seed*.61803399)%1; B.skip=0; this.drawn.set(A, B); this.group.add(B.obj); }
+      B.K.mat.userData.pulse.value=this.time;
       B.hi.visible = d < NEAR_LOD; B.lo.visible = !B.hi.visible; if (B.eye) B.eye.visible = d < 90; B.lo.castShadow = d < 90;
       // far ones are moved every few frames
       if (d > 100 && (B.skip = (B.skip || 0) + 1) % 3) { B.obj.position.set(A.x, A.y, A.z); continue; }
@@ -95,7 +138,7 @@ export class FaunaView {
     B.bones[i].quaternion.copy(q1.copy(parentQ).invert().multiply(q0));
   }
   pose(A, B, K, dt, px, pz) {
-    const r = K.r, R = K.R, t = performance.now() / 1000 + A.seed, S = A.sp, size = S.size, dead = A.state === 'down' || A.dead;
+    const r = K.r, R = K.R, t = (this.time || 0) + A.seed, S = A.sp, size = S.size, dead = A.state === 'down' || A.dead;
     B.obj.position.set(A.x, A.y, A.z); B.obj.rotation.set(0, A.facing, 0, 'YXZ');
     const speed = dead ? 0 : A.speed, walkCycle = r.stride * (speed > 3 ? 1.5 : 1);
     if (A.frozen) { /* a held pose for photographs */ }
@@ -109,18 +152,37 @@ export class FaunaView {
     else if (r.wings) rootB.quaternion.setFromEuler(euler.set(0, 0, -(A.bank || 0) * 0.7));
     else rootB.quaternion.setFromEuler(euler.set(A.pitch * 0.85, 0, Math.sin(B.phase * 6.283) * 0.018 * Math.min(1, speed)));
     // head and neck: down to graze, up and turned to you when wary, stretched out when running
-    const grazing = A.state === 'graze' || A.state === 'pose' ? 1 : 0; B.gr = (B.gr || 0) + (grazing * (1 - A.alert) - (B.gr || 0)) * Math.min(1, dt * 1.5); B.al = (B.al || 0) + (A.alert - (B.al || 0)) * Math.min(1, dt * 3);
+    const grazing = !A.watch && (A.state === 'graze' || A.state === 'pose') ? 1 : 0; B.gr = (B.gr || 0) + (grazing * (1 - A.alert) - (B.gr || 0)) * Math.min(1, dt * 1.5); B.al = (B.al || 0) + (A.alert - (B.al || 0)) * Math.min(1, dt * 3);
     const nodDown = (r.hop ? 0.12 : r.trunk ? 0.1 + 0.2 * Math.sin(t * 0.33) ** 2 : 0.2 + 0.45 * Math.sin(t * 0.33) ** 2) * B.gr, neckN = r.neck.length - 1; let look = 0;
     if (B.al > 0.05 && !dead) { const want = Math.atan2(px - A.x, pz - A.z); look = Math.atan2(Math.sin(want - A.facing), Math.cos(want - A.facing)); look = Math.max(-1.1, Math.min(1.1, look)) * B.al; }
     const run = Math.min(1, speed / 5), downN = dead ? 0.3 : r.plan === 'stilter' ? nodDown * 1.1 : nodDown * 1.4;
+    B.scan=THREE.MathUtils.damp(B.scan||0,A.watch && !dead ? .48*Math.sin(t*1.73) : 0,4,dt);
+    look+=B.scan*(1-B.al);
     if (r.neck) for (let i = 0; i < neckN; i++) B.bones[r.neck[i]].quaternion.setFromEuler(euler.set(downN + run * 0.22 - B.al * 0.12, look / neckN, Math.sin(t * 0.8) * 0.015));
     if (r.head !== undefined && !r.flies) { const hq = euler.set(downN * 0.35 + (dead ? 0.2 : 0) + Math.sin(t * 1.3) * 0.02, look * 0.4, 0); B.bones[r.head].quaternion.setFromEuler(hq); }
     // tail: hangs, sways, streams when moving
+    if (r.tendrils) {
+      const swell=.5+.5*Math.sin(t*1.86);
+      B.bones[r.chest].scale.set(1+.063*swell,1.07-.13*swell,1+.063*swell);
+      r.tendrils.forEach((chain,j)=>chain.slice(0,-1).forEach((bone,i)=>{
+        const theta=j*6.283/r.tendrils.length, phase=t*1.86-i*.76;
+        B.bones[bone].quaternion.setFromEuler(euler.set(
+          -.17*Math.sin(theta)*Math.cos(phase)-.11*Math.sin(t*.74-i*.53),
+          0, .19*Math.cos(theta)*Math.cos(phase)+.056*Math.sin(phase+j)));
+      }));
+    }
     if (r.tail) r.tail.slice(0, -1).forEach((id, i) => B.bones[id].quaternion.setFromEuler(euler.set(0.05 - run * 0.06, Math.sin(t * (speed > 1 ? 3.4 : 1.1) - i * 0.9) * (0.05 + 0.04 * i) * (dead ? 0 : 1), 0)));
     for (const e of r.ears || []) { const fl = Math.max(0, Math.sin(t * 0.31 + e.side) - 0.965) * 18; B.bones[e.bone].quaternion.setFromEuler(euler.set(-B.al * 0.3 + run * 0.7, 0, e.side * (fl * 0.5 + Math.sin(t * 2) * 0.015))); }
+    if (S.plan==='crawler' && !dead) {
+      for(const e of r.ears) {
+        const phase=t*2.8+e.side*.6;
+        B.bones[e.bone].quaternion.setFromEuler(euler.set(.26+.23*Math.sin(phase)-B.al*.5,e.side*(.19+.14*Math.cos(phase)),0));
+      }
+    }
     if (r.trunk) r.trunk.slice(0, -1).forEach((id, i) => B.bones[id].quaternion.setFromEuler(euler.set(-0.32 + Math.sin(t * 1.5 + i) * 0.14 - B.al * 0.14, Math.sin(t * 1.1 + i * 1.5) * 0.2, 0)));
     if (r.crest !== undefined) B.bones[r.crest].quaternion.setFromEuler(euler.set(-B.al * 0.9 + 0.5, 0, 0));
-    if (r.wings) { const fl = Math.sin(t * 5.2 + A.seed) * (0.3 + 0.28 * (Math.sin(t * 0.5 + A.seed) > -0.3 ? 1 : 0.15)); for (const W of r.wings) { const f = W.front ? fl : Math.sin(t * 5.2 + A.seed + 1.2) * 0.8 * Math.abs(fl) / 0.58; B.bones[W.w0].quaternion.setFromEuler(euler.set(0, 0, W.side * (f + 0.05))); B.bones[W.w1].quaternion.setFromEuler(euler.set(0, 0, W.side * f * 0.5)); } if (dead) for (const W of r.wings) { B.bones[W.w0].quaternion.setFromEuler(euler.set(0, 0, -W.side * 0.3)); B.bones[W.w1].quaternion.setFromEuler(euler.set(0, 0, W.side * 0.5)); } }
+    if (r.wings) { const beat=t*(S.plan==='flock'?11.8:5.2)+A.seed;
+      const fl=Math.sin(beat)*(.16+.48*THREE.MathUtils.smoothstep(Math.sin(t*.88+A.seed),-.69,.24)); for (const W of r.wings) { const f = W.front ? fl : Math.sin(beat + 1.2) * 0.8 * Math.abs(fl) / 0.58; B.bones[W.w0].quaternion.setFromEuler(euler.set(0, 0, W.side * (f + 0.05))); B.bones[W.w1].quaternion.setFromEuler(euler.set(0, 0, W.side * f * 0.5)); } if (dead) for (const W of r.wings) { B.bones[W.w0].quaternion.setFromEuler(euler.set(0, 0, -W.side * 0.3)); B.bones[W.w1].quaternion.setFromEuler(euler.set(0, 0, W.side * 0.5)); } }
     this.fk(B, K);
     // legs: stance foot stays where it was put; swing foot arcs to where it'll next be needed
     if (!dead && !r.flies) {

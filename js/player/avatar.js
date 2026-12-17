@@ -35,9 +35,9 @@ export function buildRig(mats) {
     return { upper, lower };
   };
   const legL = limb(hips, 0.095, -0.03, 0.073, 0.31, 0.052, 0.36, 'suit'), legR = limb(hips, -0.095, -0.03, 0.073, 0.31, 0.052, 0.36, 'suit');
-  for (const L of [legL, legR]) { const boot = tag(new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.16, 4, 10), mats.pad), 'pad'); boot.rotation.x = Math.PI / 2; boot.scale.set(1.08, 1, 0.82); boot.position.set(0, -0.455, 0.05); L.lower.add(boot); }
+  for (const L of [legL, legR]) { const boot = tag(new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.16, 4, 10), mats.pad), 'pad'); boot.rotation.x = Math.PI / 2; boot.scale.set(1.08, 1, 0.82); boot.position.set(0, -0.455, 0.05); L.lower.add(boot); L.tip = boot; }
   const armL = limb(torso, 0.225, 0.5, 0.05, 0.235, 0.04, 0.23, 'suit'), armR = limb(torso, -0.225, 0.5, 0.05, 0.235, 0.04, 0.23, 'suit');
-  for (const A of [armL, armR]) { const hand = tag(new THREE.Mesh(new THREE.SphereGeometry(0.042, 10, 8), mats.skin), 'skin'); hand.scale.set(0.72, 1.3, 0.95); hand.position.y = -0.335; A.lower.add(hand); }
+  for (const A of [armL, armR]) { const hand = tag(new THREE.Mesh(new THREE.SphereGeometry(0.042, 10, 8), mats.skin), 'skin'); hand.scale.set(0.72, 1.3, 0.95); hand.position.y = -0.335; A.lower.add(hand); A.tip = hand; }
   return { root, hips, torso, legL, legR, armL, armR, parts };
 }
 
@@ -46,7 +46,7 @@ export function applyPose(rig, st) {
   const { hips, torso, legL, legR, armL, armR } = rig;
   const s = Math.sin(st.phase), amp = (0.35 + 0.55 * st.k) * st.blend;
   rig.root.rotation.x = 0;
-  hips.position.y = 0.95; hips.position.z = 0; hips.rotation.set(0, 0, 0); torso.rotation.set(0, 0, 0);
+  hips.position.set(0, 0.95, 0); hips.rotation.set(0, 0, 0); torso.rotation.set(0, 0, 0);
   // (a climb turns these joints every way: the poses below only set their bend, so clear the rest)
   legL.lower.rotation.set(0, 0, 0); legR.lower.rotation.set(0, 0, 0); armL.lower.rotation.set(0, 0, 0); armR.lower.rotation.set(0, 0, 0);
   legL.upper.rotation.set(s * amp, 0, 0); legR.upper.rotation.set(-s * amp, 0, 0);

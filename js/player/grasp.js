@@ -117,7 +117,7 @@ function setWorldQuat(bone, q) { bone.parent.getWorldQuaternion(_p).invert(); bo
 function aimY(bone, dir) {      // turn a bone (its +y runs to the next) so that +y points along dir, by the smallest turn
   bone.getWorldQuaternion(_p); _v.set(0, 1, 0).applyQuaternion(_p); _q.setFromUnitVectors(_v, dir); setWorldQuat(bone, _q.multiply(_p).clone());
 }
-const keyOf = (g, H) => `${g.kind}|${H.s}|${Math.round((g.d ?? 0) * 200)}|${Math.round((g.th ?? 0) * 200)}|${Math.round((g.r ?? 0) * 500)}|${Math.round((g.C?.[0] ?? 0) * 500)}`;
+const keyOf = (g, H) => `${g.kind}|${H.s}|${Math.round((g.d ?? 0) * 200)}|${Math.round((g.th ?? 0) * 200)}|${Math.round((g.r ?? 0) * 500)}|${Math.round((g.C?.[0] ?? 0) * 500)}|${g.standoff ?? 0}`;
 // the grip's 3D frame: o out of the face, y over the edge, t along it (a right-handed set: t = o × y)
 // Ys is the face's own way round; Y is the plane the hand is laid out in. On an arris (vertical) that plane is tipped up the edge by CORNER_TILT:
 // a hand reaching up takes a corner pointing up it, the palm on one face and the fingers over the edge on a slant, the wrist straight on the forearm

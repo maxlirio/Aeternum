@@ -12,7 +12,7 @@ import { solarHour, within } from '../sim/clock.js';
 
 const SPEED = 1.25, HOME = /^gb_(cottage|hut|longhouse|tenement|inn)_/, SHOP = /^(gb_(shop|garage|smithy|markethall|sawmill)|sm_bandstall)_/;
 const GATHER = [[/^sm_(fountain|villagewell)_/, 'at the well', 2.2], [/^sm_bench_/, 'taking the air', 1], [/^sm_pavilion_/, 'under the pavilion', 3], [/^sm_(shrine|monument)_/, 'paying their respects', 4.5], [/^sm_(marketcross|noticeboard)_/, 'reading the notices', 1.6], [/^gb_hall_/, 'at the hall', 2.5], [/^fam_temple_/, 'at the temple', 2.5], [/^fam_inn_/, 'outside the inn', 2], [/^fam_clinic_/, 'waiting at the clinic', 2], [/^fam_school_/, 'at the school', 3]];
-const JOBS = { field: ['farmer', 'hand on the land', 'grower'], shop: ['shopkeeper', 'stallholder'], jetty: ['fisher', 'boat hand'], yard: ['carter', 'smith', 'mender', 'beekeeper', 'mason'] };
+const JOBS = { mine: ['ore grader','drill operator','mine fitter'], field: ['farmer', 'hand on the land', 'grower'], shop: ['shopkeeper', 'stallholder'], jetty: ['fisher', 'boat hand'], yard: ['carter', 'smith', 'mender', 'beekeeper', 'mason'] };
 
 // a turned footprint, grown a little: is (x, z) in it? and does a straight walk cross it?
 function inBox(b, x, z, m) { const c = Math.cos(b.rot), s = Math.sin(b.rot), dx = x - b.x, dz = z - b.z; return Math.abs(dx * c - dz * s) < b.box[0] + m && Math.abs(dx * s + dz * c) < b.box[1] + m; }
@@ -33,13 +33,16 @@ function around(boxes, a, c, depth = 0) {
 // The people of a site, once. → { people, boxes, spots }
 export function villageOf(planet, S) {
   if (S.folk) return S.folk;
-  const rng = new Rng(derive(planet.seed, 'folk', [Math.round(S.x), Math.round(S.z)])), boxes = S.items.filter(i => i.box && !i.top), spots = { gather: [], shop: [], field: [], jetty: [] };
+  const rng = new Rng(derive(planet.seed, 'folk', [Math.round(S.x), Math.round(S.z)])), boxes = S.items.filter(i => i.box && !i.top), spots = { mine: [], gather: [], shop: [], field: [], jetty: [] };
   const front = i => {       // the foot of its steps, in front of its door
     let u = 0, f = i.box ? i.box[1] + 1.1 : 1.4;
     if (/^gb_/.test(i.k)) { const D = designById(planet, i.k), pl = designPlan(planet, D); u = pl.doors[pl.entrance].x - D.w / 2; f = D.d / 2 + (i.stoop ? i.stoop.n * i.stoop.run : 0) + 0.8; }
     return [i.x + u * Math.cos(i.rot) - Math.sin(i.rot) * f, i.z - u * Math.sin(i.rot) - Math.cos(i.rot) * f]; };
   for (const i of S.items) {
     for (const [re, what, r] of GATHER) if (re.test(i.k)) { const a = rng.range(0, 6.28), rr = (i.box ? Math.max(i.box[0], i.box[1]) : 0) + r * 0.5 + 0.7; spots.gather.push({ at: [i.x + Math.cos(a) * rr, i.z + Math.sin(a) * rr], what, look: [i.x, i.z] }); }
+    if (S.kind === 'gallery' && /headframe|drillrig|orecart|generatorset/.test(i.k)) {
+      spots.mine.push({ at: front(i), what: /orecart/.test(i.k) ? 'sorting the ore' : 'checking the machinery', look: [i.x,i.z] });
+    }
     if (SHOP.test(i.k)) spots.shop.push({ at: front(i), what: /markethall|bandstall/.test(i.k) ? 'minding the stall' : 'at work', look: [i.x, i.z] });
     if (/^fam_(jetty|boat)_/.test(i.k)) spots.jetty.push({ at: null, what: 'seeing to the boats', look: [i.x, i.z] });
   }
@@ -49,7 +52,7 @@ export function villageOf(planet, S) {
     const size = /tenement/.test(h.k) ? rng.int(6, 14) : /longhouse|inn/.test(h.k) ? rng.int(3, 6) : rng.int(1, 4), door = front(h);
     for (let n = 0; n < size; n++) {
       const age = n === 0 ? rng.int(26, 70) : rng.chance(0.45) ? rng.int(6, 17) : rng.int(19, 80);
-      const trade = age < 16 ? null : spots.shop.length && rng.chance(0.14) ? 'shop' : spots.field.length && rng.chance(0.6) ? 'field' : 'yard';
+      const trade = age < 16 ? null : age >= 18 && spots.mine.length && rng.chance(.62) ? 'mine' : spots.shop.length && rng.chance(0.14) ? 'shop' : spots.field.length && rng.chance(0.6) ? 'field' : 'yard';
       people.push({ id: `sw:${S.id}:${hi}:${n}`, name: personName(rng), age, home: door, trade, job: trade ? rng.pick(JOBS[trade]) : 'child', k: people.length, stay: rng.chance(0.14), homeItem: h, slot: n });
     }
   });

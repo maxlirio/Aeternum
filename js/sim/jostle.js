@@ -17,6 +17,12 @@ export class Jostle {
       // a jump in its path (a lift, another floor, a door through a wall): start clean from there
       if (Math.hypot(a.pos[0] - S.last[0], a.pos[2] - S.last[2]) > 4 || Math.abs(a.pos[1] - S.last[1]) > 1.5) { S.o = [0, 0]; S.lean = 0; }
       S.last = a.pos.slice();
+      if (a.duel) {
+        S.o = [0, 0];
+        S.lean = S.dir = 0;
+        live.push([a, S, true]);
+        continue;
+      }
       const still = !a.moving || a.pose === 'lie' || a.pose === 'sit' || a.pose === 'sleep';
       const k = Math.exp(-dt * (still ? 2.5 : 0.5)); S.o[0] *= k; S.o[1] *= k;
       if (!still) {
@@ -37,14 +43,20 @@ export class Jostle {
       const [a, A, sa] = live[i];
       for (let j = i + 1; j < live.length; j++) {
         const [b, B, sb] = live[j]; if (Math.abs(a.pos[1] - b.pos[1]) > 1.2) continue;
-        const dx = a.pos[0] + A.o[0] - b.pos[0] - B.o[0], dz = a.pos[2] + A.o[1] - b.pos[2] - B.o[1], d = Math.hypot(dx, dz), m = 2 * R + 0.06; if (d >= m) continue;
-        const ux = d > 1e-4 ? dx / d : 1, uz = d > 1e-4 ? dz / d : 0, p = m - d, wa = sa && !sb ? 0 : sb && !sa ? 1 : 0.5;
+        if (a.duel && b.duel) continue;
+        const dx = a.pos[0] + A.o[0] - b.pos[0] - B.o[0], dz = a.pos[2] + A.o[1] - b.pos[2] - B.o[1];
+        const d = Math.hypot(dx, dz), m = a.duel || b.duel ? 1.2 : 2 * R + 0.06;
+        if (d >= m) continue;
+        const ux = d > 1e-4 ? dx / d : 1, uz = d > 1e-4 ? dz / d : 0, p = m - d;
+        const wa = a.duel ? 0 : b.duel ? 1 : sa && !sb ? 0 : sb && !sa ? 1 : 0.5;
         A.o[0] += ux * p * wa; A.o[1] += uz * p * wa; B.o[0] -= ux * p * (1 - wa); B.o[1] -= uz * p * (1 - wa);
       }
-      if (you && Math.abs(you[1] - a.pos[1]) < 1.4) { const dx = a.pos[0] + A.o[0] - you[0], dz = a.pos[2] + A.o[1] - you[2], d = Math.hypot(dx, dz), m = R + 0.34; if (d < m) { const ux = d > 1e-4 ? dx / d : 1, uz = d > 1e-4 ? dz / d : 0; A.o[0] += ux * (m - d); A.o[1] += uz * (m - d); } }
+      if (a.duel) continue;
+      if (you && Math.abs(you[1] - a.pos[1]) < 1.4) { const dx = a.pos[0] + A.o[0] - you[0], dz = a.pos[2] + A.o[1] - you[2], d = Math.hypot(dx, dz), m = a.clip ? 0.94 : R + 0.48; if (d < m) { const ux = d > 1e-4 ? dx / d : 1, uz = d > 1e-4 ? dz / d : 0; A.o[0] += ux * (m - d); A.o[1] += uz * (m - d); } }
     }
     // and nothing solid: pushed out as you would be (their own doors open for them)
     for (const [a, S, still] of live) {
+      if (a.duel) continue;
       const px = a.pos[0] + S.o[0], pz = a.pos[2] + S.o[1];
       if (still && Math.hypot(S.o[0], S.o[1]) < 0.02) continue;     // (standing where their day put them: at a counter, in a chair)
       const [x, z] = world.resolve(px, pz, a.pos[1] + 0.05, R, 1.7, true);

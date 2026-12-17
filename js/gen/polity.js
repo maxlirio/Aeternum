@@ -13,7 +13,7 @@ const FORMS = {
 
 const cache = new Map();
 export function getPolity(planet, s) {
-  const ck = planet.seed.join(':') + '|' + s.key;
+  const ck = (planet.frontier || 0) + '|' + planet.seed.join(':') + '|' + s.key;
   if (cache.has(ck)) return cache.get(ck);
   const rng = new Rng(derive(s.address.seed(planet.universeSeed), 'polity'));
   // the administration building nearest the centre houses Civic Security

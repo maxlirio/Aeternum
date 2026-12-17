@@ -73,12 +73,30 @@ export function skinOf(R, res, coat, pattern, patSeed) {
     if (bestTag === 3) c = coat[3].slice();
     const j = (0.94 + 0.12 * hsh(x * 13, z * 13)) * 0.8; col[i * 3] = c[0] ** 1.5 * j; col[i * 3 + 1] = c[1] ** 1.5 * j; col[i * 3 + 2] = c[2] ** 1.5 * j;     // (coats are written in display colour; the shader wants light)
   }
-  // wings: thin sheets on their own bones
+  // Curved, tapered flight membranes with skin weights through the hinge.
   const pos2 = Array.from(pos), nrm2 = Array.from(nrm), col2 = Array.from(col), ski2 = Array.from(ski), skw2 = Array.from(skw), tri2 = tri.slice();
   for (const W of R.fans || []) {
-    const base = pos2.length / 3, n = W.pts.length;
-    for (let i = 0; i < n; i++) for (let j = 0; j < 2; j++) { const p = W.pts[i], c2 = j === 0 ? W.cord * 0.3 : -W.cord * (1 - i * 0.28); pos2.push(p[0], p[1], p[2] + c2); nrm2.push(0, 1, 0); const k = j ? 0.75 : 1; col2.push(coat[1][0] * k, coat[1][1] * k, coat[1][2] * k); ski2.push(W.bones[i], 0, 0, 0); skw2.push(1, 0, 0, 0); }
-    for (let i = 0; i < n - 1; i++) { const a = base + i * 2; tri2.push(a, a + 1, a + 2, a + 2, a + 1, a + 3, a, a + 2, a + 1, a + 2, a + 3, a + 1); }
+    const base=pos2.length/3, cols=res>=50?42:16, rows=res>=50?12:5;
+    for(let i=0;i<=cols;i++){
+      const u=i/cols, k=u<.5?0:1, f=u*2-k;
+      const p=W.pts[k].map((v,n)=>v+(W.pts[k+1][n]-v)*f);
+      const chord=W.cord*(.26+.88*Math.sin((u+.08)*2.9))*(1-.83*u**5);
+      for(let j=0;j<=rows;j++){
+        const v=j/rows, notch=Math.sin(u*11*Math.PI)**2*v**6;
+        pos2.push(p[0],p[1]+chord*(.125*Math.sin(v*Math.PI)-.076*v*v),
+          p[2]-chord*(v-.15-.11*notch)-.13*u*u*W.cord);
+        nrm2.push(.05*W.side,1,.39*Math.cos(v*Math.PI)-.15*v);
+        const fringe=v>.84||u>.92, rib=i%3===0;
+        const tone=fringe?coat[2]:rib?coat[0]:coat[1];
+        for(const c of tone)col2.push(c*(1-.27*v));
+        ski2.push(W.bones[k],W.bones[k+1],0,0);skw2.push(1-f,f,0,0);
+        if(i&&j){
+          const d=base+i*(rows+1)+j,a=d-rows-2;
+          if(W.side>0)tri2.push(a,d-1,d,a,d,a+1);
+          else tri2.push(a,d,d-1,a,a+1,d);
+        }
+      }
+    }
   }
   return { pos: new Float32Array(pos2), nrm: new Float32Array(nrm2), col: new Float32Array(col2), ski: new Uint16Array(ski2), skw: new Float32Array(skw2), idx: new Uint32Array(tri2) };
 }

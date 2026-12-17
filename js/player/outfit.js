@@ -9,6 +9,8 @@ const nameOf = o => o.userData?.name ?? o.name ?? '';
 const files = new Map();      // url → the loaded file (one fetch however often it's put on)
 const load = url => { let p = files.get(url); if (!p) { p = new GLTFLoader().loadAsync(url); files.set(url, p); p.catch(() => files.delete(url)); } return p; };
 
+export { load as loadOutfit };
+
 // root: the loaded body's scene. look: { file (null: the issue look), hair (its file, with a bare head), dyes: { zone: '#hex' } }. → { zones: { key: { name, colour, meshes } } } of what's on now
 export async function wear(root, look = {}) {
   const S = root.userData.outfit ??= { base: null, on: [], file: null };

@@ -125,7 +125,7 @@ const PLANS = {
     return { R, root, pelvis, chest, mid: chest, neck, head, tail, plan: 'hopper', stride: size * 0.8, speed: [1.2, 8], ears, nt, hr, hop: true };
   },
   // Glider: four long soft wings and a streamer of a tail, circling above the trees. It only ever comes down to roost.
-  glider(rng, size) {
+  glider(rng, size, paired=false) {
     const R = new Rig(), g = size * 0.1, y = size * 0.3;
     const root = R.bone('root', -1, [0, y, 0]), pelvis = R.bone('pelvis', root, [0, y, -g]), chest = R.bone('chest', pelvis, [0, y, g * 0.9]);
     R.prim(pelvis, [0, y, -g * 1.2], [0, y, g * 0.8], g * 0.7, g, 0, { k: 0.3 }); R.prim(chest, [0, y, 0], [0, y + g * 0.1, g * 1.5], g, g * 0.65, 1, { k: 0.3 });
@@ -135,6 +135,7 @@ const PLANS = {
     const tb = [0, y, -g * 1.1], tail = R.chain('tail', pelvis, [tb, [0, y, -g * 3], [0, y, -g * 5], [0, y, -g * 7.5]], [g * 0.4, g * 0.22, g * 0.13, g * 0.2], 2, { k: 0.12 });
     const wings = [];
     for (const [z, span, cord, parent] of [[g * 0.7, size * 0.72, size * 0.2, chest], [-g * 0.8, size * 0.5, size * 0.16, pelvis]]) for (const s of [-1, 1]) {
+      if (paired && z < 0) continue;
       const a = [s * g * 0.7, y + g * 0.2, z], b = [s * (g + span * 0.5), y + g * 0.2, z], c = [s * (g + span), y + g * 0.1, z - cord * 0.3];
       const w0 = R.bone('wing', parent, a), w1 = R.bone('wing2', w0, b), w2 = R.bone('wingEnd', w1, c); wings.push({ w0, w1, side: s, front: z > 0 });
       R.fans.push({ pts: [a, b, c], bones: [w0, w1, w2], cord, side: s });
@@ -154,7 +155,7 @@ const PLANS = {
   },
   // Grazer: a great slow beast, a hump over its shoulders and a pair of swept horns. Herds of them.
   grazer(rng, size) {
-    const H = size * 0.62, L = size * 1.05, g = size * 0.32, B = beast(rng, { H, L, girth: g, legs: 4, neckUp: size * 0.06, neckOut: size * 0.28, neckR: 0.8, head: size * 0.15, headWide: 1.1, eye: 0.26, tail: size * 0.35, tailUp: -size * 0.25, legR: size * 0.065, shoulder: size * 0.12 });
+    const H = size * 0.65, L = size * 1.05, g = size * 0.29, B = beast(rng, { H, L, girth: g, legs: 4, neckUp: size * 0.06, neckOut: size * 0.398, neckR: 0.68, head: size * 0.15, headWide: 1.1, eye: 0.26, tail: size * 0.35, tailUp: -size * 0.25, legR: size * 0.065, shoulder: size * 0.12 });
     const R = B.R; R.prim(B.chest, [0, H + g * 0.6, L * 0.2], [0, H + g * 1.15, L * 0.38], g * 0.7, g * 0.5, 0, { k: 0.4 });
     for (const s of [-1, 1]) { const a = [s * B.hr * 0.55, B.nt[1] + B.hr * 0.5, B.nt[2] + B.hr * 0.2], m = [s * B.hr * 1.6, B.nt[1] + B.hr * 0.9, B.nt[2] - B.hr * 0.4], e = [s * B.hr * 1.9, B.nt[1] + B.hr * 1.9, B.nt[2] - B.hr * 0.1]; R.prim(B.head, a, m, B.hr * 0.22, B.hr * 0.14, 3, { k: 0.05 }); R.prim(B.head, m, e, B.hr * 0.14, B.hr * 0.04, 3, { k: 0.05 }); }
     return { ...B, plan: 'grazer', stride: size * 0.7, speed: [0.6, 3.6], ears: [] };
@@ -172,27 +173,27 @@ const PLANS = {
     return { ...B, plan: 'serpent', stride: size * 0.2, speed: [0.8, 5], ears: [] };
   },
   // Flock: small fast fliers, two wings and a forked tail, many together.
-  flock(rng, size) { const r = PLANS.glider(rng, size); return { ...r, plan: 'flock' }; },
+  flock(rng, size) { const r = PLANS.glider(rng, size, true); return { ...r, plan: 'flock' }; },
   // Jelly: a floating bell, lit from inside, trailing long soft tentacles; it drifts on the air of dense worlds.
   jelly(rng, size) {
     const R = new Rig(), y = size * 0.6, g = size * 0.35;
     const root = R.bone('root', -1, [0, y, 0]), pelvis = R.bone('pelvis', root, [0, y, 0]), chest = R.bone('chest', pelvis, [0, y + g * 0.2, 0]);
-    R.prim(chest, [0, y - g * 0.1, 0], [0, y + g * 0.7, 0], g * 1.15, g * 0.5, 0, { k: 0.6, flat: 1 }); R.prim(chest, [0, y - g * 0.2, 0], [0, y + g * 0.1, 0], g * 0.95, g * 0.9, 1, { k: 0.4 });
-    let tail = null;
-    for (let k = 0; k < 7; k++) { const a = k / 7 * 6.283, x = Math.cos(a) * g * 0.6, z = Math.sin(a) * g * 0.6, pts = [[x, y - g * 0.15, z], [x * 1.1, y - size * 0.35, z * 1.1], [x * 0.9, y - size * 0.7, z * 0.9], [x * 0.7, y - size * 1.05, z * 0.7]], ch = R.chain('tent' + k, pelvis, pts, [g * 0.09, g * 0.07, g * 0.05, g * 0.02], 2, { k: 0.05 }); if (!tail) tail = ch; }
+    R.prim(chest, [0, y - g * 0.1, 0], [0, y + g * 0.7, 0], g * 1.16, g * 0.42, 0, { k: 0.17, flat: .78 }); R.prim(chest, [0, y - g * 0.2, 0], [0, y + g * 0.1, 0], g * 1.07, g * 1.04, 1, { k: 0.15, flat:.48 });
+    const tendrils = [];
+    for (let k = 0; k < 7; k++) { const a = k / 7 * 6.283, x = Math.cos(a) * g * 0.6, z = Math.sin(a) * g * 0.6, pts = [[x, y - g * 0.15, z], [x * 1.1, y - size * 0.35, z * 1.1], [x * 0.9, y - size * 0.7, z * 0.9], [x * 0.7, y - size * 1.05, z * 0.7]], ch = R.chain('tent' + k, pelvis, pts, [g * 0.09, g * 0.07, g * 0.05, g * 0.02], 2, { k: 0.05 }); tendrils.push(ch); }
     R.eye(chest, [g * 0.5, y + g * 0.1, g * 0.85], g * 0.12);
-    return { R, root, pelvis, chest, mid: chest, neck: [chest], head: chest, tail, plan: 'jelly', stride: 1, speed: [1.5, 4], ears: [], nt: [0, y, g], hr: g, flies: true };
+    return { R, root, pelvis, chest, mid: chest, neck: [chest], head: chest, tendrils, plan: 'jelly', stride: 1, speed: [1.5, 4], ears: [], nt: [0, y, 0], hr: g, flies: true };
   },
   // Burrower: low and broad, big digging claws on its forelegs, small eyes, a short stiff tail.
   burrower(rng, size) {
-    const H = size * 0.3, L = size * 0.7, g = size * 0.24, B = beast(rng, { H, L, girth: g, legs: 4, neckUp: size * 0.02, neckOut: size * 0.12, neckR: 0.95, head: size * 0.16, headWide: 1.2, eye: 0.16, tail: size * 0.15, tailUp: size * 0.05, legR: size * 0.06 });
+    const H = size * 0.35, L = size * 0.7, g = size * 0.22, B = beast(rng, { H, L, girth: g, legs: 4, neckUp: size * 0.02, neckOut: size * 0.23, neckR: 0.66, head: size * 0.16, headWide: 1.2, eye: 0.16, tail: size * 0.15, tailUp: size * 0.05, legR: size * 0.06 });
     const R = B.R; for (const s of [-1, 1]) for (const k of [-1, 0, 1]) R.prim(B.chest, [s * g * 0.9, H * 0.15, L * 0.38 + k * g * 0.12], [s * g * 1.0, 0.02, L * 0.52 + k * g * 0.16], g * 0.06, g * 0.02, 3, { k: 0.03 });
     return { ...B, plan: 'burrower', stride: size * 0.35, speed: [0.5, 4], ears: [] };
   },
   // Shell: a great domed shell, a head and four stumpy legs out from under it. Unhurried, and nothing bothers it.
   shell(rng, size) {
-    const H = size * 0.3, L = size * 0.8, g = size * 0.26, B = beast(rng, { H, L, girth: g, legs: 4, neckUp: size * 0.06, neckOut: size * 0.22, neckR: 0.55, head: size * 0.1, eye: 0.26, tail: size * 0.1, tailUp: -size * 0.05, legR: size * 0.07 });
-    const R = B.R; R.prim(B.mid, [0, H + g * 0.1, -L * 0.42], [0, H + g * 0.25, L * 0.42], g * 1.45, g * 1.4, 3, { k: 0.7, flat: 0.62, wide: 1.15 });
+    const H = size * 0.36, L = size * 0.8, g = size * 0.2, B = beast(rng, { H, L, girth: g, legs: 4, neckUp: size * 0.052, neckOut: size * 0.37, neckR: 0.55, head: size * 0.12, eye: 0.26, tail: size * 0.1, tailUp: -size * 0.05, legR: size * 0.07 });
+    const R = B.R; R.prim(B.mid, [0, H + g * 0.1, -L * 0.42], [0, H + g * 0.25, L * 0.42], g * 1.31, g * 1.26, 3, { k: 0.12, flat: 0.72, wide: 1.22 });
     for (let i = 0; i < 5; i++) { const t = -L * 0.3 + i * L * 0.15; R.prim(B.mid, [0, H + g * 0.95, t - L * 0.05], [0, H + g * 1.02, t + L * 0.05], g * 0.42, g * 0.42, 2, { k: 0.1, flat: 0.4 }); }
     return { ...B, plan: 'shell', stride: size * 0.3, speed: [0.3, 1.6], ears: [] };
   },
@@ -235,6 +236,19 @@ export function speciesOf(planet) {
     // the coat: a natural one, or on a strange world one in the world's own hues (gen/genome.js coatHue)
     const coat = G && G.weird > 0.4 && rng.chance(0.4 + 0.5 * G.weird) ? hueCoat(G.fauna.coatHue + rng.range(-0.08, 0.08), rng) : COATS[rng.int(0, COATS.length - 1)];
     list.push({ id: plan, plan, name, size, coat, pattern: rng.int(0, 3), patternSeed: rng.int(0, 99999), skin: ['trundler', 'grazer', 'shell'].includes(plan) ? 'hide' : ['strider', 'serpent', 'crawler'].includes(plan) ? 'scales' : plan === 'jelly' ? 'chitin' : 'pelt', rig: null, K, seed: rng.int(0, 2 ** 30), height: size });
+  }
+  // Use an independent stream so existing species, names and herd keys
+  // survive changes to the ornament generator.
+  for(const S of list) {
+    const dna = new Rng(derive(planet.seed,'ornament',[S.seed]));
+    const climate=planet.climate, moisture=climate?.damp ?? .5;
+    const cold=1-(climate?.warm ?? .5);
+    const habitat=G?.arch ?? climate?.id ?? 'temperate';
+    const hue=(G?.fauna.coatHue ?? 0)+dna.range(.08,1.05);
+    S.display={hue:(hue+1)%1, spread:dna.range(.82,1.27), rays:dna.int(5,9),
+      habitat, cold, sail:.76+.53*moisture, band:dna.range(7,14),
+      glow: ['jelly','glider','serpent'].includes(S.plan) ? 1 : .14+.55*(G?.weird||0),
+      fork:dna.int(2,4), stripe:dna.range(.22,.5) };
   }
   memo.set(planet, list);
   return list;

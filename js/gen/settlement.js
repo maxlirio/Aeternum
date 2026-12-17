@@ -6,6 +6,7 @@
 // settlement's grid angle; roads and buildings are axis-aligned in that frame, which
 // keeps every overlap test an exact AABB test.
 import { getPolity } from './polity.js';
+import { streetFrame, lotCorners, overlapsRoad } from './street-frame.js';
 import { Rng } from '../core/prng.js';
 import { hash01, derive } from '../core/hash.js';
 import { REGION } from '../core/units.js';
@@ -101,39 +102,91 @@ function generate(planet, rx, rz) {
   if (!best && waterTowns(planet)) best = { x: rx * REGION + REGION / 2 + rng.range(-400, 400), z: rz * REGION + REGION / 2 + rng.range(-400, 400), h: planet.seaLevel + 3.6, score: 0, water: true };
   if (!best) return null;                       // all water: no town in this cell
   { const c = getCity(planet); if (Math.hypot(best.x - c.cx, best.z - c.cz) < c.R + 1200 + R) return null; }   // the megacity has swallowed this ground
-  const angle = rng.range(0, Math.PI / 2);
+  let angle = rng.range(0, Math.PI / 2);
+  // Preserve addresses and plots in earlier saves. New land settlements put
+  // the through street along the contour with the least cut and fill.
+  const contours = !!planet.frontier && !best.water && !planet.genome?.noGround;
+  if (contours && planet.frontier >= 2) {
+    let low = Infinity;
+    const initial = angle;
+    for (let i=0; i<12; i++) {
+      const a = initial + i*Math.PI/12, c = Math.cos(a), d = Math.sin(a);
+      let cost = 0;
+      for (const u of [-.9,-.6,-.3,.3,.6,.9]) for (const v of [-.25,0,.25]) {
+        const h = rawHeight(planet,best.x+R*(u*c-v*d),best.z+R*(u*d+v*c));
+        cost += (v ? 1 : 3)*Math.abs(h-best.h) + Math.max(0,planet.seaLevel+2-h)*10;
+      }
+      if (cost < low) { low=cost; angle=a; }
+    }
+  }
   const s = {
     address, seed, key: address.key, rx, rz, R,
     name: placeName(rng),
     cx: best.x, cz: best.z, h: Math.round(best.h * 10) / 10, onWater: !!best.water,
-    angle, cos: Math.cos(angle), sin: Math.sin(angle),
+    contours, angle, cos: Math.cos(angle), sin: Math.sin(angle),
     roads: [], nodes: [], buildings: [], pads: [], outRoads: [],
   };
   s.toWorld = (u, v) => [s.cx + u * s.cos - v * s.sin, s.cz + u * s.sin + v * s.cos];
   s.toLocal = (x, z) => { const dx = x - s.cx, dz = z - s.cz; return [dx * s.cos + dz * s.sin, -dx * s.sin + dz * s.cos]; };
-  layoutRoads(s, rng);
+  if (planet.frontier) {
+    const kind = mainLand(planet, s.cx, s.cz).kind;
+    const plans = s.onWater ? ['quays'] : ['terraces','yards','garden','quays','market'];
+    s.plan = plans[Math.floor(hash01(s.seed, [29,83]) * plans.length)];
+    const mineral = /crag|rock|canyon|badland|lava|karst/.test(kind);
+    if (mineral && !s.onWater && hash01(s.seed, [39,13]) < .5) s.plan = 'yards';
+    s.tint = { terraces:[.76,.84,.91], yards:[.75,.63,.51], garden:[.78,.88,.69],
+      quays:[.64,.83,.86], market:[.99,.77,.58] }[s.plan];
+  }
+  layoutRoads(s, rng, contours && planet.frontier >= 2 ? planet : null);
   placeLots(s, rng);
   return s;
 }
 
-function gridLines(rng, R) {
+function gridLines(rng, R, bounds = [46,74]) {
   const out = [0];
-  for (let u = 0; ;) { u += rng.range(46, 74); if (u > R) break; out.push(u); }
-  for (let u = 0; ;) { u -= rng.range(46, 74); if (u < -R) break; out.unshift(u); }
+  for (let u = 0; ;) { u += rng.range(...bounds); if (u > R) break; out.push(u); }
+  for (let u = 0; ;) { u -= rng.range(...bounds); if (u < -R) break; out.unshift(u); }
   return out;
 }
 
-function layoutRoads(s, rng) {
-  const us = gridLines(rng, s.R), vs = gridLines(rng, s.R);
+function layoutRoads(s, rng, land) {
+  // Keep the through road and right-angle lots. Change the street hierarchy,
+  // block aspect and developable envelope, including which side fills first.
+  const [along, across, prune = .22] = ({
+    terraces: [[74,98],[42,51],.42], yards: [[76,96],[68,84],.13],
+    garden: [[54,78],[60,83],.54], quays: [[44,55],[70,82],.32],
+    market: [[43,54],[46,61],.17]
+  })[s.plan] || [];
+  const us = gridLines(rng, s.R, along), vs = gridLines(rng, s.R, across);
+
   const rim = a => s.R * (0.82 + 0.18 * hash01(s.seed, [Math.floor(a * 3), 91]));
   const id = new Map();
   const nodes = [];
   for (let i = 0; i < us.length; i++) for (let j = 0; j < vs.length; j++) {
     const u = us[i], v = vs[j];
     if (Math.hypot(u, v) > rim(Math.atan2(v, u) + Math.PI)) continue;
+    if (s.plan === 'terraces' && Math.abs(v) > s.R * .53) continue;
+    if (s.plan === 'quays' && v < -Math.max(84,s.R*.37)) continue;
+    if (s.plan === 'garden' && u > 0 && v > 0 && u + v > s.R*.74) continue;
+    if (s.plan === 'market' && Math.abs(u)+Math.abs(v) > s.R*1.08) continue;
+    // Leave steep spurs and hollows wild. Each surviving side street must
+    // still have a neighbour one block closer to a main artery.
+    if (land && u && v && Math.hypot(u,v) > .48*s.R) {
+      const h = rawHeight(land, ...s.toWorld(u,v));
+      if (h < land.seaLevel + 3 || Math.abs(h-s.h) > 6 + .028*(s.R-Math.hypot(u,v))) continue;
+    }
     id.set(i + ',' + j, nodes.length); nodes.push({ u, v, i, j });
   }
   const i0 = us.indexOf(0), j0 = vs.indexOf(0);
+  if (land) {
+    const linked = new Set();
+    for (const p of [...nodes].sort((a,b) => Math.abs(a.u)+Math.abs(a.v)-Math.abs(b.u)-Math.abs(b.v))) {
+      if (!p.u || !p.v || linked.has((p.i-Math.sign(p.u))+','+p.j) || linked.has(p.i+','+(p.j-Math.sign(p.v)))) linked.add(p.i+','+p.j);
+    }
+    const keep = nodes.filter(p => linked.has(p.i+','+p.j));
+    nodes.splice(0,nodes.length,...keep);
+    id.clear(); nodes.forEach((p,i) => id.set(p.i+','+p.j,i));
+  }
   let edges = [];
   for (const n of nodes) {
     for (const [di, dj] of [[1, 0], [0, 1]]) {
@@ -156,7 +209,7 @@ function layoutRoads(s, rng) {
     return true;
   };
   for (const e of rng.shuffle(edges.slice())) {
-    if (e.arterial || !rng.chance(0.22)) continue;
+    if (e.arterial || !rng.chance(prune)) continue;
     const trial = edges.filter(x => x !== e);
     const deg = n => trial.filter(x => x.a === n || x.b === n).length;
     if (deg(e.a) < 2 || deg(e.b) < 2) continue;      // (never leaves a street that goes nowhere)
@@ -165,10 +218,35 @@ function layoutRoads(s, rng) {
   // The rim cuts the grid off unevenly: a side street left with one way in and none out is dropped, back to the street it came off, so every street goes through
   for (let cut = true; cut;) { cut = false; const deg = new Map(); for (const e of edges) for (const k of [e.a, e.b]) deg.set(k, (deg.get(k) || 0) + 1);
     const keep = edges.filter(e => e.through || (deg.get(e.a) > 1 && deg.get(e.b) > 1)); if (keep.length < edges.length) { edges = keep; cut = true; } }
+  // The trunk keeps the two highway connections. Side lanes follow local
+  // grade, varying the lengths and angles of blocks between junctions.
+  if (land?.frontier >= 3) {
+    const spacing=Math.min(along[0],across[0]);
+    for (const p of nodes) {
+      if (!p.v || !p.u) continue;
+      const sample = (u,v)=>Math.abs(rawHeight(land,...s.toWorld(u,v))-s.h);
+      const radius=spacing*(s.plan==='garden'?.31:.255);
+      let cost=Infinity, best;
+      for (let k=0;k<5;k++) {
+        const angle=hash01(s.seed,[p.i,p.j,k,57])*Math.PI*2;
+        const step=radius*(.48+.52*hash01(s.seed,[k,39,p.j,p.i]));
+        const u=p.u+step*Math.cos(angle),v=p.v+step*Math.sin(angle);
+        const score=sample(u,v)+Math.max(0,Math.hypot(u,v)-s.R+10)*2;
+        if(score<cost) {cost=score; best={u,v};}
+      }
+      Object.assign(p,best);
+    }
+    s.lanes=true;
+  }
   s.nodes = nodes;
   for (const e of edges) {
     const A = nodes[e.a], B = nodes[e.b];
     s.roads.push({ a: [A.u, A.v], b: [B.u, B.v], w: e.arterial ? ROAD_W.arterial : ROAD_W.street, arterial: e.arterial, na: e.a, nb: e.b });
+    if (s.lanes) {
+      const r=s.roads.at(-1);
+      r.line=A.j===B.j?'u'+A.j:'v'+A.i;
+      r.skew=A.u!==B.u && A.v!==B.v;
+    }
   }
   // The arterial runs out of town both ways, onto ungraded land.
   const art = nodes.filter(n => n.j === j0);
@@ -188,17 +266,20 @@ export const rectsOverlap = (A, B, m = 0) => A[0] < B[2] + m && A[2] > B[0] - m 
 
 // Building frame: local x along the frontage (ex), local z inward from the road (ez).
 export function lotRect(b) {
-  const xs = [b.O[0], b.O[0] + b.ex[0] * b.w + b.ez[0] * b.d], zs = [b.O[1], b.O[1] + b.ex[1] * b.w + b.ez[1] * b.d];
+  const corners=lotCorners(b),xs=corners.map(c=>c[0]),zs=corners.map(c=>c[1]);
   return [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)];
 }
 
 function placeLots(s, rng) {
   const roadRects = s.roads.map(roadRect);
   const taken = [];          // rects of buildings + pads
-  const fits = (rect, margin) => {
+  const fits = (rect, margin, rec) => {
     for (const p of [[rect[0], rect[1]], [rect[2], rect[1]], [rect[0], rect[3]], [rect[2], rect[3]]])
       if (Math.hypot(p[0], p[1]) > s.R - 6) return false;
-    for (const rr of roadRects) if (rectsOverlap(rect, rr, 1.0)) return false;
+    for (let i=0;i<roadRects.length;i++) {
+      if (!rectsOverlap(rect,roadRects[i],1)) continue;
+      if (!s.lanes || overlapsRoad(s.roads[i],lotCorners(rec))) return false;
+    }
     for (const t of taken) if (rectsOverlap(rect, t, margin)) return false;
     return true;
   };
@@ -206,32 +287,38 @@ function placeLots(s, rng) {
   const roadOrder = rng.shuffle(s.roads.map((_, k) => k));
   for (const ri of roadOrder) {
     const r = s.roads[ri];
+    const skew=r.skew && streetFrame(r);
     const alongU = r.a[1] === r.b[1];
-    const t0 = Math.min(alongU ? r.a[0] : r.a[1], alongU ? r.b[0] : r.b[1]);
-    const t1 = Math.max(alongU ? r.a[0] : r.a[1], alongU ? r.b[0] : r.b[1]);
+    const t0 = skew ? 0 : Math.min(alongU ? r.a[0] : r.a[1], alongU ? r.b[0] : r.b[1]);
+    const t1 = skew ? skew.length : Math.max(alongU ? r.a[0] : r.a[1], alongU ? r.b[0] : r.b[1]);
     const c = alongU ? r.a[1] : r.a[0];
     for (const side of [-1, 1]) {
       // ez points away from the road; ex = (ez.v, -ez.u) keeps the frame right-handed.
-      const ez = alongU ? [0, side] : [side, 0];
+      const ez = skew ? [-skew.v*side,skew.u*side] : alongU ? [0, side] : [side, 0];
       const ex = [ez[1], -ez[0]];
       let t = t0 + 7;
       while (t < t1 - 7) {
-        const [mu, mv] = alongU ? [t, c] : [c, t];
+        const [mu, mv] = skew ? skew.at(t) : alongU ? [t, c] : [c, t];
         const zone = Math.hypot(mu, mv) / s.R;
         let type = rng.weighted(zoneWeights(zone));
+        if (s.plan === 'garden' && !r.arterial && rng.chance(.64)) type = 'house';
+        if (s.plan === 'yards' && zone > .42 && rng.chance(.52)) type = rng.pick(['hangar','workshop','workshop']);
+        if (s.plan === 'market' && zone < .6 && r.arterial && rng.chance(.53)) type = 'store';
+        if (s.plan === 'terraces' && alongU && rng.chance(.46)) type = 'hab';
+        if (s.plan === 'quays' && mv > s.R*.38 && rng.chance(.53)) type = 'workshop';
         const isPad = padsWanted > 0 && zone > 0.55 && rng.chance(0.25);
         const T = TYPES[type];
         const w = isPad ? PAD : Math.round(rng.range(T.w[0], T.w[1]));
         const d = isPad ? PAD : Math.round(rng.range(T.d[0], T.d[1]));
         if (t + w > t1 - 6) { t += 3; continue; }
-        const setback = rng.range(2.5, 5);
+        const setback = s.plan === 'garden' ? rng.range(5,10) : s.plan === 'market' ? rng.range(1.6,3) : rng.range(2.5,5);
         const front = c + side * (r.w / 2 + setback);
         // lot spans [t, t+w] along the road; origin is the corner where local x = 0
         const oAlong = (alongU ? ex[0] : ex[1]) > 0 ? t : t + w;
-        const O = alongU ? [oAlong, front] : [front, oAlong];
+        const O = skew ? skew.at(side>0?t:t+w,front-c) : alongU ? [oAlong, front] : [front, oAlong];
         const rec = { O, ex, ez, w, d, road: ri };
         const rect = lotRect(rec);
-        if (!fits(rect, 3)) { t += 3; continue; }
+        if (!fits(rect, 3, rec)) { t += 3; continue; }
         taken.push(rect);
         if (isPad) {
           padsWanted--;
@@ -241,7 +328,7 @@ function placeLots(s, rng) {
           const floors = rng.int(T.floors[0], T.floors[1]);
           const corp = rng.chance(type === 'house' || type === 'hab' ? 0.15 : 0.8);
           s.buildings.push({
-            ...rec, n, type, rect, floors, storeyH: T.storeyH,
+            ...rec, tint: s.lanes ? streetColour(s,r,n,type) : s.tint, n, type, rect, floors, storeyH: T.storeyH,
             key: s.address.child('building', n).key,
             access: T.access, hours: T.hours || null,
             owner: corp ? companyName(rng) : personName(rng),
@@ -253,6 +340,16 @@ function placeLots(s, rng) {
   }
 }
 
+// Pick a local finish for each street, with occasional repainted buildings.
+function streetColour(s,road,n,type) {
+  const finishes=[s.tint,[.95,.91,.83],[.47,.61,.64],[.97,.62,.39],[.65,.39,.31],[.42,.48,.56]];
+  const tone=hash01(s.seed,[road.na,road.nb,28]);
+  const individual=hash01(s.seed,[n,146]);
+  if (type==='office') return finishes[5];
+  if (individual<.28) return s.tint;
+  return finishes[Math.floor((individual>.63 ? tone : hash01(s.seed,[n,165]))*finishes.length)];
+}
+
 // Street names and house numbers. Every road segment on the same grid line shares a
 // name; numbers run along the line, odd on one side, even on the other. Uses its own
 // derived seed so adding it changed nothing else in the town.
@@ -260,15 +357,15 @@ export function address(s, b) {
   if (!s.streetNames) {
     s.streetNames = new Map();
     for (const r of s.roads) {
-      const alongU = r.a[1] === r.b[1], line = (alongU ? 'u' : 'v') + (alongU ? r.a[1] : r.a[0]).toFixed(1);
+      const alongU = r.a[1] === r.b[1], line = r.line || (alongU ? 'u' : 'v') + (alongU ? r.a[1] : r.a[0]).toFixed(1);
       if (!s.streetNames.has(line)) {
         const rng = new Rng(derive(s.seed, 'street', [s.streetNames.size]));
         s.streetNames.set(line, r.arterial ? `${streetWord(rng)} ${rng.pick(['Boulevard', 'Concourse', 'Parade'])}` : `${streetWord(rng)} ${streetSuffix(rng)}`);
       }
     }
   }
-  const r = s.roads[b.road], alongU = r.a[1] === r.b[1];
-  const line = (alongU ? 'u' : 'v') + (alongU ? r.a[1] : r.a[0]).toFixed(1);
+  const r = s.roads[b.road], alongU = r.line ? r.line[0]==='u' : r.a[1] === r.b[1];
+  const line = r.line || (alongU ? 'u' : 'v') + (alongU ? r.a[1] : r.a[0]).toFixed(1);
   const along = alongU ? (b.rect[0] + b.rect[2]) / 2 : (b.rect[1] + b.rect[3]) / 2;
   const side = (alongU ? b.O[1] - r.a[1] : b.O[0] - r.a[0]) > 0 ? 1 : 0;
   const n = 2 * Math.max(0, Math.round((along + s.R + 20) / 9)) + side + 1;

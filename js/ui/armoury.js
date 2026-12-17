@@ -10,6 +10,10 @@ import { wear } from '../player/outfit.js';
 import { worn, lookOf } from '../game/outfits.js';
 import { ARMS, ARMS_BY_MODEL } from '../gen/weapons.js';
 import { Wardrobe } from './wardrobe.js';
+import { sparring } from '../render/sparring.js';
+import { Sound } from '../render/sound.js';
+
+const deckAudio = new Sound();
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const CSS = `
@@ -38,6 +42,15 @@ const CSS = `
 .arm .kd .act { display: flex; gap: 8px; align-items: center; } .arm .kd .act button { margin: 0; width: auto; padding: 9px 18px; } .arm .kd .act small { color: var(--dim); font-size: 12px; }
 .arm .stock .wardrobe { padding: 10px 14px; grid-template-columns: 1fr; overflow-y: auto; } .arm .stock .wardrobe .wview { display: none; } .arm .stock .wardrobe ul.stock { position: static; width: auto; max-height: 38vh; background: none; border: 0; display: block; backdrop-filter: none; }
 .arm .standing { margin: 0; } .arm .wait { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: var(--dim); letter-spacing: 0.2em; text-transform: uppercase; font-size: 12px; }
+.arm .rail { bottom: 222px; overflow-y: auto; }
+.arm .drills { position: absolute; top: 26px; left: 42%; transform: translateX(-50%); display: flex; gap: 8px; }
+.arm .drills button { width: auto; white-space: nowrap; font-size: 12px; padding: 9px 16px; margin: 0; background: #101921df; border: 1px solid #8c999f80; }
+.arm .drills button[aria-pressed=true] { color: var(--accent); border-color: currentColor; }
+.arm.spar > :not(.room,.drills) { display: none; }
+.arm.spar .drills { top: auto; left: 50%; bottom: 18px; width: max-content; max-width: 95%; flex-wrap: wrap; justify-content: center; }
+.arm.spar canvas.room { cursor: default; }
+@media (max-height: 790px) { .arm .rail { top: 145px; gap: 3px; } .arm .rail button { padding-block: 5px; } }
+@media (max-width: 1050px) { .arm:not(.spar) .drills { left: 14px; top: 115px; transform: none; } .arm .rail { top: 165px; } }
 @media (max-width: 900px) { .arm .stock { width: 46vw; right: 10px; } .arm .who, .arm .rail, .arm .go { left: 12px; width: 200px; } .arm .cards { grid-template-columns: 1fr; } }`;
 
 // ---- the weapons' own models, loaded once each: for the cards' pictures and the rack
@@ -101,6 +114,11 @@ export function armoury(A) {
   root.innerHTML = `<canvas class="room"></canvas><div class="shade"></div><div class="who"></div><div class="rail"></div><div class="go"></div><div class="stock"></div><div class="wait">Opening the armoury</div>`;
   document.body.append(root);
   const $ = q => root.querySelector(q), canvas = $('canvas.room');
+  const controls = document.createElement('div');
+  controls.className = 'drills';
+  const entry = '<button data-drill="open">Sparring deck</button><button data-drill="assault">Assault range</button>';
+  controls.innerHTML = entry;
+  root.append(controls);
   const R = new THREE.WebGLRenderer({ canvas, antialias: true }); R.setPixelRatio(Math.min(2, devicePixelRatio || 1)); R.toneMapping = THREE.ACESFilmicToneMapping; R.toneMappingExposure = 1.35; R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap;
   const S = new THREE.Scene(); S.background = new THREE.Color(0x0b0e11); S.fog = new THREE.Fog(0x0b0e11, 7, 15);
   const cam = new THREE.PerspectiveCamera(30, 1, 0.05, 40), room = buildRoom(S);
@@ -110,6 +128,51 @@ export function armoury(A) {
   const fitSize = () => { const w = root.clientWidth || innerWidth, h = root.clientHeight || innerHeight; R.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); }; fitSize(); addEventListener('resize', fitSize);
   let tab = A.slots[0][0], see = null, note = '', avatar = null, yaw = 0.35, yawTo = 0.35, drag = null, raf = 0, last = performance.now(), dead = false, inHand = undefined, handing = null, racked = [];
   const wardrobe = new Wardrobe(A), stand = { canvas: document.createElement('span'), fit() {}, dispose() {}, show: L => dress(L) }; wardrobe.view = stand;
+  const rehearse = new URLSearchParams(location.search).has('rehearse');
+  let deck, watching = false, selection = 0;
+  const leave = () => {
+    watching = false;
+    root.classList.remove('spar');
+    controls.innerHTML = entry;
+    last = performance.now();
+  };
+  const escape = event => { if (watching && event.key === 'Escape') leave(); };
+  addEventListener('keydown', escape);
+  const renderBout = dt => {
+    deck.draw(R, cam.aspect, dt);
+    const state = deck.state(), toggle = $('[data-drill="toggle"]');
+    const label = state.ended ? 'Replay' : state.paused ? 'Resume' : 'Pause';
+    if (toggle.textContent !== label) toggle.textContent = label;
+  };
+  controls.addEventListener('click', async event => {
+    event.stopPropagation();
+    const button = event.target.closest('button');
+    if (!button) return;
+    const action = button.dataset.drill;
+    if (action === 'assault') { window.open('./assault.html','_blank','noopener'); return; }
+    if (action === 'leave') return leave();
+    if (action === 'toggle') { deck.toggle(); renderBout(0); return; }
+    if (action === 'open') {
+      deckAudio.wake();
+      button.disabled = true;
+      button.textContent = 'Opening deck…';
+      try { deck ??= await sparring(A.body, (strength, fall) => deckAudio.contact(null, strength, fall)); }
+      catch (error) { console.warn('sparring', error); button.disabled = false; button.textContent = 'Retry sparring'; return; }
+      if (dead) return;
+      watching = true;
+      drag = null;
+      root.classList.add('spar');
+      controls.innerHTML = deck.titles.map((title, index) => `<button data-drill="${index}">${title}</button>`).join('') +
+        '<button data-drill="toggle">Pause</button><button data-drill="leave">Back to armoury</button>';
+    } else selection = Number(action);
+    deck.start(selection);
+    deck.titles.forEach((title, index) => $(`[data-drill="${index}"]`).setAttribute('aria-pressed', String(selection === index)));
+    renderBout(0);
+  });
+  if (rehearse) {
+    window.render_game_to_text = () => JSON.stringify(watching ? deck.state() : { mode: 'armoury', tab, inHand, weights: avatar?.weights() });
+    window.advanceTime = ms => { if (watching) renderBout(ms / 1000); };
+  }
   const isWeapon = slot => slot === 'primary' || slot === 'sidearm' || slot === 'melee';
   // what's on: the look, put on the body as the world puts it on
   let dressing = Promise.resolve(null);
@@ -117,6 +180,7 @@ export function armoury(A) {
   // what's in the hands. Taking a thing up: down to the crate for it, and up with it (the pack's own pick-up); a long gun then comes to the shoulder, a blade is tried once
   const take = id => {
     if (!avatar || inHand === id) return; inHand = id; const tk = handing = {};
+    avatar.aimGun(0, 0);
     if (!id) { avatar.setHeld(null); return; }
     const A0 = ARMS[id], t0 = avatar.take?.('pick_up', { rate: 1.5, still: true });
     setTimeout(() => { if (handing !== tk || dead) return; avatar.setHeld(id);
@@ -150,6 +214,8 @@ export function armoury(A) {
     if (tab === 'outfit') take(K.loadout.primary || K.loadout.sidearm || K.loadout.melee || null); else if (isWeapon(tab)) take(K.loadout[tab] || null); hang(); draw(); };
   return new Promise(res => {
     const done = r => { dead = true; cancelAnimationFrame(raf); removeEventListener('resize', fitSize); wardrobe.view = null; try { studio?.R.dispose(); studio?.R.forceContextLoss?.(); } catch { } studio = null; pics.clear(); queue = Promise.resolve();
+      removeEventListener('keydown', escape);
+      if (rehearse) { delete window.render_game_to_text; delete window.advanceTime; }
       try { R.dispose(); R.forceContextLoss?.(); } catch { } root.remove(); res(r); };
     root.addEventListener('click', async ev => {
       if (tab === 'outfit' && ev.target.closest('.wardrobe')) { if (!ev.target.closest('button')?.disabled && await wardrobe.click(ev)) { draw(); } return; }
@@ -165,6 +231,7 @@ export function armoury(A) {
     canvas.addEventListener('pointerdown', ev => { drag = ev.clientX; canvas.setPointerCapture(ev.pointerId); }); canvas.addEventListener('pointerup', () => { drag = null; }); canvas.addEventListener('pointercancel', () => { drag = null; });
     canvas.addEventListener('pointermove', ev => { if (drag != null) { yawTo += (ev.clientX - drag) * 0.01; drag = ev.clientX; } });
     const frame = () => { if (dead) return; raf = requestAnimationFrame(frame); const now = performance.now(), dt = Math.min(0.05, (now - last) / 1000); last = now;
+      if (watching) { if (!rehearse) renderBout(dt); return; }
       cam.position.lerp(at, 1 - Math.exp(-dt * 3.2)); cam.lookAt(look);
       if (avatar) { yaw += (yawTo - yaw) * (1 - Math.exp(-dt * 8)); avatar.object.rotation.y = yaw; try { avatar.update(dt, 0, true); } catch (err) { if (!frame.said) { frame.said = true; console.warn('armoury body', err); } } }
       R.render(S, cam); };

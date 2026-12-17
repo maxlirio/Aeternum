@@ -1,3 +1,4 @@
+import { hoverGap } from '../gen/hover.js';
 // A damaged vehicle gets its own copy of its model, bent to match its record (sim/crash.js): metal pushed in where it was struck, with
 // creases and a twisted frame when it's bad; paint scraped back round the dents; windows gone; and scorched black once it has burned.
 // Flames and smoke come off the record each frame, and scraps of it fly off when it's hit hard.
@@ -75,6 +76,9 @@ export class WreckView {
       const n = G.attributes.position.count; G.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3).fill(1), 3));
       const M = pr.material.clone(); M.vertexColors = true; M.userData.base = M.color.clone(); if (pr.tinted) { M.color.setRGB(paint[0], paint[1], paint[2]); M.userData.base.copy(M.color); }
       const mesh = new THREE.Mesh(G, M); mesh.castShadow = true; mesh.receiveShadow = true; mesh.frustumCulled = false; obj.add(mesh);
+      if (pr.steers) {
+        mesh.userData.pivotX = K.pivot.elements[12];
+      }
       parts.push({ mesh, G, M, slot: pr.slot || M.name || '', base: G.attributes.position.array.slice(), baseN: G.attributes.normal.array.slice(), moved: new Uint8Array(n) });
     }
     this.group.add(obj);
@@ -94,6 +98,15 @@ export class WreckView {
       if (!W) { W = this.build(D); if (!W) continue; this.items.set(D.id, W); }
       W.obj.visible = true;
       this.e.set(D.roll || 0, D.facing - Math.PI / 2, D.pitch || 0); W.obj.position.set(D.pos[0], D.pos[1], D.pos[2]); W.obj.quaternion.setFromEuler(this.e);
+      if (D.kind !== 'ship') {
+        if (!D.dead) W.obj.position.y += hoverGap;
+        for (const {mesh} of W.parts) {
+          const x = mesh.userData.pivotX;
+          if (x === undefined) continue;
+          mesh.rotation.y = D.ride ? (D.steering || 0) : 0;
+          mesh.position.set(x*(1 - Math.cos(mesh.rotation.y)), 0, x*Math.sin(mesh.rotation.y));
+        }
+      }
       // new hits: bend the metal
       if (W.ver !== D.ver) {
         W.ver = D.ver; const n = D.hits.length;

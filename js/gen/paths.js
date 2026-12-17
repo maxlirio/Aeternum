@@ -5,6 +5,7 @@
 // walker passes through that door.
 import { buildingPlan, EXT_T } from './building.js';
 import { buildingToWorld } from './place.js';
+import { streetFrame } from './street-frame.js';
 
 const OUTSIDE = 1.3;               // doorstep distance outside the entrance
 
@@ -96,11 +97,19 @@ export function streetPoints(s, fromUV, fromRoad, toUV, toRoad) {
     (adj.get(r.nb) || adj.set(r.nb, []).get(r.nb)).push([r.na, len]);
   }
   const proj = (p, r) => {
+    if (r.skew) {
+      const f=streetFrame(r);
+      return f.at(Math.max(0,Math.min(f.length,f.local(p)[0])));
+    }
     const alongU = r.a[1] === r.b[1];
     return alongU ? [Math.max(Math.min(r.a[0], r.b[0]), Math.min(p[0], Math.max(r.a[0], r.b[0]))), r.a[1]] : [r.a[0], Math.max(Math.min(r.a[1], r.b[1]), Math.min(p[1], Math.max(r.a[1], r.b[1])))];
   };
   const side = (p, r) => { // sidewalk point beside the road on p's side
     const c = proj(p, r), alongU = r.a[1] === r.b[1], o = r.w / 2 + 1.25;
+    if (r.skew) {
+      const f=streetFrame(r),off=o*Math.sign(f.local(p)[1]||1);
+      return [c[0]-f.v*off,c[1]+f.u*off];
+    }
     return alongU ? [c[0], c[1] + Math.sign(p[1] - c[1] || 1) * o] : [c[0] + Math.sign(p[0] - c[0] || 1) * o, c[1]];
   };
   const A = roads[fromRoad], B = roads[toRoad];

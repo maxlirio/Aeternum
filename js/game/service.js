@@ -112,5 +112,16 @@ export function fit(K, slot, id) {
 // what you go in with: the weapons in the order you'd reach for them, the shield your armour gives, what's on your belt
 export function fitted(K) {
   const L = K.loadout, A = CATALOGUE[L.armour] || ARMOUR.vest, C = CATALOGUE[L.carry] || CARRY.webbing;
-  return { weapons: [L.primary, L.sidearm, L.melee].filter(Boolean), hand: L.primary || L.sidearm || L.melee || null, shield: A.shield, nades: C.nades, rockets: C.rockets + (ARMS[L.primary]?.launcher ? 5 : 0) };      // (a launcher comes with rounds of its own)
+  return { weapons: [L.primary, L.sidearm, L.melee].filter(Boolean), hand: L.primary || L.sidearm || L.melee || null, shield: Math.ceil(A.shield * (K.condition?.[L.armour]?.hp ?? 100) / 100), nades: C.nades, rockets: C.rockets + (ARMS[L.primary]?.launcher ? 5 : 0) };      // (a launcher comes with rounds of its own)
+}
+
+
+// Saved per fitted armour. Swapping equipment cannot restore a spent cell.
+export function wearArmour(K,mark){
+  const id=K.loadout.armour;
+  const state=(K.condition??={})[id]??={hp:100,marks:[]};
+  if(state.hp===0)return state;
+  state.hp=Math.max(0,state.hp-({dent:19,graze:3,chip:8}[mark.kind]||0));
+  state.marks.push(mark);if(state.marks.length>32)state.marks.shift();
+  return state;
 }

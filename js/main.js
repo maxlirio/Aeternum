@@ -1,8 +1,13 @@
+import { streetLighting } from './render/street-lighting.js';
 // ORBIS — boot and game loop. Wires the modules together; owns no game rules itself.
 //   core/  seeds, noise, addresses       gen/   pure world generation
 //   world/ persistent changes            sim/   time, scheduler, processes
 //   render/ three.js views of gen data   player/ motion, camera, collision
 import * as THREE from 'three';
+import {surfaceImpact,attachDamage,clearDamage} from './render/impact-wear.js';
+import {shopFloor} from './render/shop-floor.js';
+import {wearArmour} from './game/service.js';
+import { worldOptics } from './render/optics.js';
 import { deepZ, deepSupported } from './render/deepz.js';
 import { rocksNear, ledgesNear } from './gen/rocks.js';
 import { seedHex, seedFromHex, makeSeed, hashStr } from './core/hash.js';
@@ -56,8 +61,10 @@ import { curveTheGround } from './render/curve.js';
 import { globeOf, canon, geoAt, surfaceDistance } from './gen/globe.js';
 import { registerLifeJobs, scheduleLife, LIFE_EVENTS } from './sim/processes/life.js';
 import { Jostle } from './sim/jostle.js';
+import {genderOf} from './gen/resident-style.js';
 import { Residents } from './sim/residents.js';
 import { CrowdView } from './render/crowd.js';
+import { chooseDuel, playDuel, noticeDuel, returnToRoute, spectatorSpot } from './sim/encounters.js';
 import { doorstep, nearestRoadPoint, buildingToWorld } from './gen/place.js';
 import { WorldStore, GEN_VERSION } from './world/store.js';
 import { IDBBackend } from './world/store-idb.js';
@@ -109,11 +116,21 @@ import { ShipDamage } from './render/damage.js';
 import { FlightHud } from './ui/flighthud.js';
 import { CombatHud } from './ui/combathud.js';
 import { Sound } from './render/sound.js';
+import { Voices } from './render/voices.js';
+import { Motor, motorState } from './render/motor.js';
+import { tremor } from './sim/tremor.js';
+import { lines as streetLines, localNews, conversations } from './game/street-news.js';
+import { opening, localTip, followUp } from './game/conversation.js';
+import { poseContact } from './player/pose-contact.js';
 import { laddersIn, ladderOf } from './gen/climb.js';
 import { interiorPoints } from './gen/paths.js';
 import { SPEEDER, typeOf } from './gen/vehicles.js';
 import { vehiclesIn, park, buyVehicle, stealVehicle, isYours } from './world/vehicles.js';
 import { Ride } from './player/ride.js';
+import { rideBike } from './player/bike.js';
+import { steering } from './gen/hover.js';
+import { DriverView } from './render/driver.js';
+import { RoadReflections } from './render/road-reflections.js';
 import { VehicleView } from './render/vehicles.js';
 import { SHIP_PRICE, PRICES, tripOf, LAYOUTS } from './gen/ships.js';
 import { shipsIn, onRun, holdRun, shipIsYours, rampDown, rampLocked, setRamp, structureOf, centreOf, frameOf, buyShip, stealShip, launch, land, forceRamp, shipKey } from './world/ships.js';
@@ -146,6 +163,7 @@ import { smallParts } from './render/smallgen.js';
 import { SiteInteriors } from './render/sitereal.js';
 import { RiverView } from './render/rivers.js';
 import { sitesNear } from './gen/outposts.js';
+import { stoneAt } from './gen/gallery.js';
 import { localTones } from './gen/culture.js';
 import { Goods } from './render/goods.js';
 import { Mayhem } from './sim/mayhem.js';
@@ -200,7 +218,7 @@ async function boot() {
   }
   if (choice === 'restore') return restoreFlow();
   if (choice !== 'new' && has && !store.player && store.meta?.heir) return start({ fresh: true });      // (a save from when a death was the end, left at one: someone new, in the same universe)
-  if (choice === 'arrive') { const H = ftlHandoff(); if (H && (!has || !store.player)) { store.create(H.universe, EPOCH, Date.now()); store.meta.nextCharacter = 1; return start({ fresh: true }); } return start(null); }     // (out of FTL: a world you've been to, or a new one in the same universe)
+  if (choice === 'arrive') { const H = ftlHandoff(); if (H && (!has || !store.player)) { store.create(H.universe, EPOCH, Date.now()); store.meta.frontier = H.frontier || false; store.meta.nextCharacter = 1; return start({ fresh: true }); } return start(null); }     // (out of FTL: a world you've been to, or a new one in the same universe)
   if (choice === 'line') return start(newUniverse());      // (?auto=line: a new soldier, straight onto the line on foot, in a slot of its own)
   if (choice === 'new' || !has || !store.player) return start(newUniverse());
   return start(null);
@@ -222,6 +240,7 @@ function newUniverse() {
   const words = fixed ? null : crypto.getRandomValues(new Uint32Array(2));
   const hex = fixed ? seedHex(seedFromHex(fixed.padStart(16, '0').slice(0, 16))) : seedHex(makeSeed(words[0], words[1]));
   store.create(hex, EPOCH, Date.now());
+  store.meta.frontier = 3;
   store.meta.nextCharacter = 1;
   return { fresh: true };
 }
@@ -251,7 +270,9 @@ async function start(fresh) {
     libP.then(lib => { if (ftl && lib && !ftl.shipG.children.length) ftlShipIn(new ShipView(lib), H); });
     let lp = performance.now(); const pump = now => { if (ftlPumpOff || !ftl) return; ftl.render(Math.min(0.05, (now - lp) / 1000)); lp = now; requestAnimationFrame(pump); }; requestAnimationFrame(pump); }     // (while the world's being built: the frame loop takes over when it starts)
   const U = seedFromHex(store.meta.universe);
-  const planet = makePlanet(U, WORLD); setTownCulture(cultureOf(planet).key);      // (this world's people face their towns their own way)
+  const planet = makePlanet(U, WORLD);
+  planet.frontier = store.meta.frontier || false;
+  setTownCulture(cultureOf(planet).key);      // (this world's people face their towns their own way)
   // s, pop, polity, ctx and the like below are the town you're in. homeS and homeCtx stay where you started.
   let s = getSettlement(planet, 0, 0); const homeS = s;
   const sched = new Scheduler(store); registerDoorJobs(sched); registerLawJobs(sched); registerWorkJobs(sched); registerLifeJobs(sched); registerUseJobs(sched);
@@ -310,14 +331,24 @@ async function start(fresh) {
   await tick();
 
   const sky = new SkySystem(renderer, scene, planet);
+  const lightStreet = streetLighting(scene);
+  const finish = worldOptics(renderer, !params.has('nofinish'));
   const weatherView = new WeatherView(scene, planet);
   const terrain = new TerrainStreamer(planet, root);
   // furniture from the built asset library; the box furniture remains the fallback if it can't load
   const propLib = await libP;
   let propView = propLib ? new PropView(propLib) : null;
+  const driver = new DriverView();
+  const roadReflections=new RoadReflections(), probePos=new THREE.Vector3();
   const vehView = new VehicleView(propLib); scene.add(vehView.group); vehView.cam = camera;
   const shipView = new ShipView(propLib); scene.add(shipView.group);
   const shipDamage = new ShipDamage(shipView); shipView.damage = shipDamage; const hud = new FlightHud(), chud = new CombatHud(), sound = new Sound();
+  const voices = new Voices(sound);
+  let motor;
+  function streetTopic(t) {
+    const nation = townSociety(planet,s)?.nation;
+    return localNews(store,s,t,planet.dayLength,raid,nation && frontsOf(planet,nation).length,weatherAt(planet,t).wind);
+  }
   if (arriving && ftl && !ftl.shipG.children.length) { const H = ftlHandoff(); if (H) ftlShipIn(shipView, H); }      // (your ship in the tunnel, if it isn't yet)
   const tenderLoads = new TenderLoads(root);
   const capitalView = new CapitalView(scene, propLib); setTimeout(() => capitalView.load(), 2500);
@@ -369,7 +400,7 @@ async function start(fresh) {
   // what you have on (game/outfits.js): the look you've fitted and its dyes; ?look=<id>&dyes=zone:hex,… puts one on for a test
   const LOOK = (() => { const q = params.get('look'); if (q && hasLook(q)) return { ...worn({ owned: { ['outfit_' + q]: 1 }, loadout: { outfit: 'outfit_' + q } }), dyes: Object.fromEntries((params.get('dyes') || '').split(',').filter(Boolean).map(s => { const [k, v] = s.split(':'); return [k, '#' + v]; })) };
     try { return worn(kitOf(store.meta, store.player?.inventory)); } catch (e) { console.warn('outfit', e); return worn(null); } })();
-  if (params.get('body') !== 'placeholder') loadAdventurer(params.get('body') === 'bare' ? './assets/adventurer.glb' : './assets/soldier.glb', params.get('body') === 'bare' ? null : LOOK).then(A => { const old = avatar; A.planet = planet; A.lib = propLib; A.setWorld(probe, fromRender, toRender); A.setContact?.(bodyContact); A.object.position.copy(old.object.position); A.object.quaternion.copy(old.object.quaternion); A.object.visible = old.object.visible; scene.remove(old.object); scene.add(A.object); avatar = A; window.__body = 'adventurer'; }).catch(e => console.warn('body', e));
+  if (params.get('body') !== 'placeholder') loadAdventurer(params.get('body') === 'bare' ? './assets/adventurer.glb' : './assets/soldier.glb', params.get('body') === 'bare' ? null : LOOK).then(A => { const old = avatar; A.planet = planet; A.lib = propLib; A.setWorld(probe, fromRender, toRender); A.setContact?.(bodyContact); A.object.position.copy(old.object.position); A.object.quaternion.copy(old.object.quaternion); A.object.visible = old.object.visible; scene.remove(old.object); scene.add(A.object); avatar = A; const K=kitOf(store.meta);for(const mark of K.condition?.[K.loadout.armour]?.marks||[])if(mark.outfit===K.loadout.outfit)attachDamage(A.object,mark); window.__body = 'adventurer'; }).catch(e => console.warn('body', e));
   let inSpace = false, geoAtX = 0, geoAtZ = 0;
   const world = new CollisionWorld(planet, s, (b, id) => { const q = world.townOf(b), T = q === homeS ? homeTown : towns.full.get(q.key); return !!T?.doorView && T.doorView.isPassable(T.doorIndex.get(b.key + '#' + id)); });   // (a town not built yet keeps its doors shut)
   const b2w = (b, ...at) => buildingToWorld(world.townOf(b), b, ...at);
@@ -465,7 +496,7 @@ async function start(fresh) {
       office: within([8, 18], h) ? 0.85 : 0.06, store: within([7, 21], h) ? 0.95 : 0.1, workshop: within([6, 16], h) ? 0.7 : 0.05, hangar: 0.3 };
     WINDOW_TYPES.forEach((k, i) => { occupancy.value[i] = occ[k] * Math.min(1, dark * 1.15); });
     materials().lamp.emissiveIntensity = dark * 6;
-    poolMaterial().opacity = Math.min(1, dark * 1.3) * 0.55;
+    poolMaterial().opacity = Math.min(1, dark * 1.3) * 0.076;
   };
   sched.add(TIER.NEAR, { update: near });
   // tell the player when the world does something to them
@@ -519,6 +550,9 @@ async function start(fresh) {
         const dv = T.doorView; if (dv) for (let i = 0; i < dv.anim.length; i++) if (dv.anim[i] > 0 || dv.target[i] > 0) W.add(dv.doors[i].b.key);
         T.insidesN = T.town.insides(W, now); } } }); }      // (buildings coming down: render/settlement-mesh.js)
 
+  const shop=shopFloor({root,world,planet,store,b2w,ui,lib:propLib,lost:(b,pr)=>goods?.gone(b)||goods?.lost(b,pr),replaced:()=>{
+    clearDamage(avatar.object);shield=SHIELD=fitted(kitOf(store.meta)).shield;
+  }});
   // ---- input
   const keys = new Set();
   let bootHold = null;      // (set once the world's up: below)
@@ -526,6 +560,7 @@ async function start(fresh) {
   let paused = false, jumping = false, forceHold = 0, jumpQueued = false, slideQueued = false, lastSave = performance.now();
   addEventListener('keydown', e => {
     if (paused) return;
+    if(e.code==='Backspace'&&!e.repeat&&shop.undo()){e.preventDefault();return;}
     sound.wake(); keys.add(e.code);
     if (e.code === 'Space' && !flight && !tankV) { jumpQueued = true; crouched = false; }
     if ((e.code === 'KeyZ' || e.code === 'ControlLeft') && !e.repeat && !flight && !ride && !tankV && ctrl.mode === 'walk') {      // (down at a full run: a slide, then crouched where it stops)
@@ -540,6 +575,10 @@ async function start(fresh) {
     if (e.code === 'KeyF' && myCraft) { if (myCraft.lockT < 1.2 || !war.fireMissile(myCraft)) ui.toast(myCraft.missiles ? (myCraft.lock && myCraft.lockT > 1.2 ? 'Reloading.' : 'No lock: keep a target ahead of you, from behind, for a second.') : 'No missiles left.', 'warn', 2000); else if (myCraft.lockT < 1.2) {} }
     if (e.code === 'KeyG' && myCraft) war.dropFlares(myCraft); else if (e.code === 'KeyG' && onLine()) throwGrenade();
     if (e.code === 'KeyX' && flight) { flight.assist = !flight.assist; ui.toast(flight.assist ? 'Flight assist on: wings level themselves, the hover holds height.' : 'Flight assist <b>off</b>. Nothing will catch you.', flight.assist ? '' : 'warn', 4000); }
+    if (e.code==='KeyV' && !e.repeat && !flight && (ride || tankV)) {
+      driver.toggle(ride || tankV,cam);
+      return;
+    }
     if (e.code === 'KeyV' && flight) { cockpitView = !cockpitView; avatar.object.visible = false; }
     if (e.code === 'Escape') openMenu();
     if (e.code === 'F3') { ui.toggleDebug(); e.preventDefault(); }
@@ -557,7 +596,7 @@ async function start(fresh) {
   const aimSync = () => { aimHeld = aimBtn || aimStick || keys.has('AltLeft') || keys.has('AltRight'); };
   renderer.domElement.addEventListener('mousedown', e => { if (paused || document.pointerLockElement !== renderer.domElement || flight || ride) return; if (e.button === 0 && (heldRanged() || tankV)) { trigger = true; if (!tankV) attack(); } if (e.button === 2) { aimBtn = true; aimT0 = performance.now(); aimWasStuck = aimStick; aimStick = false; aimSync(); } });
   addEventListener('mouseup', e => { if (e.button === 0) trigger = false; if (e.button === 2) { aimBtn = false; if (!aimWasStuck && performance.now() - aimT0 < 230) aimStick = true; aimSync(); } });
-  addEventListener('keydown', e => { if (e.repeat || paused || flight || ride) return; if (e.code === 'KeyV') { aimStick = !aimStick; aimSync(); } if (e.code === 'AltLeft' || e.code === 'AltRight') { e.preventDefault(); aimHeld = true; } if (e.code === 'KeyR' && (heldRanged() || tankV)) trigger = true; });
+  addEventListener('keydown', e => { if (e.repeat || paused || flight || ride) return; if (e.code === 'KeyV' && !tankV) { aimStick = !aimStick; aimSync(); } if (e.code === 'AltLeft' || e.code === 'AltRight') { e.preventDefault(); aimHeld = true; } if (e.code === 'KeyR' && (heldRanged() || tankV)) trigger = true; });
   addEventListener('keyup', e => { if (e.code === 'KeyR') trigger = false; if (e.code === 'AltLeft' || e.code === 'AltRight') { keys.delete(e.code); aimSync(); } });
   renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
   addEventListener('blur', () => { trigger = false; wantShot = false; aimHeld = aimBtn = aimStick = false; });
@@ -642,6 +681,7 @@ async function start(fresh) {
     ui.toast(`The lift ${q.y > st.y ? 'climbs' : 'drops'} ${Math.round(Math.abs(q.y - st.y))} m. <small>${q.label}</small>`, '', 3500);
   }
   function interact() {
+    if(!ride&&!flight&&ctrl.mode==='walk'&&shop.use(world.locate(...ctrl.pos),clock.now()))return;
     const tk = carToTake(clock.now()); if (tk && !(nearVehicle() && isYours(nearVehicle(), player))) { takeCar(tk); return; }
     const lf = liftNear();
     if (lf) { liftFlow(lf); return; }
@@ -896,13 +936,13 @@ async function start(fresh) {
     ui.toast(r.moving ? `You drag <b>${esc(r.name)}</b> out and take the wheel.${r.seen ? ` <b>${r.seen} saw it.</b>` : ''}${r.v.fly ? ' <small><kbd>Space</kbd>/<kbd>Q</kbd> up and down</small>' : ''}` : `You hotwire ${esc(r.name)}'s ${typeOf(r.v).name.toLowerCase()}.${r.seen ? ` <b>${r.seen} saw it.</b>` : ''}${r.v.fly ? ' <small><kbd>Space</kbd>/<kbd>Q</kbd> up and down</small>' : ''}`, 'bad', 7000);
   }
   // ---- crashes (sim/crash.js: what happens; render/wrecks.js and fx.js: what it looks like)
-  const fx = new FX(); root.add(fx.group);
+  const fx = new FX(); root.add(fx.group); fx.eye=()=>ctrl.pos;
   const thrustView = new ThrustView(scene, shipView, fx);
   const trafficGone = new Set(), outSince = new Map(); let goneAtBoot = null;
   const wrecks = new Crashes({ ground: (x, z, y) => Math.max(world.groundAt(x, z, y).h, planet.seaLevel), load: id => store.getDelta('wreck/' + id) || null, save: (id, d) => store.patchDelta('wreck/' + id, d) });
   const wreckView = new WreckView(D => {
     if (D.kind === 'ship') { const M = shipView.models?.[D.model]; if (!M) return null; const { W, D: dp } = M.L; return { prims: M.hullPrims, fit: new THREE.Matrix4().makeRotationY(Math.PI / 2).multiply(new THREE.Matrix4().makeTranslation(-W / 2, 0, -dp / 2)) }; }
-    const K = vehView.types[D.type]; if (!K) return null; return { prims: K.prims, fit: K.fit };
+    const K = vehView.types[D.type]; if (!K) return null; return K;
   }, D => { const T = D.type && typeOf({ type: D.type }); return T?.paint || PAINTS_VEHICLE[((D.colour % PAINTS_VEHICLE.length) + PAINTS_VEHICLE.length) % PAINTS_VEHICLE.length]; });
   root.add(wreckView.group);
   shipView.hidden = sh => { const D = wrecks.get('ship:' + sh.id); return !!D && (D.hits.length > 0 || D.burnt > 0); };
@@ -947,7 +987,7 @@ async function start(fresh) {
   function afterRide(dt) {
     if (!ride) return;
     const T = ride.T, D = crashRec(ride.v.id, { ...ride.v, pos: ride.pos, facing: ride.facing }, T);
-    D.ride = true; D.pos = ride.pos.slice(); D.facing = ride.facing; D.pitch = ride.pitch; D.roll = ride.roll; ride.dead = D.dead;
+    D.steering = steering(ride); D.ride = true; D.pos = ride.pos.slice(); D.facing = ride.facing; D.pitch = ride.pitch; D.roll = ride.roll; ride.dead = D.dead;
     const C = ride.crash; ride.crash = null;
     if (C) {
       const dir = C.ground ? [0, 1, 0] : C.dir, at = C.ground ? [0, 0.05, 0] : C.at, r = wrecks.hit(D, C.dv, at, dir); ride.dead = D.dead;
@@ -1005,7 +1045,7 @@ async function start(fresh) {
     if (!flight) return;
     const sh = flight.ship, id = 'ship:' + sh.id, L = flight.L, D = wrecks.of(id, { kind: 'ship', model: sh.model, L: L.D, W: L.W, H: L.H ?? (L.ceiling + 1), type: null, colour: sh.colour || 0, pos: [flight.pos[0], flight.pos[1], flight.pos[2]], facing: flight.facing, pitch: flight.pitch, roll: flight.roll });
     if (flight.felled) { store.patchDelta('felled', { list: [...felledOf(planet).entries()] }); flora.at = null; fx.dust([flight.pos[0], flight.pos[1], flight.pos[2]], 18, [0.3, 0.27, 0.2]); }      // (trees it went through stay down: player/flight.js)
-    D.ride = true; D.pos = [flight.pos[0], flight.pos[1] - (L.gear ?? 0), flight.pos[2]]; D.facing = flight.facing; D.pitch = flight.pitch; D.roll = flight.roll; flight.dead = D.dead;
+    D.steering = steering(ride); D.ride = true; D.pos = [flight.pos[0], flight.pos[1] - (L.gear ?? 0), flight.pos[2]]; D.facing = flight.facing; D.pitch = flight.pitch; D.roll = flight.roll; flight.dead = D.dead;
     if (flight.impact > 3) {
       const v = flight.vel, sp = Math.hypot(...v) || 1, r = flight.belly ? wrecks.hit(D, flight.impact, [(Math.random() - 0.5) * L.D * 0.5, 0.2, (Math.random() - 0.5) * L.W * 0.3], [0, 1, 0]) : wrecks.hit(D, flight.impact, [L.D * 0.42, (L.H ?? 3) * 0.4, 0], [-1, 0, 0]);
       if (!r.none) { fx.sparks(flight.pos, Math.min(90, Math.round(flight.impact * 3)), 14); fx.shake = Math.max(fx.shake, Math.min(1, flight.impact * 0.03)); if (flight.impact > 15) hurtPlayer(Math.min(120, (flight.impact - 15) ** 1.4 * 0.6), `a crash at ${Math.round(flight.impact * 3.6)} km/h`); }
@@ -1246,7 +1286,7 @@ async function start(fresh) {
   function lineStart() {
     const nat = townSociety(planet, s)?.nation, F = nat && frontsOf(planet, nat).find(onLand);
     if (!F) { const n = +(params.get('planet') || 0) + 1; if (n < 24) { params.set('planet', n); ui.loading(`No war on land here: on to world ${n}…`, 0); location.replace('?' + params); } else ui.toast('No world nearby has a war on land.', 'warn'); return; }
-    if (player.soldier?.nation !== nat.id) player.soldier = { nation: nat.id, rank: 0, kills: 0, since: clock.now() }; store.touchPlayer(); deployFlow(true, 72);      // (the next of a line keeps the rank the regiment gave them back)      // (set down just behind your own sandbags, the fight in front of you)
+    if (player.soldier?.nation !== nat.id) player.soldier = { nation: nat.id, rank: 0, kills: 0, since: clock.now() }; store.touchPlayer(); deployFlow(true, params.get('assault')==='mixed'?10:72);      // (the next of a line keeps the rank the regiment gave them back)      // (set down just behind your own sandbags, the fight in front of you)
   }
   async function deployFlow(foot = false, back = 150, pick = null) {
     const S = player.soldier, nat = townSociety(planet, s)?.nation; if (!S || !nat) return;
@@ -1258,6 +1298,7 @@ async function start(fresh) {
       { let px = x, pz = z; const q = F.town && townOfKey(planet, F.town), inB = (ax, az) => { if (!q?.buildings) return false; const [u, v] = q.toLocal(ax, az); return q.buildings.some(b => { const du = u - b.O[0], dv = v - b.O[1], lx = du * b.ex[0] + dv * b.ex[1], lz = du * b.ez[0] + dv * b.ez[1]; return lx > -2 && lz > -2 && lx < b.w + 2 && lz < b.d + 2; }); };
         for (let R = 0, k = 0; R <= 60 && inB(px, pz); k++) { if (k % 10 === 0) R += 3; px = x + Math.cos(k * 0.628 + R) * R; pz = z + Math.sin(k * 0.628 + R) * R; }      // (in a town: set down in the street, not in somebody's kitchen)
         ctrl.mode = 'walk'; ctrl.pos = [px, landY(px, pz) + 0.1, pz]; ctrl.vel = [0, 0, 0]; ctrl.facing = F.dir; cam.yaw = F.dir; }
+      if(params.get('assault')==='mixed' && params.get('auto')==='line')return;
       ui.toast(`<b>On the line.</b> A transport drops you ${back < 120 ? 'just behind the sandbags of the' : 'at the'} ${esc(nat.name)} ${back < 120 ? 'line' : 'rally point'} with a carbine and a squad. Three objectives stand on the border with ${esc(F.b.name)}: hold ours, take theirs.`, '', 11000); return;
     }
     const F = Fs[0], sh = { id: 'issued:' + Math.floor(clock.now()), model: ['interceptor', 'striker', 'warden'][S.rank % 3], name: `${nat.name} ${RANKS[S.rank]} ${player.name.split(' ').pop()}`, colour: 4 };
@@ -1299,7 +1340,7 @@ async function start(fresh) {
     if (C === meridian) for (const b of ringStructs.concat(ringRecs)) { world.removeStructure(b); if (on) world.addStructure(b, homeS); }
     if (C === vesper && vesperB) { const i = world.loose.findIndex(q => q.b === vesperB); if (i >= 0) world.loose.splice(i, 1); if (on) world.loose.push({ b: vesperB, x: vesper.x, z: vesper.z, r: 2800 }); else vesperStreets.update([1e9, 0, 1e9], 0, 12); vesperStreets.group.visible = on; }
   }
-  const bayKey = C => 'fleet/bay:' + C.model, heard = (C, k) => { const d = Math.hypot(ctrl.pos[0] - C.x, ctrl.pos[1] - C.y, ctrl.pos[2] - C.z); if (d < 40000) { fx.shake = Math.max(fx.shake, k * (1 - d / 40000) ** 2); try { sound.boom([C.x, C.y, C.z], C.length * 0.6); } catch { } } };
+  const bayKey = C => 'fleet/bay:' + C.model, heard = (C, k) => { const d = Math.hypot(ctrl.pos[0] - C.x, ctrl.pos[1] - C.y, ctrl.pos[2] - C.z); if (d < 40000) { fx.shake = Math.max(fx.shake, Math.min(.18,k) * Math.max(0,1-d/2200)**2); try { sound.boom([C.x, C.y, C.z], C.length * 0.6); } catch { } } };
   // out of FTL over this world: there, all at once
   function fleetCame(C, v) {
     C.off = false; C.x = v.x; C.y = v.y; C.z = v.z; C.yaw = v.yaw; C.away = v.away; seatDecks(C); habitatOn(C, true);
@@ -1342,7 +1383,7 @@ async function start(fresh) {
     const to = { system: B.port.system, body: B.port.body }, p = flight ? flight.pos : ctrl.pos, recOf = sh => ({ id: sh.id, model: sh.model, name: sh.name, colour: sh.colour });
     const mineQ = flight ? null : bay.find(q => { const sh = shipById(q.id); return sh && (shipIsYours(sh, player) || sh.id === visitorShip()?.id); }), own = flight ? flight.ship : mineQ ? shipById(mineQ.id) : null;
     const aboard = { model: C.model, l: shipLocal(C, p), f: (flight ? flight.facing : ctrl.facing) - C.yaw, flying: !!flight, mine: own ? { ...recOf(own), l: mineQ?.l || null, f: mineQ?.f || 0 } : null };
-    let hand = ''; try { hand = ftlStash({ at: Date.now(), universe: store.meta.universe, from: WORLD.key, fromName: planet.name, to, player: carryOf(player), ship: null, aboard }); } catch (e) { console.error('FTL', e); }
+    let hand = ''; try { hand = ftlStash({ at: Date.now(), universe: store.meta.universe, frontier: planet.frontier, from: WORLD.key, fromName: planet.name, to, player: carryOf(player), ship: null, aboard }); } catch (e) { console.error('FTL', e); }
     paused = true; keys.clear(); ui.hush = true; window.__shipJump = { model: C.model, to };
     ftlFlash(450, 0.85); ftl = new FtlTunnel(renderer); if (C.mesh) ftl.shipBig(C.mesh, Math.max(C.length, C.span || 0)); ftl.speed = 0;
     const effect = new Promise(r => setTimeout(r, 2600)), saving = (async () => {
@@ -1380,7 +1421,7 @@ async function start(fresh) {
   { const Bd = player.berthed, C = Bd && !arriving && !STILL && !player.piloting ? fleet.find(c => c.model === Bd.model) : null;
     if (C) { const B = berthAt(U, C.model, fleetClock.now());
       if (inPort(B, HERE)) { const at = shipWorld(C, Bd.l); ctrl.pos = [at[0], at[1] + 0.05, at[2]]; ctrl.vel = [0, 0, 0]; ctrl.facing = Bd.f + C.yaw; cam.yaw = ctrl.facing; }
-      else { const to = { system: B.port.system, body: B.port.body }; let hand = ''; try { hand = ftlStash({ at: Date.now(), universe: store.meta.universe, from: WORLD.key, fromName: planet.name, to, player: carryOf(player), ship: null, aboard: { model: C.model, l: Bd.l, f: Bd.f, flying: false, mine: null } }); } catch { }
+      else { const to = { system: B.port.system, body: B.port.body }; let hand = ''; try { hand = ftlStash({ at: Date.now(), universe: store.meta.universe, frontier: planet.frontier, from: WORLD.key, fromName: planet.name, to, player: carryOf(player), ship: null, aboard: { model: C.model, l: Bd.l, f: Bd.f, flying: false, mine: null } }); } catch { }
         jumping = true; player.berthed = null; player.aboard = null; player.pos = ashore(); store.touchPlayer(); fleetClock.keep(); store.flush().catch(() => { }).finally(() => { location.href = worldUrl(to, hand); }); } } }
   for (const C of fleet) if (C.off) habitatOn(C, false);
   // ---- interstellar travel: the holo map (ui/holomap.js), the jump, and coming out of it over another world
@@ -1393,7 +1434,7 @@ async function start(fresh) {
     const chart = starChart(U), J = jumpOf(chart, HERE, to), dest = chart[to.system], sh = flight.ship;
     try {
       const P = player, carry = { name: P.name, given: P.given, family: P.family, age: P.age, credits: P.credits, inventory: P.inventory, weapon: P.weapon, skills: P.skills, hp: P.hp, fatigue: P.fatigue, hunger: P.hunger, soldier: P.soldier ? { ...P.soldier, world: WORLD.key } : null, worlds: [...new Set([...(P.worlds || []), WORLD.key])] };
-      var hand = ftlStash({ at: Date.now(), universe: store.meta.universe, from: WORLD.key, fromName: planet.name, to, player: carry, ship: { id: sh.id, model: sh.model, name: sh.name, colour: sh.colour } });
+      var hand = ftlStash({ at: Date.now(), universe: store.meta.universe, frontier: planet.frontier, from: WORLD.key, fromName: planet.name, to, player: carry, ship: { id: sh.id, model: sh.model, name: sh.name, colour: sh.colour } });
     } catch (e) { console.error('FTL', e); ui.toast(`The FTL drive won't spool: ${esc(e.message || e)}.`, 'bad', 6000); return; }
     // the jump starts the moment you engage it; what's left behind is saved while the stars stretch (and can't hold you here if the save is slow or fails)
     paused = true; keys.clear(); jumping = true; fleetClock.keep();
@@ -1575,27 +1616,70 @@ async function start(fresh) {
     }
     return best;
   };
-  const nameFor = p => known(store, p.id) || relation(p.id) ? p.name : p.age < 16 ? 'a child' : p.age > 64 ? 'an older ' + (hashStr(2, p.id) % 2 ? 'man' : 'woman') : 'a stranger';
+  const nameFor = p => known(store, p.id) || relation(p.id) ? p.name : p.age < 16 ? 'a child' : p.age > 64 ? 'an older ' + genderOf(p) : 'a stranger';
+  let dialogue=null;
+  function frameSpeaker() {
+    const actor=crowd.cast.assigned.get(dialogue.id)?.actor;
+    if (!actor?.visible) return;
+    const head=actor.getObjectByName('head');
+    const focus=head.getWorldPosition(new THREE.Vector3());
+    const facing=actor.rotation.y, sn=Math.sin(facing), cs=Math.cos(facing);
+    const portrait=innerWidth<=700;
+    const span=portrait ? .59 : .53;
+    dialogue.focus ??= focus.clone();
+    dialogue.focus.lerp(focus,1-Math.exp(-dialogue.dt*4));
+    focus.copy(dialogue.focus);
+    camera.position.set(focus.x+sn*span+cs*.063,focus.y+.103,focus.z+cs*span-sn*.063);
+    focus.y+=portrait ? -.104 : .004;
+    camera.lookAt(focus);
+    if (!portrait) camera.rotateY(-Math.atan(camera.aspect*.219));
+    camera.updateMatrixWorld();
+    avatar.object.visible=false;
+  }
   async function talkFlow(a) {
+    if (a.duel || a.clip?.box || a.activity==='in a scuffle') {
+      ui.toast('They’re in a fight. Try again once it’s over.');
+      return;
+    }
     const p = a.person;
     if (a.pose === 'lie') { ui.toast(`${esc(nameFor(p))} is asleep.`); return; }
     const said = []; let n = 0, deployAfter = false;
-    const say = (who, line) => said.push(`<p><b>${esc(who)}:</b> ${esc(line)}</p>`);
-    await modal(async () => {
+    voices.stop();
+    dialogue={id:a.id,pos:a.pos.slice(),dt:0,elapsed:0};
+    let question=null, tips=0;
+    const answer=key=>{
+      question=followUp(key);
+      say(p.given,streetLines[key]);
+    };
+    const say = (who, line) => { if (who !== 'You') voices.say(p,line); said.push(`<p><b>${esc(who)}:</b> ${esc(line)}</p>`); };
+    try { await modal(async () => {
       for (;;) {
         const t = clock.now(), met = known(store, p.id) || !!relation(p.id);
         const opts = [];
+        if (question) opts.push({a:'follow',label:question[0]});
+        opts.push({a:'news',label:'What’s happening in town?'},{a:'tips',label:'Any local tips?'});
+        if(a.seg?.place?.friend) opts.push({a:'break',label:'Waiting for someone?'});
         if (!met) opts.push({ a: 'intro', label: 'Introduce yourself' });
-        opts.push({ a: 'work', label: 'Ask what they do' }, { a: 'home', label: 'Ask where they live' }, { a: 'family', label: 'Ask about their family' },
-          { a: 'chat', label: 'Make small talk' }, { a: 'way', label: 'Ask for directions' });
+        if(met) opts.push({a:'work',label:'What do you do?'},{a:'home',label:'Do you live nearby?'},{a:'family',label:'How’s the family?'});
+        opts.push({a:'chat',label:'How’s your day going?'},{a:'way',label:'Can you point me somewhere?'});
         const crew = pop.gangOf?.(p.id);      // a gang's boss can let you in (gen/gangs.js)
         if (crew && crew.boss === p.id && player.gang !== crew.id) opts.push({ a: 'join', label: `Ask to run with ${crew.name}`, note: player.gang ? 'You\'d be leaving your own crew.' : 'Their turf is yours to walk; there\'s a cut in it. The law won\'t like it.' });
         if (crew && player.gang === crew.id) opts.push({ a: 'leave', label: `Walk away from ${crew.name}` });
         const pj = p.job && pop.jobById.get(p.job), natHere = townSociety(planet, s)?.nation, atWar = natHere && frontsOf(planet, natHere).length;
         if (pj?.title === 'Security chief' && atWar && !player.soldier) opts.push({ a: 'enlist', label: `Enlist with ${natHere.name}`, note: `At war with ${frontsOf(planet, natHere).map(F => F.b.name).join(' and ')}. Paid for every kill.` });
         if (pj?.title === 'Security chief' && player.soldier) { opts.push({ a: 'deploy', label: 'Report for duty: to the front, in a fighter', note: `${RANKS[player.soldier.rank]} · ${player.soldier.kills || 0} kills` }); opts.push({ a: 'deployfoot', label: 'Report for duty: to the line, on foot', note: 'A carbine and a place in the line. Take the objectives.' }); }
-        const r = await ui.choose({ title: met ? p.name : nameFor(p)[0].toUpperCase() + nameFor(p).slice(1), sub: `${p.age} · ${esc(a.activity)}${relation(p.id) ? ' · ' + relation(p.id) : ''}${said.length ? '<div class="talk">' + said.slice(-6).join('') + '</div>' : ''}`, options: opts });
+        const r = await ui.choose({ conversation:true, title: met ? p.name : nameFor(p)[0].toUpperCase() + nameFor(p).slice(1), sub: `${p.age} · ${esc(a.activity)}${relation(p.id) ? ' · ' + relation(p.id) : ''}${said.length ? '<div class="talk">' + said.slice(-1).join('') + '</div>' : ''}`, options: opts });
         if (r.a === 'close') break;
+        if (r.a==='follow' && question) { answer(question[1]); continue; }
+        question=null;
+        if (r.a==='break') { answer('meeting'); continue; }
+        if (r.a==='tips') { answer(localTip(p.id,tips++)); continue; }
+        if (r.a==='news') {
+          const visits=voices.visits.get(p.id)||0;
+          answer(opening(p.id,streetTopic(t),solarHour(planet,t),visits));
+          voices.visits.set(p.id,visits+1);
+          continue;
+        }
         const reticent = !met && r.a !== 'intro' && r.a !== 'chat' && r.a !== 'way';
         if (r.a === 'enlist') { player.soldier = { nation: natHere.id, rank: 0, kills: 0, since: t }; store.touchPlayer(); store.log({ t, type: 'enlisted', who: player.id, nation: natHere.name }); say(p.given, `Welcome to the ${natHere.name} forces, ${RANKS[0].toLowerCase()}. Report to me when you're ready to go to the front.`); continue; }
         if (r.a === 'deploy') { deployAfter = true; break; }
@@ -1615,7 +1699,11 @@ async function start(fresh) {
           if (w.a === 'go') { const d = dests[+w.v]; player.waypoint = { x: d.pos[0], y: d.pos[1], z: d.pos[2], label: d.label }; store.touchPlayer(); say(met ? p.given : 'They', 'That way — I\'ve pointed it out.'); }
         }
       }
-    });
+    }); } finally {
+      dialogue=null;
+      voices.stop();
+      voices.quietUntil=clock.now()+8;
+    }
     if (deployAfter) deployFlow(deployAfter === 'foot');      // (reporting for duty: off to the front, sim/front.js; on foot, sim/infantry.js)
   }
 
@@ -1629,7 +1717,9 @@ async function start(fresh) {
     const g = tracer.geometry.attributes.position; g.setXYZ(0, ...toRender(...from)); g.setXYZ(1, ...toRender(...to)); g.needsUpdate = true; tracer.material.opacity = 0.9;
     flash.position.set(...toRender(...from)); flash.intensity = 25;
   }
-  function scare(at, t) { for (const a of agents) { if (String(a.id).startsWith('tr:') || a.pose === 'lie') continue; if (Math.hypot(a.pos[0] - at[0], a.pos[2] - at[2]) < 40 && !fleeing.has(a.id)) fleeing.set(a.id, { pos: a.pos.slice(), until: t + 25 + Math.random() * 15 }); } }
+  function scare(at, t) { const witness=agents.find(a=>a.person && !a.bKey && a.pose!=='lie' && !fleeing.has(a.id) && Math.hypot(a.pos[0]-ctrl.pos[0],a.pos[2]-ctrl.pos[2])<14 && Math.hypot(a.pos[0]-at[0],a.pos[2]-at[2])<40);
+    if (witness && t>=voices.nextWarning) { voices.play(witness.person,'get_down',.7); voices.nextWarning=t+8; }
+    for (const a of agents) { if (String(a.id).startsWith('tr:') || a.pose === 'lie') continue; if (Math.hypot(a.pos[0] - at[0], a.pos[2] - at[2]) < 40 && !fleeing.has(a.id)) fleeing.set(a.id, { pos: a.pos.slice(), until: t + 25 + Math.random() * 15 }); } }
   function hurtPlayer(dmg, by, from = null) {
     if (tankV) { armor.damage(tankV, dmg * 2.5, by, from ? [tankV.pos[0] - from[0], 0, tankV.pos[2] - from[2]] : null); return; }      // (in your tank, it takes it)
     const line = fighting(); hurtT = performance.now() / 1000; let shielded = false;
@@ -1691,7 +1781,7 @@ async function start(fresh) {
   let trigger = false, wantShot = false, aimHeld = false, aimK = 0, gunK = 0, bloom = 0, lastFired = -1e9, hurtT = -1e9, shield = 0, nades = 0, shotsHeard = 0, lastHeard = 0;
   // the sight: how far in it's zoomed (the wheel changes it), your breath (held, the sight steadies, for a few seconds), the way it wanders
   let proned = false, proneK = 0, lastStun = 0;      // prone (X on foot): down on your front behind the rifle
-  let crouched = false, crouchK = 0, rockets = 0, tankV = null, zoomBy = {}, breath = 1, gasp = 0, holding = false, swayT = 0, sway = [0, 0], hidAvatar = false;
+  let crouched = false, crouchK = 0, rockets = 0, tankV = null, zoomBy = {}, breath = 1, gasp = 0, holding = false, swayT = 0, sway = [0, 0];
   let SHIELD = 60; const baseFov = camera.fov;      // (SHIELD: what your armour's cell holds, game/service.js; set when you kit up)
   const scoped = () => aimK > 0.5 && (!!tankV || heldRanged() && !flight && !ride && ctrl.mode === 'walk');
   const zoomRange = () => tankV ? [2, 8, 3.5] : (W => [Math.max(1.5, (W?.zoom || 2) / 2), (W?.zoom || 2) * 1.5, W?.zoom || 2])(WEAPONS[player.weapon]);
@@ -1815,6 +1905,14 @@ async function start(fresh) {
     clock.advance(planet.dayLength / 6); ctrl.vel = [0, 0, 0];
     ui.toast(`<b>${esc(cityView.city.name)} Security</b> has you. Four hours in their cells, <b>${fine} cr</b> in fines, your weapons gone.`, 'bad', 12000);
   }
+  let cameraImpulse = 0;
+  let strideDistance=0;
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  function impactFeedback(pos, strength, fall = false, weapon='fists') {
+    sound.contact(pos, strength, fall, weapon);
+    const distance = Math.hypot(pos[0] - ctrl.pos[0], pos[1] - ctrl.pos[1], pos[2] - ctrl.pos[2]);
+    if (!reducedMotion.matches && distance < 8) cameraImpulse = Math.max(cameraImpulse, strength * (1 - distance / 8));
+  }
   function attack() {
     if (paused || ctrl.mode !== 'walk' || ride || flight) return;
     const id = player.weapon && inventoryOf(player).some(x => x.id === player.weapon) ? player.weapon : 'fists', W = gunPost ? EMPLACED : WEAPONS[id];
@@ -1835,7 +1933,37 @@ async function start(fresh) {
         const dx = a.pos[0] - ctrl.pos[0], dz = a.pos[2] - ctrl.pos[2], d = Math.hypot(dx, dz);
         if (d < bd && Math.abs(a.pos[1] - ctrl.pos[1]) < 1.4 && (dx * Math.sin(ctrl.facing) + dz * Math.cos(ctrl.facing)) / (d || 1) > 0.5) { bd = d; target = a; }
       }
-      if (avatar.melee) avatar.melee(player.weapon && WEAPONS[player.weapon] ? player.weapon : 'fists'); else avatar.punch?.();
+      const victim=infantry.F&&infantry.men.filter(m=>m.hp>0&&m.side==='theirs'&&infantryView.field?.slots.has(m.id))
+        .map(m=>({m,d:Math.hypot(...m.pos.map((v,i)=>v-ctrl.pos[i]))}))
+        .filter(({m,d})=>d<bd&&((m.pos[0]-ctrl.pos[0])*Math.sin(ctrl.facing)+(m.pos[2]-ctrl.pos[2])*Math.cos(ctrl.facing))>.3)
+        .sort((a,b)=>a.d-b.d)[0]?.m;
+      if(victim){
+        const touch=strike=>{
+          if(!victim.hp||dying||paused||!clearShot(ctrl.pos,victim.pos)||infantry.near(ctrl.pos,victim.pos)>W.reach+.35)return false;
+          if(strike)infantry.hooks.impact(victim,strike,id,W.dmg);
+          const kill=infantry.hurt(victim,W.dmg,'player',[Math.sin(ctrl.facing),Math.cos(ctrl.facing)]);
+          chud.hit(kill);sound.contact(victim.pos,1,kill,id);return true;
+        };
+        touch.model=()=>infantryView.field?.slots.get(victim.id)?.actor;
+        sound.swing(null,id);avatar.melee?.(id,touch);return;
+      }
+      const contact = target && (() => {
+        const current = agents.find(agent => agent.id === target.id);
+        if (!current || ctrl.mode !== 'walk' || flight || ride || dying || ctrl.stun > 0 || paused ||
+          bodies.some(b => b.id === current.id) || Math.hypot(...current.pos.map((v, i) => v - ctrl.pos[i])) > W.reach + 0.4 ||
+          !clearShot(ctrl.pos, current.pos)) return false;
+        strikeResident(current, id, clock.now());
+        impactFeedback(current.pos, 0.98,false,id);
+        return true;
+      });
+      if (contact && crowd.cast.assigned.has(target.id)) contact.model = () => crowd.cast.assigned.get(target.id)?.actor;
+      sound.swing(null,id);
+      const queued = avatar.melee?.(id, contact);
+      if (!avatar.melee) avatar.punch?.();
+      if (target) {
+        if (!queued) contact();
+        return;
+      }
       const beast = !target && fauna?.inReach(ctrl.pos[0], ctrl.pos[1], ctrl.pos[2], ctrl.facing, W.reach);
       if (beast) { fauna.hurt(beast, W.dmg); return; }
     } else {
@@ -1868,10 +1996,10 @@ async function start(fresh) {
       if (wallHit) { best = wallHit.along; fx.dust([wo[0] + dir.x * best, wo[1] + dir.y * best, wo[2] + dir.z * best], 6, [0.62, 0.56, 0.44]); }
       // (a round that goes a little wide of one of theirs still finds him: less so through a sight, least with a long rifle, and not past where the gun's any good)
       const man = infantry.F && infantry.onRay(wo, [dir.x, dir.y, dir.z], best, W.emplaced ? 0 : (W.zoom >= 8 ? 0.001 : W.every < 0.3 ? 0.0035 : 0.0025) * (scoped() ? 0.5 : 1), W.reach * 0.8);
-      if (man) { best = man.along; target = null; if (man.M.hp > 0) { const kill = infantry.hurt(man.M, W.dmg * (man.head ? 1.8 : 1), 'player', [dir.x, dir.z], null, man.part); chud.hit(kill, man.head); sound.hit(kill); if (man.head) sound.head(); } fx.dust([wo[0] + dir.x * best, wo[1] + dir.y * best, wo[2] + dir.z * best], 4, [0.45, 0.12, 0.1]); }
+      if (man) { best = man.along; target = null; if (man.M.hp > 0) { infantry.hooks.impact(man.M,{from:wo,to:wo.map((v,i)=>v+dir.getComponent(i)*best)},id,W.dmg); const kill = infantry.hurt(man.M, W.dmg * (man.head ? 1.8 : 1), 'player', [dir.x, dir.z], null, man.part); chud.hit(kill, man.head); sound.hit(kill); if (man.head) sound.head(); }  }
       if (infantry.F) infantry.heard(wo, [dir.x, dir.y, dir.z], best);
       { const B = strikeView?.board, gm = B && B.onRay(wo, [dir.x, dir.y, dir.z], best, W.emplaced ? 0 : (W.zoom >= 8 ? 0.001 : W.every < 0.3 ? 0.0035 : 0.0025) * (scoped() ? 0.5 : 1), W.reach * 0.8);      // (a marine aboard the dreadnought: sim/boarding.js)
-        if (gm) { best = gm.along; target = null; const kill = B.hurt(gm.M, W.dmg * (gm.head ? 1.8 : 1), [dir.x, dir.z], gm.part); chud.hit(kill, gm.head); sound.hit(kill); if (gm.head) sound.head(); fx.dust([wo[0] + dir.x * best, wo[1] + dir.y * best, wo[2] + dir.z * best], 4, [0.45, 0.12, 0.1]); }
+        if (gm) { best = gm.along; target = null; const kill = B.hurt(gm.M, W.dmg * (gm.head ? 1.8 : 1), [dir.x, dir.z], gm.part); chud.hit(kill, gm.head); sound.hit(kill); if (gm.head) sound.head();  }
         if (B) B.heard(wo); }
       const shot = fauna?.onRay(wo, [dir.x, dir.y, dir.z], best);
       if (shot) { best = shot.along; target = null; fauna.hurt(shot.A, W.dmg); }
@@ -1881,7 +2009,7 @@ async function start(fresh) {
       flash.position.set(...hand); flash.intensity = 25;
       // the kick: the muzzle climbs (less with it to your eye), and the next shots wander further until you let it settle
       { const kick = (0.008 + Math.random() * 0.006) * (1 - 0.35 * aimK) * (crouched || proned ? 0.75 : 1); cam.pitch = Math.max(-0.9, cam.pitch - kick); recoilDebt += kick; } cam.yaw += (Math.random() - 0.5) * 0.005; bloom = Math.min(W.spread * 2.5, bloom + W.spread * 0.4);
-      sound.shot(null, { energy: !!W.energy }); fx.shake = Math.max(fx.shake, 0.1); lastFired = performance.now() / 1000; avatar.fired?.();
+      sound.shot(null, { id: gunPost ? 'heavy' : id, energy: !!W.energy }); fx.shake = Math.max(fx.shake, 0.1); lastFired = performance.now() / 1000; avatar.fired?.();
     }
     if (!target) {       // no one there: a passer-by in the city, a window, whatever's in the way
       const fx = Math.sin(ctrl.facing), fz = Math.cos(ctrl.facing), at = hitPoint || [ctrl.pos[0] + fx * (W.reach + 0.3), ctrl.pos[1] + 1.2, ctrl.pos[2] + fz * (W.reach + 0.3)];
@@ -1893,6 +2021,9 @@ async function start(fresh) {
       }
       return;
     }
+    strikeResident(target, id, t);
+  }
+  function strikeResident(target, id, t) {
     const p = target.person, here = world.locate(...ctrl.pos);
     const seen = residents.witnesses(t, ctrl.pos, here?.b?.key || null, here?.k ?? null).filter(w => w.id !== p.id && !bodies.some(b => b.id === w.id));
     if (!downAt.has(p.id)) downAt.set(p.id, { pos: target.pos.slice(), facing: target.facing });
@@ -1910,30 +2041,157 @@ async function start(fresh) {
 
   // ---- people in the recorded takes (player/mixamo.js poseCrowd, render/crowd.js): getting up, a blow taken, dead, fist fights
   const DEATHS = ['death_front', 'death_back', 'dying'], diedAt = new Map(), acting = new Map();      // acting: id → { id: take, from, rate, t0, until, pos, facing }
-  let scrap = null, brawl = null, nextBrawl = 0;      // scrap: someone you hit squaring up to you; brawl: two of them going at it
+  let scrap = null, brawl = null, nextBrawl = 0, boutIndex = 0;
+  const watching = new Map(), rejoining = new Map();
+  // A disposable exploration shortcut. Visit the actual generated tile with normal controls.
+  const visit = params.get('store') === 'mem' && params.get('auto') === 'new' && params.get('visit');
+  if (visit && /^-?\d{1,3},-?\d{1,3}$/.test(visit)) {
+    const [i,j] = visit.split(',').map(Number);
+    sitesNear(planet, (i+.5)*900, (j+.5)*900, 0, site => {
+      if (site.kind !== 'gallery' && site.kind !== 'homestead') return;
+      const mine = site.kind === 'gallery';
+      const yaw = mine ? Math.PI/2-site.axis : site.axis;
+      const base = mine ? site : site.items.find(item => /^gb_(cottage|hut)_/.test(item.k));
+      const distance = mine ? 57 : base.box[1]+12;
+      const x = base.x-distance*Math.sin(yaw), z = base.z-distance*Math.cos(yaw);
+
+      ctrl.pos = [x,surfaceHeight(planet,x,z)+.08,z];
+      ctrl.vel = [0,0,0]; ctrl.mode = 'walk';
+      ctrl.facing = cam.yaw = yaw;
+      cam.pitch = mine ? -.04 : .1;
+      residents.refresh(clock.now(),ctrl.pos,null);
+    });
+  }
+  const preview = params.get('store') === 'mem' && params.get('auto') === 'new' && params.get('encounter');
+  let previewStep = ['exchange', 'reversal'].includes(preview) ? 0 : -1;
+  function findPreview() {
+    const when = clock.now() + previewStep++ * 139;
+    const outdoor = pop.people.filter(person => person.age >= 18 && !isOfficer(person))
+      .map(person => ({ id: person.id, ...whereAt(pop, person, when) }))
+      .filter(agent => !agent.bKey && agent.pose !== 'lie' && agent.pose !== 'sit');
+    const index = preview === 'reversal' ? 1 : 0;
+    const event = chooseDuel(outdoor, world, null, agent => pop.gangOf?.(agent.id)?.id, crowd.cast.duels[index], when);
+    const spot = event && spectatorSpot(event, world);
+    if (!spot) {
+      if (previewStep >= 64) {
+        previewStep = -1;
+        ui.toast('No street encounter nearby. Continue exploring town.');
+      }
+      return;
+    }
+    previewStep = -1;
+    boutIndex = index;
+    nextBrawl = 0;
+    clock.advance(when - clock.now());
+    ctrl.pos = spot.pos;
+    ctrl.vel = [0, 0, 0];
+    ctrl.grounded = true;
+    ctrl.facing = cam.yaw = spot.yaw;
+    cam.pitch = 0.17;
+    cam.dist = cam.cur = 1.65;
+    residents.refresh(when, ctrl.pos, null);
+  }
   loadMixamo().catch(() => {});
   function actPeople(t, dt) {
-    for (const [k, A] of acting) if (t > A.until) { if (A.then === 'up') acting.set(k, { id: 'get_up', from: 1.6, rate: 1.3, t0: t, until: t + 5 / 1.3, pos: A.pos, facing: A.facing }); else acting.delete(k); }
+    for (const [k, A] of acting) if (t > A.until) { if (A.then === 'up') acting.set(k, { id: 'get_up', from: 1.6, rate: 1.3, t0: t, until: t + 5 / 1.3, pos: A.pos, facing: A.facing }); else {
+        if (A.pos && ['punched', 'get_up', 'hook', 'strafe_l'].includes(A.id) && scrap?.id !== k)
+          rejoining.set(k, { last: A.pos.slice(), facing: A.facing ?? 0, until: t + 6 });
+        acting.delete(k);
+      }
+    }
     // squaring up to you: the boxer's guard, closing in, a hook every second or two
     if (scrap) { const a = agents.find(x => x.id === scrap.id), d = a ? Math.hypot(scrap.pos[0] - ctrl.pos[0], scrap.pos[2] - ctrl.pos[2]) : 99;
       if (!a || a.pose === 'lie' || isDown(store, scrap.id, t) || bodies.some(b => b.id === scrap.id) || d > 9 || t > scrap.until || flight || ride) { if (a && d > 9) ui.toast(`${esc(scrap.name)} lets you go.`, '', 2500); scrap = null; }
-      else { const f = Math.atan2(ctrl.pos[0] - scrap.pos[0], ctrl.pos[2] - scrap.pos[2]); if (d > 1.3) { const k = Math.min(d - 1.2, dt * 1.6); scrap.pos[0] += Math.sin(f) * k; scrap.pos[2] += Math.cos(f) * k; scrap.pos[1] = world.groundAt(scrap.pos[0], scrap.pos[2], scrap.pos[1] + 1).h; }
-        if (t >= scrap.next) { scrap.next = t + 1.4 + Math.random() * 1.2; scrap.swing = t; if (d < 1.7) setTimeout(() => { if (scrap && Math.hypot(scrap.pos[0] - ctrl.pos[0], scrap.pos[2] - ctrl.pos[2]) < 1.9) hurtPlayer(5 + Math.random() * 7, `a punch from ${scrap.name}`, scrap.pos); }, 420); }
-        const sw = t - (scrap.swing ?? -9); acting.set(scrap.id, sw < 1.0 ? { id: 'hook', from: 0.6, rate: 1.7, t0: scrap.swing, until: t + 0.1, pos: scrap.pos, facing: f } : { id: Math.sin(t * 0.8) > 0 ? 'strafe_l' : 'strafe_r', from: 0, rate: 0.6, t0: 0, until: t + 0.1, pos: scrap.pos, facing: f, loop: true }); } }
-    // two of them going at it (Fist Fight A against B, in step, face to face), till one of them's down
-    if (brawl) { const A = agents.find(x => x.id === brawl.a), B = agents.find(x => x.id === brawl.b), el = t - brawl.t0;
-      if (!A || !B || el > brawl.dur) { if (A && B) { const L = Math.random() < 0.5 ? brawl.a : brawl.b, P = L === brawl.a ? brawl.pa : brawl.pb; acting.set(L, { id: 'dazed', from: 0, rate: 1, t0: t, until: t + 20, pos: P, facing: L === brawl.a ? brawl.f : brawl.f + Math.PI, then: 'up' }); } brawl = null; }
-      else { acting.set(brawl.a, { id: 'fight_a', from: 0, rate: 1, t0: brawl.t0, until: t + 0.1, pos: brawl.pa, facing: brawl.f }); acting.set(brawl.b, { id: 'fight_b', from: 0, rate: 1, t0: brawl.t0, until: t + 0.1, pos: brawl.pb, facing: brawl.f + Math.PI }); } }
-    else if (t > nextBrawl && !flight && agents.length > 6) { nextBrawl = t + 90 + Math.random() * 150;
-      const free = agents.filter(a => !a.bKey && a.person && a.person.age >= 18 && a.pose !== 'lie' && a.pose !== 'sit' && !acting.has(a.id) && !String(a.id).startsWith('tr:') && !isOfficer(a.person) && Math.hypot(a.pos[0] - ctrl.pos[0], a.pos[2] - ctrl.pos[2]) < 45);
-      let pair = null; for (const a of free) { const b = free.find(b => b !== a && Math.hypot(b.pos[0] - a.pos[0], b.pos[2] - a.pos[2]) < 6 && !world.solidAt((a.pos[0] + b.pos[0]) / 2, a.pos[1] + 1, (a.pos[2] + b.pos[2]) / 2, 0.9) && (pop.gangOf?.(a.person.id)?.id !== pop.gangOf?.(b.person.id)?.id || !pop.gangOf?.(a.person.id))); if (b) { pair = [a, b]; break; } }
-      if (pair) { const [a, b] = pair, mid = [(a.pos[0] + b.pos[0]) / 2, a.pos[1], (a.pos[2] + b.pos[2]) / 2], f = Math.atan2(b.pos[0] - a.pos[0], b.pos[2] - a.pos[2]), g = 0.65;
-        const pa = [mid[0] - Math.sin(f) * g, 0, mid[2] - Math.cos(f) * g], pb = [mid[0] + Math.sin(f) * g, 0, mid[2] + Math.cos(f) * g]; pa[1] = world.groundAt(pa[0], pa[2], mid[1] + 1).h; pb[1] = world.groundAt(pb[0], pb[2], mid[1] + 1).h;
-        brawl = { a: a.id, b: b.id, pa, pb, f, t0: t, dur: (clipInfo('fight_a')?.dur || 4.6) * 0.98 }; if (Math.hypot(mid[0] - ctrl.pos[0], mid[2] - ctrl.pos[2]) < 30) ui.toast(`A fight breaks out: <b>${esc(a.person.given)}</b> and <b>${esc(b.person.given)}</b> go at each other.`, 'warn', 5000); } }
+      else if (!paused && acting.get(scrap.id)?.id !== 'punched') {
+        const facing = Math.atan2(ctrl.pos[0] - scrap.pos[0], ctrl.pos[2] - scrap.pos[2]);
+        const old = scrap.facing ?? facing;
+        scrap.facing = old + Math.atan2(Math.sin(facing - old), Math.cos(facing - old)) * (1 - Math.exp(-dt * 9));
+        const elapsed = t - (scrap.swing ?? -9);
+        const closing = d > 1.02 && elapsed >= 1;
+        if (closing) {
+          const step = Math.min(d - 0.97, dt * 1.6);
+          const [east, north] = world.resolve(scrap.pos[0] + Math.sin(facing) * step, scrap.pos[2] + Math.cos(facing) * step, scrap.pos[1]);
+          const floor = world.groundAt(east, north, scrap.pos[1] + 0.35).h;
+          if (Math.abs(floor - scrap.pos[1]) < 0.35) scrap.pos = [east, floor, north];
+        }
+        if (t >= scrap.next && d < 1.17 && clearShot(scrap.pos, ctrl.pos)) {
+          scrap.next = t + 1.4 + Math.random() * 1.2;
+          scrap.swing = t;
+          scrap.pending = true;
+          const actor = crowd.cast.assigned.get(scrap.id)?.actor;
+          scrap.box = actor && crowd.cast.clips.has('box_jab') ? (scrap.box === 'box_jab' ? 'box_cross' : 'box_jab') : null;
+          const hands = scrap.box ? [scrap.box === 'box_jab' ? 'hand_l' : 'hand_r'] : ['hand_r','hand_l'];
+          scrap.touch = actor && avatar.rig ? poseContact(null, hands.map(name => actor.getObjectByName(name))) : null;
+        }
+        const phase = t - (scrap.swing ?? -9);
+        if (phase > (scrap.box ? .5 : .75)) scrap.pending = false;
+        const action = phase < 1 ? { id: 'hook', from: 0.6, rate: 1.7, t0: scrap.swing,
+          weight: THREE.MathUtils.smoothstep(phase, 0, 0.14) * (1 - THREE.MathUtils.smoothstep(phase, 0.72, 1)) }
+          : { id: 'strafe_l', from: 0.3, rate: 0, t0: t, weight: closing ? 0.35 : 0.76 };
+        if (crowd.cast.assigned.has(scrap.id) && crowd.cast.clips?.has('box_jab')) {
+          action.box = phase < .76 ? scrap.box : 'box_jab';
+          action.boxTime = phase < .76 ? phase : 0;
+          action.weight = closing ? .36 : 1;
+        }
+        acting.set(scrap.id, { ...action, until: t + 0.12, pos: scrap.pos, facing: scrap.facing, moving: closing });
+      } else if (acting.get(scrap.id)?.id === 'punched') {
+        scrap.pending = false;
+        scrap.next = Math.max(scrap.next, t + 0.38);
+      }
+    }
+    const busy = agent => !agent.person || agent.pose === 'lie' || agent.pose === 'sit' || acting.has(agent.id) ||
+      fleeing.has(agent.id) || scrap?.id === agent.id || bodies.some(body => body.id === agent.id) ||
+      mayhem?.holds(agent.id) || burntAt(agent.pos[0], agent.pos[2]) || lostAt(agent.pos);
+    for (const [id, route] of rejoining) {
+      const agent = agents.find(person => person.id === id);
+      if (!agent || busy(agent) || t > route.until || !returnToRoute(agent, route, paused ? 0 : dt, world)) rejoining.delete(id);
+    }
+    if (!brawl && previewStep < 0 && !paused && !ride && !flight && !dying && t >= nextBrawl && crowd.cast.duels && agents.length > 1) {
+      nextBrawl = t + 4;
+      const free = agents.filter(agent => !agent.bKey && agent.age >= 18 && !busy(agent) && !rejoining.has(agent.id) &&
+        !String(agent.id).startsWith('tr:') && !isOfficer(agent.person) && Math.hypot(agent.pos[0] - ctrl.pos[0], agent.pos[2] - ctrl.pos[2]) < 32);
+      const motion = crowd.cast.duels[boutIndex % crowd.cast.duels.length];
+      brawl = chooseDuel(free, world, ctrl.pos, agent => pop.gangOf?.(agent.id)?.id, motion, t);
+      if (brawl) {
+        boutIndex++;
+        const names = brawl.roles.map(role => esc(free.find(agent => agent.id === role.id).person.given));
+        const dx = brawl.mid[0] - ctrl.pos[0], dz = brawl.mid[2] - ctrl.pos[2];
+        const forward = camera.getWorldDirection(new THREE.Vector3());
+        const angle = Math.atan2(forward.x * dz - forward.z * dx, forward.x * dx + forward.z * dz);
+        const direction = Math.abs(angle) < 0.68 ? 'ahead' : Math.abs(angle) > 2.45 ? 'behind you' : angle > 0 ? 'to your right' : 'to your left';
+        ui.toast(`<b>${names[0]}</b> and <b>${names[1]}</b> are squaring up, ${Math.round(Math.hypot(dx, dz))} m ${direction}.`, 'warn', 3500);
+      }
+    }
+    if (brawl) {
+      const delta = paused ? 0 : dt;
+      if (flight || ride || dying || !playDuel(brawl, agents, world, ctrl.pos, t, delta, busy, impactFeedback)) {
+        for (const role of brawl.roles) if (role.last) watching.set(role.id, role);
+        for (const [id, route] of watching) {
+          const agent = agents.find(person => person.id === id);
+          if (!agent || busy(agent)) continue;
+          rejoining.set(id, { ...route, until: t + 6 });
+          agent.pos = route.last.slice();
+          agent.facing = route.facing;
+          agent.moving = false;
+        }
+        watching.clear();
+        brawl = null;
+        nextBrawl = t + 90 + Math.random() * 150;
+      } else {
+        for (const agent of agents) {
+          if (agent.bKey || Math.hypot(agent.pos[0] - brawl.mid[0], agent.pos[2] - brawl.mid[2]) > 11) continue;
+          if (!busy(agent) && !rejoining.has(agent.id) && !isOfficer(agent.person)) noticeDuel(agent, brawl, delta, world, watching);
+        }
+      }
+    }
     // and what they're acting out, laid over where the day had them
     for (const a of agents) { const A = acting.get(a.id); if (!A || a.activity === 'dead') continue;
       if (A.pos) { a.pos = A.pos.slice(); a.moving = false; } if (A.facing != null) a.facing = A.facing; const I = clipInfo(A.id); if (!I) continue;
-      a.clip = { id: A.id, t: A.loop ? (t * A.rate) % I.dur : A.from + (t - A.t0) * A.rate }; if (A.id === 'dazed' || A.id === 'get_up') a.pose = 'lie'; }
+      const weight = A.id === 'punched' ? THREE.MathUtils.smoothstep(t - A.t0, 0, 0.09) * THREE.MathUtils.smoothstep(A.until - t, 0, 0.26) : A.weight;
+      if (A.moving) a.moving = true;
+      a.clip = { id: A.id, box: A.box, boxTime: A.boxTime, t: A.loop ? (t * A.rate) % I.dur : A.from + (t - A.t0) * A.rate, w: weight ?? 1 };
+      if (A.id === 'dazed' || A.id === 'get_up') a.pose = 'lie';
+    }
   }
   // ---- running people down: whatever you're driving (a car, a bike, a tank) hits whoever's in front of it as hard as it's going and as heavy as it is
   const hitBy = new Map();      // id → when: each person's hit once per pass, not every frame they're under it
@@ -2037,6 +2295,30 @@ async function start(fresh) {
   const roughY = (x, z) => Math.max(rawHeight(planet, x, z), planet.seaLevel);      // (how high you are, flying: the land's own shape, which costs nothing; landY asks for the towns, rivers and roads round it)
   const battleY = heightCache(landY, 0.5), farY = heightCache(landY, 12, 400);      // (world/heightcache.js: what the battle stands on, and what its aircraft look ahead at)
   const infantry = new Infantry({ ground: battleY, resolve: (x, z, y) => world.resolve(x, z, y + 0.05, 0.3, 1.7, true), hooks: { hitPlayer: (d, by, from) => hurtPlayer(d, by, from), hard: (o, d, far) => world.rayHard(o, d, far, 0.2, 0.5) } }), infantryView = new InfantryView(scene, root, planet, toRender);      // (sim/infantry.js: the war on foot along the same line)
+  infantry.hooks.actor=()=>avatar.object;
+  infantry.hooks.impact=(target,trace,id,dmg)=>{
+    const actor=target.player?avatar.object:infantryView.field?.slots.get(target.id)?.actor;
+    if(!actor||Math.hypot(ctrl.pos[0]-target.pos[0],ctrl.pos[2]-target.pos[2])>64)return;
+    const a=trace.a||toRender(...trace.from),b=trace.b||toRender(...trace.to);
+    const hit=surfaceImpact(actor,a,b,id);
+    if(!hit)return;
+    const p=fromRender(...hit.p);
+    if(hit.mark){
+      fx.sparks(p,5,2.6);
+      if(target.player){
+        const K=kitOf(store.meta),previous=SHIELD;
+        const state=wearArmour(K,{...hit.mark,outfit:K.loadout.outfit});
+        store.dirty.meta=true;SHIELD=fitted(K).shield;shield=Math.min(shield,SHIELD);
+        if(previous&& !state.hp){
+          fx.fracture(p,hit.d,target.pos[1]);
+          ui.toast('Armour broken · buy a replacement from a town store','bad');
+        }
+        else if(state.hp)chud.log('Armour '+state.hp+'%','you');
+      }
+    }
+    if((!target.player||shield<Math.round(dmg*.57))&&hit.mark?.kind!=='graze')fx.splatter(p,hit.d);
+  };
+
   // what a hull drives on besides the land: the rocks lying about, and the rock standing out of a steep hillside
   const armorRocks = (x, z, R, fn) => { const f = q => fn({ x: q.x, z: q.z, r: q.r, g: q.g, top: q.top, flat: q.shape === 'slab' || q.deep !== undefined }); rocksNear(planet, x, z, R, f); ledgesNear(planet, x, z, R, f); };
   // everything else solid a hull meets: buildings, outposts, trees, cars and wrecks (the world's own collision, less the line's works and the hulls, which sim/armor.js does itself)
@@ -2071,6 +2353,20 @@ async function start(fresh) {
   world.ruined = (b, H) => { const q = world.townOf(b); return q && q !== homeS && townBurnt(q) ? ruinFloor(b.key, H) : b.type === 'ship' ? null : null; };
   // Shellfire on a town. Every blast takes something off what stands near it; the first leaves a building's windows out, enough of them bring it
   // down to its broken walls (what's inside is under them). 
+  // A shell can lower the terrain under a street without removing its paving.
+  // Match the graded road rectangles, including angled roads and their sidewalks.
+  infantry.hooks.pavement=(x,z,y)=>{
+    const q=battleTown();
+    if(!q?.roads || y>=q.h || y<q.h-3.5)return y;
+    const [u,v]=q.toLocal(x,z);
+    for(const r of q.roads){
+      const dx=r.b[0]-r.a[0],dz=r.b[1]-r.a[1],len=Math.hypot(dx,dz);
+      if(!len)continue;
+      const du=u-r.a[0],dv=v-r.a[1],along=(du*dx+dv*dz)/len,half=r.w*.5;
+      if(along>=-half && along<=len+half && Math.abs(du*dz-dv*dx)/len<half+2.1)return q.h;
+    }
+    return y;
+  };
   const battleTown = () => { const k = infantry.F?.town; return k ? townOfKey(planet, k) : null; };
   const centreOfB = (q, b) => q.toWorld(b.O[0] + b.ex[0] * b.w / 2 + b.ez[0] * b.d / 2, b.O[1] + b.ex[1] * b.w / 2 + b.ez[1] * b.d / 2);
   // A round through a window takes that pane out (the building's own glass in the town's mesh, render/settlement-mesh.js breakGlass), kept in the save
@@ -2103,7 +2399,15 @@ async function start(fresh) {
           const path = pts.map(pt => { const w = W(pt[0], pt[1], pt[2]); if (pt.door) w.door = pt.door; return w; }); grounded(path[0]);
           out.push({ pos: W(x, fy, z), face: Math.atan2(nw[0], nw[1]), n: nw, k: wl.k, roof: false, b: b.key, path }); n++; } }
       const lad = !plan.roofSlopes && ladderOf(planet, q, b);
-      if (lad) { const top = plan.F * plan.H, add = (x, z, nl) => { const nw = world.fromBVec(b, nl[0], nl[1]), path = [grounded(lad.behind.slice()), grounded(lad.foot.slice()), lad.head.slice(), lad.roof.slice(), W(x, top, z)]; path.lad = 2; path.ladFace = lad.facing; out.push({ pos: W(x, top, z), face: Math.atan2(nw[0], nw[1]), n: nw, k: plan.F, roof: true, b: b.key, path }); };
+      if (lad) { const top = plan.F * plan.H, add = (x, z, nl) => { const nw = world.fromBVec(b, nl[0], nl[1]), path = [grounded(lad.behind.slice()), grounded(lad.foot.slice()), lad.head.slice(), lad.roof.slice()];
+          // Stay on the perimeter walkway around central roof structures.
+          if(nl[1]!==1){
+            const side=nl[0] || (lad.lx+x<b.w?-1:1), edge=side<0?.85:b.w-.85;
+            path.push(W(edge,top,b.d-.9));
+            if(!nl[0])path.push(W(edge,top,z));
+          }
+          path.push(W(x,top,z));
+          path.lad = 2; path.ladFace = lad.facing; path.ladder=lad; out.push({ pos: W(x, top, z), face: Math.atan2(nw[0], nw[1]), n: nw, k: plan.F, roof: true, b: b.key, path }); };
         for (let x = 1.6; x < b.w - 1.2; x += 6) { add(x, 0.85, [0, -1]); add(x, b.d - 0.85, [0, 1]); } for (let z = 3; z < b.d - 2.6; z += 6) { add(0.85, z, [-1, 0]); add(b.w - 0.85, z, [1, 0]); } } }
     return out; };
   // Can a man at a see a man at b past what's built (eye to chest)? Each building the line crosses: over its top, or (when one of them's inside it) out through a window
@@ -2141,7 +2445,7 @@ async function start(fresh) {
     if (fallen(is) && (down || is !== was)) { downT = -1e9; towns.reblock(q.key); infantry.changed?.(b.key, is); } else infantry.holed?.(b.key, p, r + 1.5);
     // dust where it broke; a lot of it coming down at once is heard and felt, and is no place to be standing
     const big = down || fell.length > 14 || flatten; fx.dust([p[0], p[1] + 0.5, p[2]], Math.min(30, 6 + add.length), [0.55, 0.5, 0.45]);
-    if (big) { const gy = landY(x, z), c = [x, gy + 1, z], k = flatten ? 0.5 : 1; fx.dustRing(c, half * 2.2 * k); for (let n = 0; n < 8 * k; n++) fx.smoke([x + (Math.random() - 0.5) * b.w, gy + 1 + Math.random() * 4 * k, z + (Math.random() - 0.5) * b.d], 2 + Math.random() * 2.5); sound.boom(c, 30 * k); fx.shake = Math.max(fx.shake, Math.min(0.8, 40 * k / (Math.hypot(ctrl.pos[0] - x, ctrl.pos[2] - z) + 20)));
+    if (big) { const gy = landY(x, z), c = [x, gy + 1, z], k = flatten ? 0.5 : 1; fx.dustRing(c, half * 2.2 * k); for (let n = 0; n < 8 * k; n++) fx.smoke([x + (Math.random() - 0.5) * b.w, gy + 1 + Math.random() * 4 * k, z + (Math.random() - 0.5) * b.d], 2 + Math.random() * 2.5); sound.boom(c, 30 * k); fx.shake = Math.max(fx.shake, tremor(ctrl.pos,c,.21*k,195));
       if (!flatten && world.locate(...ctrl.pos)?.b?.key === b.key && !flight) hurtPlayer(down ? 75 : 35, 'a building coming down on you'); }
     if (under && !big) hurtPlayer(30, 'the floor going out from under you');
     downT = -1e9; return add.length; }
@@ -2208,7 +2512,7 @@ async function start(fresh) {
       ui.toast(`<b>You're aboard it.</b> Its lance stands in the drum between the hulls: across this hull, out along an arm. A charge on the lance's coolant junction brings the ship down.`, '', 12000); }
     B.step(dt, aboard ? { pos: ctrl.pos, alive: player.hp > 0, low: Math.max(crouchK, proneK * 1.6), moving: ctrl.speed > 2.5, speed: ctrl.speed, yaw: cam.yaw } : null);
     boardingView.update(near ? B : null, dt, now);
-    for (const S of B.shots) { if (S.n <= V.heardN) continue; V.heardN = S.n; if (!aboard) continue; sound.shot(S.from); if (!S.hit) { fx.sparks(S.to, 4, 3); if (Math.hypot(S.to[0] - ctrl.pos[0], S.to[2] - ctrl.pos[2]) < 3) { sound.crack(S.to); fx.shake = Math.max(fx.shake, 0.08); } } }
+    for (const S of B.shots) { if (S.n <= V.heardN) continue; V.heardN = S.n; if (!aboard) continue; sound.shot(S.from,{id:S.mg?'heavy':'rifle'}); if (!S.hit) { fx.sparks(S.to, 4, 3); if (Math.hypot(S.to[0] - ctrl.pos[0], S.to[2] - ctrl.pos[2]) < 3) { sound.crack(S.to); fx.shake = Math.max(fx.shake, 0.08); } } }
     for (const e of B.drain()) {
       if (e.type === 'alarm') { if (aboard) { ui.toast('<b>They know you\'re aboard.</b> The watch below is turning out.', 'bad', 7000); sound.siren(ctrl.pos); } }
       else if (e.type === 'hit') { if (aboard) hurtPlayer(e.dmg, 'a marine aboard the dreadnought', e.from); }
@@ -2235,7 +2539,7 @@ async function start(fresh) {
         else if (strikeView?.mine) { addDeed(store.meta, { t: now, who: player.name, area: 'sky', what: `brought down a ${S.by} dreadnought over ${S.name}${S.saved ? ', and saved the town' : ''}`, renown: S.saved ? 500 : 300 }); store.dirty.meta = true; } }
       else if (e.type === 'crash') { const H = S.rest, hk = hulkOf({ ...H, t: now }); hulks.push(hk); { const i = hulksPending.findIndex(q => q.x === H.x && q.z === H.z); if (i >= 0) hulksPending.splice(i, 1); }
         const fx0 = Math.sin(H.yaw), fz0 = Math.cos(H.yaw); for (let k = -5; k <= 5; k++) { const x = H.x + fx0 * k * 300, z = H.z + fz0 * k * 300, p = [x, landY(x, z), z]; if (k % 2 === 0) groundBlast({ p, R: 46, by: 'the dreadnought' }); else { fx.blast(p, 40); fx.dustRing(p, 80); } }
-        sound.boom([H.x, H.y, H.z], 160); fx.shake = Math.max(fx.shake, Math.min(1, 2500 / (Math.hypot(me[0] - H.x, me[2] - H.z) + 500)));
+        sound.boom([H.x, H.y, H.z], 160); fx.shake = Math.max(fx.shake, tremor(me,[H.x,H.y,H.z],.24,1350));
         if (!flight && hulkPush(hk, [ctrl.pos[0], ctrl.pos[1] + 1, ctrl.pos[2]], 3)) hurtPlayer(9999, 'a dreadnought coming down on you');
         if (run?.area === 'dread' && run.key === S.key) run.endAt = now + 7;
         ui.toast(`<b>It's down.</b> The wreck lies ${Math.hypot(H.x - me[0], H.z - me[2]) < 1000 ? 'right by you' : `${(Math.hypot(H.x - me[0], H.z - me[2]) / 1000).toFixed(1)} km ${compass(Math.atan2(H.x - me[0], H.z - me[2]))}`}.`, '', 10000); }
@@ -2300,7 +2604,7 @@ async function start(fresh) {
           war.rounds.push({ p: gun, v: a.map(q => q / l * 950), life: 2.2, from: V.hull }); if (Math.random() < 0.2) sound.shot?.(gun, { energy: true, heavy: true }); } } }
     // coming down: it breaks up as it falls
     if (isDown && !S.crashed && (V.boomT -= dt) <= 0) { V.boomT = 0.22; const p = shipPoint(P, [(Math.random() - 0.5) * 800, (Math.random() - 0.5) * 300, -1700 + Math.random() * 3300]), sh = fx.shake; fx.blast(p, 34); fx.smoke(p, 40, [0, 0], 0.04, 0.7);
-      fx.shake = Math.max(sh, Math.min(0.5, 400 / (Math.hypot(me[0] - p[0], me[1] - p[1], me[2] - p[2]) + 300))); if (Math.random() < 0.4) sound.boom(p, 40); }
+      fx.shake = Math.max(sh, tremor(me,p,.14,760)); if (Math.random() < 0.4) sound.boom(p, 40); }
     const dMe = Math.hypot(S.cx - me[0], S.cz - me[2]);
     if (tt < PW_FIRE && (sirenT -= dt) <= 0) { sirenT = 4; sound.siren([S.cx, S.g + 20, S.cz]); }
     // the keel lights as it charges, and burns while it fires
@@ -2315,9 +2619,9 @@ async function start(fresh) {
       if ((beamSnd -= dt) <= 0) { beamSnd = 1.1; sound.beam(p); }
       // you, under it: there's nothing left of anyone under it, and near it the heat takes the skin off you
       if (!flight) { const d = Math.hypot(ctrl.pos[0] - p[0], ctrl.pos[2] - p[2]); if (d < BEAM_R + 4) hurtPlayer(9999, "a dreadnought's beam", p); else if (d < 70) hurtPlayer(Math.ceil(dt * 90 * (1 - d / 70)), "the heat of a dreadnought's beam", p); }
-      fx.shake = Math.max(fx.shake, Math.min(0.5, 120 / (Math.hypot(me[0] - p[0], me[2] - p[2]) + 60))); }
+      fx.shake = Math.max(fx.shake, tremor(me,p,.11,340)); }
     // each building as the beam reaches it: it goes up
-    let n = 0; while (V.bi < V.list.length && V.list[V.bi].tb <= (isDown ? Math.min(tt, S.down) : tt)) { const b = V.list[V.bi++]; if (n++ > 3) continue; const p = [b.x, b.y, b.z], sh = fx.shake; fx.blast(p, 26); fx.shake = Math.max(sh, Math.min(0.6, 90 / (Math.hypot(me[0] - p[0], me[2] - p[2]) + 40)));
+    let n = 0; while (V.bi < V.list.length && V.list[V.bi].tb <= (isDown ? Math.min(tt, S.down) : tt)) { const b = V.list[V.bi++]; if (n++ > 3) continue; const p = [b.x, b.y, b.z], sh = fx.shake; fx.blast(p, 26); fx.shake = Math.max(sh, tremor(me,p,.17,310));
       if (Math.random() < 0.5) sound.boom(p, 12); wrecks.blastAt(p, 24); }
   }
   const front = new FrontBattle({ planet, war, ground: landY, hooks: { blast: e => { infantry.blast(e.p, e.R); if (battleNear(e.p, 9000)) { groundBlast(e); sound.boom(e.p, e.R); } } } });      // (sim/front.js: where your nation is at war, the war is on near its border)
@@ -2347,7 +2651,7 @@ async function start(fresh) {
     for (const e of S.drain()) {
       if (e.type === 'wave') ui.toast(`<b>Wave ${e.k + 1} of ${e.of}</b>: ${e.n} raiders from the ${compass(e.from)}${e.gunships ? `, ${e.gunships === 1 ? 'a gunship' : e.gunships + ' gunships'} making for the town` : ''}.`, 'bad', 7000);
       else if (e.type === 'clear' && e.of > e.k) ui.toast(`<b>Wave cleared.</b> Missiles back, the hull patched. ${e.of - e.k} more to come.`, '', 6000);
-      else if (e.type === 'strike') { fx.blast(e.at, 9); fx.dustRing(e.at, 14); sound.boom(e.at, 8); fx.shake = Math.max(fx.shake, 0.15);
+      else if (e.type === 'strike') { fx.blast(e.at, 9); fx.dustRing(e.at, 14); sound.boom(e.at, 8); fx.shake = Math.max(fx.shake,tremor(ctrl.pos,e.at,.15,180));
         for (const b of nearBuildingsOf(e.at, 30)) if (!store.getDelta('scorch/' + b.key)) store.patchDelta('scorch/' + b.key, { t: clock.now() });      // (what they hit stays hit)
         if (!S.saidStrike || S.t - S.saidStrike > 25) { S.saidStrike = S.t; ui.toast(`A gunship is hitting <b>${esc(run?.town || homeS.name)}</b>.`, 'bad', 4000); } }
       else if (e.type === 'winglost') ui.toast('A wingman is down.', 'bad', 4000);
@@ -2409,10 +2713,22 @@ async function start(fresh) {
   }
   // you've come up on it: the men and the works stand as the battle has them, with what each side has left and the objectives whose they are
   function battleStart(F, unseen = false) {
+    infantryView.contact=bodyContact;
     infantry.press = pressOf(warStage({ length: recordOf(store.meta, player.name).falls || 0 }, (clock.now() - EPOCH) / planet.dayLength)); infantry.setup(F); battleSaid = '';
+    if(params.get('assault')==='mixed' && params.get('auto')==='line'){
+      battle=null;
+      const {O}=infantry.muster();
+      const drop=infantry.at(...infantry.clear(O.a-9,O.s+6,.7));
+      drop[1]+=.1;
+      ctrl.pos=drop;
+      ctrl.facing=cam.yaw=Math.atan2(O.pos[0]-drop[0],O.pos[2]-drop[2]);
+      return;
+    }
     const R = battleRec(F), B = R?.battle; if (B && B.t > clock.now()) { battle = null; return; }      // (a lull: the lines are manned, nobody's attacking)
     if (B) infantry.obj.forEach((O, i) => { O.prog = B.obj[i]; O.owner = B.obj[i] > 0 ? 'ours' : B.obj[i] < 0 ? 'theirs' : null; });
     battle = new BattlePlan(infantry, { blast: shellBlast, reserve: B ? B.g : null, first: B?.turn || null }); battleN = B?.n || 0;
+    // Urban fronts use the same turn, objective, reserves and battle clock as the wider war.
+    if(infantry.town && battle.O && !battle.over)infantry.muster(battle);
     if (B) { front.air = B.air; front.sky = B.sky; }
     // begun where you can't see it (the world's just loaded, or it's the next battle on a front you've left): it has been going a while by
     // the time you could get there — fought forward a minute or two now, not set out for you
@@ -2720,6 +3036,10 @@ async function start(fresh) {
   };
   // ---- the other towns: built as you come to them, and when you walk into one, it's the one that's here
   const enterTown = T => {
+    brawl = scrap = null;
+    nextBrawl = 0;
+    watching.clear();
+    rejoining.clear();
     T.pop ??= livePopulation(planet, T.s, store, clock.now()); T.polity ??= getPolity(planet, T.s); T.ctx ??= T === homeTown ? homeCtx : townContext(homeCtx, [T.s.rx, T.s.rz]);
     T.residents ??= new Residents(T.pop); T.ladders ??= laddersIn(planet, T.s);
     currentTown = T; ({ s, pop, polity, ctx, residents, town: town, doorView, doorIndex, propView, ladders } = T);
@@ -2742,6 +3062,20 @@ async function start(fresh) {
     const T = q === homeS ? homeTown : towns.full.get(q.key);
     if (T?.ready) { enterTown(T); ui.toast(`<b>${esc(s.name)}</b> · ${pop.people.length} people`, '', 5000); }
   } });
+  // Deployment can move the player many regions from their starting home.
+  // Stream that ground and reuse the saved-town handoff before showing the HUD.
+  if (params.get('auto') === 'line') {
+    lineStart();
+    if (!cloudW && player.footDuty) {
+      const [x,,z] = ctrl.pos;
+      for (let i=0; i<400; i++) {
+        terrain.update(x,z,40);
+        if (!terrain.pending) break;
+        ui.loading('Approaching the front…',.96);
+        await tick();
+      }
+    }
+  }
   { const [x, , z] = ctrl.pos, q = settlementNear(planet, x, z);     // a game saved in another town starts there
     if (q && q !== homeS && Math.hypot(q.cx - x, q.cz - z) < q.R + 500) { ui.loading(`Building ${q.name}…`, 0.97); enterTown(await towns.ensure(q)); } }
   // ?fly (or ?fly=<model>): straight into the air at the helm of one of the town's ships, for the fun of it
@@ -2767,6 +3101,7 @@ async function start(fresh) {
     if (!running) return;
     requestAnimationFrame(safeFrame);
     const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    if (previewStep >= 0 && !paused && crowd.cast.duels) findPreview();
     const t = clock.now();
     if (!paused && !shot) {
       const input = {
@@ -2808,15 +3143,18 @@ async function start(fresh) {
         stick[0] *= Math.exp(-dt * 2.5); stick[1] *= Math.exp(-dt * 2.5);
         world.carBoxes = null;
         const kp = (keys.has('ArrowDown') ? 1 : 0) - (keys.has('ArrowUp') ? 1 : 0), kr = (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0);
+        const rudder = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
+        const manual = kp || kr || rudder;
         if (docking) { stepDock(dt); ctrl.pos = [flight.pos[0], flight.pos[1] + 2.4, flight.pos[2]]; ctrl.facing = flight.facing; } else {
         // the instructor: flying (not hovering, not on the ground), the stick is put to bring the nose round onto where you're aiming
         let ip = 0, ir = 0, iy = 0; if (!aimDir || flight.onGround) aimDir = flight.fwd.slice();
-        if (!flight.onGround && flight.airspeed > 35 && !kp && !kr) { const S = steerToward(flight, aimDir, true, aimSt, dt); ip = S.pitch; ir = S.roll; iy = S.yaw; }
-        else if (!flight.onGround && !kp && !kr) { const want = Math.atan2(aimDir[0], aimDir[2]), e = Math.atan2(Math.sin(want - flight.facing), Math.cos(want - flight.facing)); iy = Math.max(-1, Math.min(1, e * 2)); }     // (slow, on the lift jets: it turns to face the way you're looking)
-        if (kp || kr) aimDir = flight.fwd.slice();
-        if (kp || kr || flight.onGround || flight.airspeed <= 35) aimSt = {};     // (the instructor picks up from however the ship is flying when it's next in charge)
+        if (!flight.onGround && flight.airspeed > 35 && !manual) { const S = steerToward(flight, aimDir, true, aimSt, dt); ip = S.pitch; ir = S.roll; iy = S.yaw; }
+        else if (!flight.onGround && !manual) { const want = Math.atan2(aimDir[0], aimDir[2]), e = Math.atan2(Math.sin(want - flight.facing), Math.cos(want - flight.facing)); iy = Math.max(-1, Math.min(1, -e * 2)); }     // Positive rudder decreases the heading angle.
+        // A keyboard turn hands its final heading back to the instructor.
+        if (manual || flight.onGround || flight.airspeed <= 35) aimSt = {};     // (the instructor picks up from however the ship is flying when it's next in charge)
         flight.step(dt, { throttle: (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0), pitch: Math.max(-1, Math.min(1, stick[1] + kp + ip)), roll: Math.max(-1, Math.min(1, stick[0] + kr + ir)),
-          yaw: Math.max(-1, Math.min(1, (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0) + iy)), up: keys.has('Space'), down: keys.has('KeyQ'), boost: input.run, brake: keys.has('KeyB'), wind: (w => { const k = 1 - bayShelter(fleet, ...flight.pos); return k >= 1 ? w : w && (Array.isArray(w) ? w.map(v => v * k) : typeof w === 'object' ? Object.fromEntries(Object.entries(w).map(([a, v]) => [a, typeof v === 'number' && a !== 'dir' && a !== 'heading' ? v * k : v])) : w * k); })(weatherAt(planet, t).wind) }); }
+          yaw: Math.max(-1, Math.min(1, rudder + iy)), up: keys.has('Space'), down: keys.has('KeyQ'), boost: input.run, brake: keys.has('KeyB'), wind: (w => { const k = 1 - bayShelter(fleet, ...flight.pos); return k >= 1 ? w : w && (Array.isArray(w) ? w.map(v => v * k) : typeof w === 'object' ? Object.fromEntries(Object.entries(w).map(([a, v]) => [a, typeof v === 'number' && a !== 'dir' && a !== 'heading' ? v * k : v])) : w * k); })(weatherAt(planet, t).wind) });
+        if (manual) aimDir=flight.fwd.slice(); }
         ctrl.pos = [flight.pos[0], flight.pos[1] + 2.4, flight.pos[2]]; ctrl.facing = flight.facing; ctrl.speed = 0;
         afterFlight(dt, t);
         if (flight && myCraft && firing) war.fireGuns(myCraft, dt);
@@ -2830,7 +3168,7 @@ async function start(fresh) {
         for (let sub = 0, n = Math.ceil(dt / (1 / 120)); sub < n; sub++) ride.step(dt / n, { fwd: input.fwd, right: input.right, boost: input.run, up: keys.has('Space'), down: keys.has('KeyQ') });
         ctrl.pos = ride.pos.slice(); ctrl.facing = ride.facing; ctrl.speed = Math.abs(ride.speed);
         afterRide(dt);
-        if (ride) cam.yaw += Math.atan2(Math.sin(ride.facing - cam.yaw), Math.cos(ride.facing - cam.yaw)) * Math.min(1, dt * (ride.speed > 2 ? 2.5 : 0));   // the camera swings in behind
+        if (ride && !driver.active(ride)) cam.yaw += Math.atan2(Math.sin(ride.facing - cam.yaw), Math.cos(ride.facing - cam.yaw)) * Math.min(1, dt * (ride.speed > 2 ? 2.5 : 0));   // the camera swings in behind
       } else if (tankV) {
         // in your tank: you drive it, the turret follows where you look, the gun fires with the left button, the machine gun with Space
         world.carBoxes = null;
@@ -2912,6 +3250,9 @@ async function start(fresh) {
       origin[0] = Math.round(ctrl.pos[0]); origin[2] = Math.round(ctrl.pos[2]);
       root.position.set(-origin[0], -origin[1], -origin[2]);
     }
+    if(driver.enabled && !driver.active(ride || tankV))driver.leave(cam);
+    const inside = !shot && driver.active(ride || tankV) && !scoped();
+    document.body.classList.toggle('driving',inside);
     const rp = toRender(...ctrl.pos);
     avatar.object.position.set(rp[0], rp[1] - (ctrl.grounded && !ctrl.where && ctrl.feel ? ctrl.feel.sink : 0), rp[2]);
     avatar.object.rotation.set(0, ctrl.facing, 0);
@@ -2921,16 +3262,20 @@ async function start(fresh) {
       else avatar.object.position.set(rp[0] - fx * 0.12, rp[1], rp[2] - fz * 0.12);
     }
     const climbPose = ctrl.mode === 'ladder' ? { moving: ctrl.climbing, lean: 0 } : ctrl.mode === 'mantle' || ctrl.mode === 'vault' || ctrl.slide && !avatar.slide ? { moving: true, lean: 0.5 } : null;      // (over something: the body's put by the move, player/moves.js; up a steep slope you walk, slowly)
-    if (ride) { // astride the saddle: the seat is ~0.45 m behind the bike's centre
-      const fx = Math.sin(ride.facing), fz = Math.cos(ride.facing), back = ride.T.seat[0], rx = ride.T.kind === 'bike' ? 0 : -Math.cos(ride.facing) * ride.T.W * 0.22;   // (in a car: the driver's seat, a little to one side)
-      avatar.object.position.set(rp[0] + fx * back + rx, rp[1] + ride.T.seat[1] - 0.5 + Math.sin(ride.pitch) * back, rp[2] + fz * back + (ride.T.kind === 'bike' ? 0 : Math.sin(ride.facing) * ride.T.W * 0.22));
-      avatar.object.rotation.set(0, ride.facing, 0);
-    }
     avatar.setHeld?.(player.weapon && inventoryOf(player).some(x => x.id === player.weapon) && !ride && !flight && ctrl.mode !== 'seat' ? player.weapon : null);
     { const v = ctrl.vel || [0, 0, 0], a = Math.atan2(v[0], v[2]) - ctrl.facing; avatar.moveDir?.(Math.atan2(Math.sin(a), Math.cos(a))); }
     if ((ctrl.stun || 0) > 0.3 && !(lastStun > 0) && avatar.knockedDown) avatar.knockedDown(ctrl.stun + 0.6); lastStun = ctrl.stun || 0;
     avatar.setProne?.(proneK > 0.5);
-    avatar.update(dt, ride ? 0 : ctrl.speed, ctrl.grounded, ride || dying ? null : climbPose, ride ? 'sit' : ctrl.mode === 'seat' ? ctrl.seat.pose : ctrl.swimming ? 'swim' : ctrl.stun > 0 && ctrl.grounded && !avatar.knockedDown ? 'lie' : null);
+    if(!paused && !flight && !ride && ctrl.mode==='walk' && ctrl.grounded && !ctrl.swimming && ctrl.speed>.55) {
+      strideDistance+=dt*ctrl.speed;
+      if(strideDistance>Math.min(1.42,.56+ctrl.speed*.131)){
+        strideDistance=0;
+        const [u,v]=s?.toLocal(ctrl.pos[0],ctrl.pos[2]) || [Infinity,Infinity];
+        sound.step(null,ringHere()?'metal':Math.hypot(u,v)<(s?.R||0)?'stone':'soil',ctrl.speed);
+      }
+    } else strideDistance=0;
+    avatar.update(paused ? 0 : dt, ride ? 0 : ctrl.speed, ctrl.grounded, ride || dying ? null : climbPose, ride ? 'sit' : ctrl.mode === 'seat' ? ctrl.seat.pose : ctrl.swimming ? 'swim' : ctrl.stun > 0 && ctrl.grounded && !avatar.knockedDown ? 'lie' : null);
+    if (ride?.T.kind === 'bike') rideBike(avatar.rig, ride.T, ride, toRender(...ride.pos));
     avatar.object.visible = !flight && !(ride && ride.T.kind !== 'bike');     // (inside a ship, car, van or truck you're out of sight; on a bike you sit on top of it)
     if (ctrl.mode === 'wall') avatar.climb(ctrl.wall.pose(), toRender);
     else if (ctrl.movePose && avatar.climb && !ride && !dying) avatar.climb(ctrl.movePose, toRender);
@@ -2941,6 +3286,7 @@ async function start(fresh) {
     if (ctrl.jumped && !flight && !ride) avatar.jump?.(Math.hypot(ctrl.vel[0], ctrl.vel[2]));      // (the recorded jump: down, off, the legs drawn up)
     if (ctrl.landed > 2.5 && !flight && !ride && performance.now() > landSafeAt) avatar.land?.(ctrl.landed);      // (and down again: the recorded landing, harder the further you fell)
     if (ctrl.landed > 9 && performance.now() > landSafeAt) { const v = ctrl.landed; hurtPlayer(Math.min(120, (v - 8.5) ** 2 * 0.9), v > 22 ? 'a long fall' : 'a hard landing'); ctrl.stun = Math.max(ctrl.stun || 0, Math.min(2.2, (v - 8) * 0.12)); ctrl.landed = 0; }
+    const footImpact = !ride && !flight && performance.now() > landSafeAt ? ctrl.landed : 0;
     ctrl.frame();      // (what the steps since the last frame did, read: cleared for the next's)
     if (ctrl.slipped) { ctrl.slipped = false; ui.toast('Your grip goes.', 'bad', 3000); }
     voyageTick();
@@ -2953,7 +3299,7 @@ async function start(fresh) {
     // the ship you're flying, wherever it came from (your own, or one issued for a sortie or a drop that isn't parked anywhere)
     const flown = sh => { const agl = flight.altitude(), dk = docking && (docking.settle || docking.s > docking.sIn - 40);
         return { id: sh.id, model: sh.model, c: toRender(...flight.pos), facing: flight.facing, pitch: flight.pitch, roll: flight.roll, colour: sh.colour, rampDown: false, msl: myCraft && myCraft.model === sh.model ? myCraft.missiles : null,
-          gear: flight.onGround || dk || (agl < 45 && flight.airspeed < 40) || (flight.vtol && flight.hover > 0.25 && agl < 90) ? 1 : 0, thrust: flight.throttle * (keys.has('ShiftLeft') && flight.throttle > 0.95 ? 1.7 : 1), hover: flight.hover, heat: heatOf(myCraft), vac: vacOf(flight.pos[1]), ground: agl, landed: flight.onGround }; };
+          gear: flight.onGround || dk || (agl < 45 && flight.airspeed < 40) || (flight.vtol && flight.hover > 0.25 && agl < 90) ? 1 : 0, thrust: Math.max(0,flight.delivered) * (keys.has('ShiftLeft') && flight.throttle > 0.95 ? 1.7 : 1), hover: flight.hover, heat: heatOf(myCraft), vac: vacOf(flight.pos[1]), ground: agl, landed: flight.onGround }; };
     const shipList = ships.filter(sh => !sh.fleet).map(sh => {
       if (flight && flight.ship.id === sh.id) return flown(sh);
       if (sh.flying) return null;
@@ -2974,20 +3320,58 @@ async function start(fresh) {
     cityTraffic.life.now = t;      // (sim/roadlife.js: every car's wait is read as of this frame's clock)
     const traffic = trafficNear(planet, s, t, ctrl.pos[0], ctrl.pos[2], 1400, cityTraffic.life.delayOf);
     stepCrashes(dt, t, wx0 => wx0, traffic); lastTraffic = traffic;
-    vehView.update(traffic.filter(v => !trafficGone.has(v.id)).map(v => ({ ...v, pos: toRender(...v.pos) })).concat(vehicles.filter(v => !wrecks.get(v.id)?.hits?.length && !(wrecks.get(v.id)?.burnt > 0) && (!ride || v.id !== ride.v.id) && Math.abs(v.pos[0] - ctrl.pos[0]) < 400 && Math.abs(v.pos[2] - ctrl.pos[2]) < 400).map(v => ({ ...v, pos: toRender(...v.pos) }))
-      .concat(ride && !(wrecks.get(ride.v.id)?.hits?.length) ? [{ type: ride.v.type, pos: toRender(...ride.pos), facing: ride.facing, pitch: ride.pitch, roll: ride.roll, colour: ride.v.colour }] : [])));
+    const visibleVehicles = traffic.filter(v => !trafficGone.has(v.id)).map(v => ({ ...v, pos: toRender(...v.pos) }));
+    for (const v of vehicles) {
+      if (ride?.v.id === v.id || Math.abs(v.pos[0] - ctrl.pos[0]) >= 400 || Math.abs(v.pos[2] - ctrl.pos[2]) >= 400) continue;
+      const damage = wrecks.get(v.id);
+      if (!damage?.hits?.length && !(damage?.burnt > 0)) visibleVehicles.push({ ...v, pos: toRender(...v.pos) });
+    }
+    if (ride && !inside) {
+      const damage = wrecks.get(ride.v.id);
+      visibleVehicles.push({
+        type: ride.v.type, colour: ride.v.colour, pos: toRender(...ride.pos),
+        facing: ride.facing, pitch: ride.pitch, roll: ride.roll,
+        speed: ride.speed, steer: ride.steer, air: ride.air || ride.v.fly,
+        damaged: !!damage?.hits?.length || damage?.burnt > 0, dead: ride.dead,
+      });
+    }
+    vehView.update(visibleVehicles, paused ? 0 : dt);
     avatar.setOpacity?.(Math.min(1, Math.max(0, (cam.cur - 0.6) / 0.9)));
     // aboard a wreck, in from its mouth: the sun's off you, and the lamp you carry lights you and what's close
     { const D = tiltIn?.dk, depth = D ? Math.max(0, Math.min(1, (D.ship(ctrl.pos)[0] * -1 + (D.place[0] - 6)) / 26)) : 0; avatar.setShade?.(1 - 0.93 * depth);
       headLamp.intensity = 7 * depth; if (depth > 0) headLamp.position.set(...toRender(ctrl.pos[0] - Math.sin(cam.yaw) * 1.4, ctrl.pos[1] + 2.1, ctrl.pos[2] - Math.cos(cam.yaw) * 1.4)); }
     // residents (ACTIVE tier): positions are a pure function of time
+    if (brawl) {
+      const elapsed = Math.min(3, Math.max(0, t - brawl.last));
+      for (const id of [brawl.a, brawl.b, ...watching.keys()]) {
+        residents.lag.set(id, Math.min(30, (residents.lag.get(id) || 0) + elapsed + dt * 0.3));
+      }
+    }
+    for (const id of rejoining.keys()) residents.lag.set(id, Math.min(30, (residents.lag.get(id) || 0) + dt * 1.3));
+    for (const [id, action] of acting) if (action.pos && !rejoining.has(id))
+      residents.lag.set(id, Math.min(30, (residents.lag.get(id) || 0) + dt * 1.3));
     agents = residents.agents(t, dt, ctrl.pos, world);
+    if ((agents.length || previewStep >= 0) && !flight && !crowd.cast.loading) crowd.cast.prepare(avatar.streetClips);
     for (const a of agents) {           // knocked down: on the ground, dazed, where they fell until they get up (and then they get up off it)
       const dn = isDown(store, a.id, t) && downAt.get(a.id);
       if (dn) { a.pos = dn.pos.slice(); a.facing = dn.facing; a.pose = 'lie'; a.moving = false; a.activity = 'hurt, on the ground'; a.clip = { id: 'dazed', t: t - (dn.t0 ??= t) }; }
       else if (downAt.has(a.id) && !isDown(store, a.id, t)) { const d = downAt.get(a.id); if (d.t0 != null) acting.set(a.id, { id: 'get_up', from: 1.6, rate: 1.3, t0: t, until: t + 5 / 1.3, pos: d.pos.slice(), facing: d.facing }); downAt.delete(a.id); }
     }
     actPeople(t, dt);
+    const chatting=conversations(agents,t,fleeing);
+    if (!flight && !paused && !dying) voices.nearby(chatting,agents,ctrl.pos,t,ride,()=>streetTopic(t),
+      (speaker,text)=>ui.toast('<b>'+esc(speaker.person.given)+'</b> &nbsp; '+esc(text),'',3900));
+    if (!ride && !flight && !dying) for (const agent of agents) {
+      if (agent.bKey || agent.duel || agent.clip || agent.watching || agent.glance != null || agent.pose === 'lie' || agent.pose === 'sit') continue;
+      const dx = ctrl.pos[0] - agent.pos[0], dz = ctrl.pos[2] - agent.pos[2], range = Math.hypot(dx, dz);
+      if (range > 3.6 || Math.abs(agent.pos[1] - ctrl.pos[1]) > 1 || range < 0.35) continue;
+      const relative = Math.atan2(dx, dz) - agent.facing;
+      const turn = Math.atan2(Math.sin(relative), Math.cos(relative));
+      if (Math.abs(turn) > 1.45 || !clearShot(agent.pos, ctrl.pos)) continue;
+      const beat = Math.sin(t * 1.68 + crowd.look(agent.id).phase);
+      const attention = THREE.MathUtils.smoothstep(beat, -0.28, 0.66) * (1 - THREE.MathUtils.smoothstep(range, 2.1, 3.6));
+      agent.glance = THREE.MathUtils.clamp(turn, -0.78, 0.78) * attention;
+    }
     for (const a of agents) {          // bystanders running from gunfire: away from you, then back to their day
       const fl = fleeing.get(a.id); if (!fl) continue;
       if (fl.until < t || a.pose === 'lie') { fleeing.delete(a.id); continue; }
@@ -3061,10 +3445,12 @@ async function start(fresh) {
       }
     }
     // (from the very list the vehicles were drawn from this frame: asked again here, after a car held at a light has had its wait added to, they'd sit a frame's worth off it and shake)
-    const riders = traffic.filter(v => !v.parked && !trafficGone.has(v.id) && (v.pos[0] - ctrl.pos[0]) ** 2 + (v.pos[2] - ctrl.pos[2]) ** 2 < 160 * 160).map(v => {   // the riders of passing traffic (seated, a little behind the bike's centre); a car wrecked or taken has no one driving it on
-      const fx = Math.sin(v.facing), fz = Math.cos(v.facing);
-      const T = typeOf(v); return { id: v.id, age: 30, pose: 'sit', moving: false, facing: v.facing, pos: toRender(v.pos[0] + fx * T.seat[0], v.pos[1] + T.seat[1] - 0.5, v.pos[2] + fz * T.seat[0]) };
-    });
+    // Only open bikes expose their rider. Sample the same pose used for traffic this frame.
+    const riders = traffic.filter(v => typeOf(v).kind === 'bike' && !v.parked && !trafficGone.has(v.id) &&
+      (v.pos[0] - ctrl.pos[0]) ** 2 + (v.pos[2] - ctrl.pos[2]) ** 2 < 160 * 160).map(v => ({
+      id: v.id, age: 30, pose: 'sit', moving: false, facing: v.facing,
+      bike: typeOf(v), motion: v, pos: toRender(...v.pos)
+    }));
     // and its driver got out: standing by what's left of it (unless there's nothing left of it, or them)
     for (const id of trafficGone) { if (!id.startsWith('tr:') || goneAtBoot.has(id)) continue; const seen = outSince.get(id) ?? outSince.set(id, t).get(id); if (t - seen > 300) continue; const D = wrecks.get(id);      // (a few minutes by it, then they've gone off to sort it out)
       if (!D?.pos || D.exploded || Math.abs(D.pos[0] - ctrl.pos[0]) > 160 || Math.abs(D.pos[2] - ctrl.pos[2]) > 160) continue;
@@ -3108,23 +3494,54 @@ async function start(fresh) {
       for (const [, C, b, m, i, a] of near.slice(0, 46)) { const w = b2w(b, a.x, a.y, a.z); deckCrew.push({ id: `crew:${C.model}:${i}`, w, pos: toRender(...w), facing: toWorldDir(b, a.f), pose: a.pose, moving: a.moving, age: 30, uniform: BRASS.has(m.role), crew: JERSEY[m.role] || null }); }
       if (!flight && !ride) for (const a of deckCrew) if (a.pose === 'stand' && Math.abs(a.w[0] - ctrl.pos[0]) < 4 && Math.abs(a.w[2] - ctrl.pos[2]) < 4 && Math.abs(a.w[1] - ctrl.pos[1]) < 2.5) world.bodies.push(a.w); }
     window.__deckCrew = deckCrew;
-    crowd.update(ringPeople.concat(shipFolk, deckCrew, agents.filter(a => !burntAt(a.pos[0], a.pos[2]) && !lostAt(a.pos)).map(a => ({ ...a, pos: toRender(...a.pos), uniform: !!(a.person.job && pop.jobById.get(a.person.job).security), crew: pop.gangOf?.(a.person.id)?.colour || null })).concat(riders, walkers.map(w => ({ ...w, pos: toRender(...w.pos) })), (mayhem ? mayhem.crowd() : []).map(w => ({ ...w, pos: toRender(...w.pos) })))), dt);
+    for(const a of agents) {
+      a.speech=voices.motion(a.id);
+      if(dialogue?.id!==a.id || a.clip || a.duel || a.bKey || a.pose==='sit' || a.pose==='lie') continue;
+      dialogue.dt=dt;
+      dialogue.elapsed+=dt;
+      a.dialogue=dialogue;
+      a.moving=false;
+      a.pos=dialogue.pos.slice();
+      a.facing=Math.atan2(ctrl.pos[0]-a.pos[0],ctrl.pos[2]-a.pos[2]);
+      a.glance=.055;
+      a.exchange=null;
+    }
+    crowd.update(ringPeople.concat(shipFolk, deckCrew, agents.filter(a => !burntAt(a.pos[0], a.pos[2]) && !lostAt(a.pos)).map(a => ({ ...a, pos: toRender(...a.pos), uniform: !!(a.person.job && pop.jobById.get(a.person.job).security), crew: pop.gangOf?.(a.person.id)?.colour || null })).concat(riders, walkers.map(w => ({ ...w, pos: toRender(...w.pos) })), (mayhem ? mayhem.crowd() : []).map(w => ({ ...w, pos: toRender(...w.pos) })))), paused ? 0 : dt, camera.position);
+    if (!flight && !ride && !paused && ctrl.mode === 'walk' && avatar.rig) crowd.cast.avoidPlayer(avatar);
+    if (!paused && !dying && !flight && !ride && scrap?.pending && t - scrap.swing >= 0.17 && t - scrap.swing <= 0.75) {
+      const landed = scrap.touch ? scrap.touch(avatar.object) : t - scrap.swing >= 0.42;
+      if (landed && Math.hypot(...ctrl.pos.map((v, i) => v - scrap.pos[i])) < 1.32 && clearShot(scrap.pos, ctrl.pos)) {
+        scrap.pending = false;
+        impactFeedback(scrap.pos, 0.83);
+        hurtPlayer(5 + Math.random() * 7, `a punch from ${scrap.name}`, scrap.pos);
+      }
+    }
     const inUse = [...residents.doorsInUse(agents)].filter(k => { const [bk, id] = k.split('#'); return !store.getDelta(doorKey(bk, id))?.held; });
     if (warDoors.size) { const now = clock.now(); for (const [k, till] of warDoors) if (till < now) warDoors.delete(k); else inUse.push(k); }
     doorView.transient = new Set(inUse.map(k => doorIndex.get(k)).filter(i => i !== undefined));
     { const bq = battleTown(), T = bq && bq !== s ? (bq === homeS ? homeTown : towns.full.get(bq.key)) : null; if (T?.doorView && T.doorView !== doorView) { T.doorView.transient = new Set([...warDoors.keys()].map(k => T.doorIndex.get(k)).filter(i => i !== undefined)); T.doorView.update(dt); } }      // (and the doors of a town fought in that you're not in)
-    if (!shot && flight && cockpitView) { // the pilot's eye, looking out of the windscreen
+    if (inside) {
+      shipView.cock=null;
+      driver.update(paused ? 0 : dt,ride || tankV,cam,camera,toRender);
+    } else if (!shot && flight && cockpitView) { // the pilot's eye, looking out of the windscreen
       // the eye is fixed in the ship, turned with it: bank and the world tilts, the cockpit stays put round you
       const L = flight.L, a = flight.L.seats.find(x => x.kind === 'pilot'), Q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-flight.pitch, flight.facing, flight.roll, 'YXZ'));
       const eye = new THREE.Vector3(a.x - L.W / 2, L.deck + 1.7, a.z - L.D / 2 - 0.45).applyQuaternion(Q), p0 = toRender(flight.pos[0] + eye.x, flight.pos[1] + eye.y, flight.pos[2] + eye.z);
       shipView.cock = { id: flight.ship.id, eye: [a.x, L.deck + 1.7, a.z - 0.45] };
-      { const f = flight, al = f.altitude(), n = (v, w) => String(Math.max(0, Math.round(v))).padStart(w, '0');      // the console's figures: the same as the tape under the screen
-        cockpitReadout([`ALT ${al > 99999 ? n(al / 1000, 4) + 'k' : n(al, 5)}`, `SPD ${n(f.airspeed * 3.6, 4)}`, `HDG ${n(((f.facing * 57.2958) % 360 + 360) % 360, 3)}`, `THR ${f.throttle < -0.01 ? 'R' + n(-f.throttle * 100, 2) : n(f.throttle * 100, 3)}`, `LIFT ${n(f.hover * 100, 3)}`]); }      // (render/ships.js: the hull cut away ahead of you, a windscreen in its place)
+      cockpitReadout(flight);
       camera.position.set(...p0); camera.quaternion.copy(Q).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI)).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.08)); camera.updateMatrixWorld();
     } else if (!shot) {
       shipView.cock = null;
       // driving, the camera rides on its own softer springs: you see the car move over a bump, not the whole world
-      if (ride) { const gap = ctrl.pos[1] - (rideCamY ?? ctrl.pos[1]); rideCamY = Math.abs(gap) > 4 ? ctrl.pos[1] : (rideCamY ?? ctrl.pos[1]) + gap * Math.min(1, dt * 7); cam.update(dt, [ctrl.pos[0], rideCamY, ctrl.pos[2]], toRender); }
+      if (ride) {
+        const gap=ctrl.pos[1]-(rideCamY ?? ctrl.pos[1]);
+        rideCamY=Math.abs(gap)>4 ? ctrl.pos[1] : (rideCamY ?? ctrl.pos[1])+gap*(1-Math.exp(-dt*7));
+        const saved=cam.dist, speed=THREE.MathUtils.smoothstep(Math.abs(ride.speed),1,32);
+        cam.dist=Math.max(saved,ride.T.L*1.38)+speed*1.85;
+        const lead=ride.yawRate*speed*1.5;
+        cam.update(dt,[ctrl.pos[0]+lead*Math.cos(ride.facing),rideCamY+.14*speed,ctrl.pos[2]-lead*Math.sin(ride.facing)],toRender);
+        cam.dist=saved;
+      }
       else { rideCamY = null;
         if (tankV) { const d0 = cam.dist; cam.dist = 11; cam.update(dt, [tankV.pos[0], tankV.pos[1] + 1.3, tankV.pos[2]], toRender); cam.dist = d0; }
         else cam.map = tiltIn ? tiltIn.dk.toLevel : null, cam.update(dt, crouchK > 0.01 || proneK > 0.01 ? [ctrl.pos[0], ctrl.pos[1] - 0.5 * crouchK - 1.15 * proneK, ctrl.pos[2]] : ctrl.pos, toRender);
@@ -3141,7 +3558,10 @@ async function start(fresh) {
         camera.updateMatrixWorld(); _rm.multiplyMatrices(ringBend, camera.matrixWorld).decompose(camera.position, camera.quaternion, _rs); camera.updateMatrixWorld();
         avatar.object.updateMatrix(); _rm.multiplyMatrices(ringBend, avatar.object.matrix).decompose(avatar.object.position, avatar.object.quaternion, avatar.object.scale);
       } }
-    { const hide = !!tankV || scoped(); if (hide && avatar.object.visible) { avatar.object.visible = false; hidAvatar = true; } else if (!hide && hidAvatar) { avatar.object.visible = true; hidAvatar = false; } }      // (in the tank, or your eye at the sight: you're not in your own view)
+    // The avatar's materials cache opacity. Hide attached gear too if a wall
+    // pushes the camera into the helmet. Normal visibility resets each frame.
+    if (inside || tankV || scoped() || (!flight && !ride && cam.cur <= .62)) avatar.object.visible=false;
+    if(dialogue && paused) frameSpeaker();
     war.step(dt, !!myCraft); combatView.update(war, toRender); drawMarkers();
     strikeTick(dt);
     { const nat = townSociety(planet, s)?.nation; front.step(dt, player.soldier ? nationsOf(planet)[player.soldier.nation] || nat : nat, flight ? flight.pos : ctrl.pos);
@@ -3183,16 +3603,19 @@ async function start(fresh) {
       const you = { pos: ctrl.pos, side, alive: player.hp > 0, tank: tankV, low: Math.max(crouchK, proneK * 1.6), speed: ctrl.speed, yaw: cam.yaw };
       gunTick();
       if (battle && infantry.F) battleTick(dt, side, near); else battle = null;
-      if (infantry.F && (!battle || battle.over) && !groundRun?.endAt) { const R = battleRec(infantry.F); if (R && clock.now() >= R.battle.t && R.battle.n !== battleN) { battleStart(infantry.F); if (near) ui.toast(`<b>They're coming again.</b> A new battle for the ${esc(infantry.F.b.name)} line.`, 'bad', 8000); } }      // (the lull's over: the next battle for the same ground begins)
-      infantry.step(dt, near ? you : null); armor.step(dt, near ? you : null);
+      if ((!infantry.assault || infantry.assault.campaign) && infantry.F && (!battle || battle.over) && !groundRun?.endAt) { const R = battleRec(infantry.F); if (R && clock.now() >= R.battle.t && R.battle.n !== battleN) { battleStart(infantry.F); if (near) ui.toast(`<b>They're coming again.</b> A new battle for the ${esc(infantry.F.b.name)} line.`, 'bad', 8000); } }      // (the lull's over: the next battle for the same ground begins)
+      infantry.step(dt, near ? you : null); if(!infantry.assault || infantry.assault.campaign) armor.step(dt, near ? you : null);
       if (infantryView.group.visible !== near) { infantryView.group.visible = near; if (infantryView.line) infantryView.line.visible = near; if (armorView.group) armorView.group.visible = near; }
-      if (near) { if (infantryView.line) infantryView.line.visible = true; infantryView.update(infantry, dt, t); armorView.hide = tankV && scoped() ? tankV.id : null; armorView.update(armor, dt, ctrl.pos); }
+      if (near) { if (infantryView.line) infantryView.line.visible = true; infantryView.update(infantry, dt, t); armorView.hide = tankV && (inside || scoped()) ? tankV.id : null; armorView.update(armor, dt, ctrl.pos); }
       if (tankV && (tankV.dead || !infantry.F)) { const V = tankV; leaveTank(); if (V.dead) { hurtPlayer(35, 'your tank brewing up'); chud.log(`Your ${V.T.name} is knocked out: you bail out`, 'bad'); } }
       if (infantry.F && near || armor.rounds.length || armor.events.length) armorFx(dt);
       if (infantry.F && Math.random() < dt * 14) for (const P of infantry.props) if (P.kind === 'fire' && Math.hypot(P.pos[0] - ctrl.pos[0], P.pos[2] - ctrl.pos[2]) < 900) { fx.flame(P.pos, P.size); if (Math.random() < 0.5) fx.smoke([P.pos[0], P.pos[1] + P.size, P.pos[2]], P.size * 3, [2, 1], 0.05, 0.45); }
       if (groundRun?.endAt && clock.now() >= groundRun.endAt) { groundEnd(); battle = null; sortieHud.classList.add('hidden'); }
       for (const e of infantry.drain()) { if (!near) continue;
-        if (e.type === 'line' && !groundRun) ui.toast(`<b>The line.</b> Sandbags and wire where ${esc(e.F.a.name)} meets ${esc(e.F.b.name)}: soldiers of both sides, three objectives on the border.`, 'bad', 9000);
+        if(e.type==='swing') sound.swing(e.p,e.weapon);
+        if(e.type==='contact') sound.contact(e.p,.78,e.down,e.weapon);
+        if (e.type === 'line' && infantry.assault && !infantry.assault.campaign) ui.toast('<b>Street assault</b> · Blue advances against red at the central barricades.','',4500);
+        if (e.type === 'line' && !groundRun && !infantry.assault) ui.toast(`<b>The line.</b> Sandbags and wire where ${esc(e.F.a.name)} meets ${esc(e.F.b.name)}: soldiers of both sides, three objectives on the border.`, 'bad', 9000);
         if (e.type === 'taken') { ui.toast(`<b>${e.O.name} objective taken.</b>${e.you && side ? ' You were on it.' : ''}`, '', 5000); if (groundRun && side && infantry.obj.every(O => O.owner === 'ours')) { groundRun.won = true; groundRun.endAt = clock.now() + 5; ui.toast('<b>All three objectives are ours.</b> The line here is taken.', '', 8000); }
           if (e.you && side) { if (groundRun) groundRun.taken++; const pay = 200 + 50 * player.soldier.rank; player.credits = (player.credits ?? 0) + pay; store.touchPlayer(); ui.toast(`A bonus for the objective: <b>${pay} cr</b>.`, '', 4000); } }
         if (e.type === 'lost') ui.toast(`<b>${e.O.name} objective lost</b> to ${esc(infantry.F.b.name)}.`, 'bad', 5000);
@@ -3206,7 +3629,7 @@ async function start(fresh) {
       if (infantry.F) {
         // what you hear of it: every shot from where it was fired (the nearest few each moment), the snap of the ones that come close
         for (const S of infantry.shots) { if (S.n <= lastHeard) continue; lastHeard = Math.max(lastHeard, S.n); if (infantry.town) try { shotGlass(S.from, S.to); } catch (e) { console.warn(e); }
-          const d = Math.hypot(S.from[0] - ctrl.pos[0], S.from[2] - ctrl.pos[2]); if (d < 260 && (shotsHeard += 1) < 14) sound.shot(S.from);
+          const d = Math.hypot(S.from[0] - ctrl.pos[0], S.from[2] - ctrl.pos[2]); if (d < 260 && (shotsHeard += 1) < 14) sound.shot(S.from,{id:S.weapon||(S.mg?'heavy':'rifle')});
           const ax = S.to[0] - S.from[0], az = S.to[2] - S.from[2], L = Math.hypot(ax, az) || 1, f = Math.max(0, Math.min(1.15, ((ctrl.pos[0] - S.from[0]) * ax + (ctrl.pos[2] - S.from[2]) * az) / (L * L))), off = Math.hypot(S.from[0] + ax * f - ctrl.pos[0], S.from[2] + az * f - ctrl.pos[2]);
           if (S.stop && Math.hypot(S.to[0] - ctrl.pos[0], S.to[2] - ctrl.pos[2]) < 120) fx.dust(S.to, 3, [0.6, 0.55, 0.45]);      // (the round into what was in its way: a puff off it)
           if (!S.hit && off < 3 && d > 4) { sound.crack([S.from[0] + ax * f, 0, S.from[2] + az * f]); infantry.felt(0.05); fx.shake = Math.max(fx.shake, 0.08); } }
@@ -3271,9 +3694,22 @@ async function start(fresh) {
     { const alt = ctrl.pos[1] - altRef; terrainFar.value.set(8000, 15700, alt > 2500 ? alt : 0); { const fadeOn = alt > 2500, tm = terrain.material; if (tm.transparent !== fadeOn) { tm.transparent = fadeOn; tm.needsUpdate = true; root.traverse(o => { if (o.userData.land) o.renderOrder = fadeOn ? -1 : 6; }); } } inSpace = alt > 45000; root.visible = !inSpace; sea.visible = alt < 7000 && !cloudW; if (weatherView.clouds) weatherView.clouds.visible = alt < 22000;
       globeView.update(dt, ctrl.pos[0], ctrl.pos[2], rp[0], rp[2], alt, skyState.dir, camera, origin[1]);
       const far = alt > 2500 ? Math.max(60000, globeOf(planet).R * 2.4 + alt * 3) : 60000; if (camera.far !== far) { camera.far = far; camera.updateProjectionMatrix(); } sky.stars.scale.setScalar(far > 60000 ? far * 0.92 / 40000 : 1); }
-    weatherView.update(dt, wx, skyState, camera, origin, !!world.locate(...ctrl.pos)?.room && !(flight && !cockpitView));   // under a roof: no rain
+    let underRock = false;
+    if (planet.frontier && !inSpace && !cloudW && ctrl.pos[1]-altRef<600) {
+      const [x,y,z] = ctrl.pos;
+      sitesNear(planet,x,z,0,site=>{
+        if (site.kind !== 'gallery') return;
+        const rock = stoneAt(site,x,z);
+        if (rock && y<rock.ceiling) {
+          underRock = true;
+          const depth = THREE.MathUtils.smoothstep(90-Math.abs(rock.u),0,31);
+          sky.ambient.intensity *= 1-.5*depth;
+        }
+      });
+    }
+    weatherView.update(dt, wx, skyState, camera, origin, underRock || !!world.locate(...ctrl.pos)?.room && !(flight && !cockpitView));   // under a roof: no rain
     sea.update(dt, camera, origin, wx.wind); terrainTime.value += dt; terrainWind.value.set(wx.wind[0], wx.wind[1]);
-    prints.update(dt, ctrl, wx.wind);
+    prints.update(dt, ctrl, wx.wind, !ride && !flight && !dying && proneK < 0.5 ? avatar : null, footImpact);
     if (player.waypoint) {
       const wp = player.waypoint, d = Math.hypot(wp.x - ctrl.pos[0], wp.z - ctrl.pos[2]);
       if (d < 6) { ui.toast(`You've arrived: ${esc(wp.label)}.`); player.waypoint = null; store.touchPlayer(); beam.visible = false; }
@@ -3290,16 +3726,19 @@ async function start(fresh) {
     if (!paused) {
       const di = nearestDoor(), lad = nearLadder();
       const ua = forceHold === 0 && ctrl.mode === 'walk' && !lad ? usableAhead() : null;
+      const shopPrompt=shop.update(!ride&&!flight&&ctrl.mode==='walk'?world.locate(...ctrl.pos):null,clock.now(),cam,ctrl.pos,ua);
+      if(goods)goods.group.visible=!shop.displaying;
       const nv = !ride && !ua && hotwire === 0 ? nearVehicle() : null;
       const rpn = !ride && !flight && !ua ? nearRamp() : null;
-      if (flight) {
+      if(shopPrompt)ui.showPrompt(shopPrompt);
+      else if (flight) {
         const why = flight.onGround ? flight.landingProblem() : null, f = flight;
-        ui.showPrompt(`<span class="fltape"><b>${Math.round(f.airspeed * 3.6)}</b> km/h · <b>${f.altitude() > 20000 ? `${Math.round(f.altitude() / 1000).toLocaleString()}</b> km` : `${Math.round(f.altitude())}</b> m`} · ${f.vel[1] >= 0 ? '↑' : '↓'}${Math.abs(f.vel[1]).toFixed(1)} m/s · thr <b>${f.throttle < -0.01 ? 'REV ' + Math.round(-f.throttle * 100) : Math.round(f.throttle * 100)}%</b>${f.hover > 0.05 ? ` · lift ${Math.round(f.hover * 100)}%` : ''} · α ${(f.aoa * 57.3).toFixed(0)}° · ${f.gload.toFixed(1)} g${f.assist ? '' : ' · <b class="late">ASSIST OFF</b>'}${myCraft ? ` · hull <b class="${myCraft.hp / myCraft.maxHp < 0.35 ? 'late' : ''}">${Math.max(0, Math.round(myCraft.hp / myCraft.maxHp * 100))}%</b>${myCraft.guns ? ` · msl ${myCraft.missiles} · flares ${myCraft.flares}` : ''}` : ''}${war.missiles.some(m => m.target === myCraft) ? ' · <b class="late">MISSILE</b>' : ''}${f.stalled ? ' · <b class="late">STALL</b>' : Math.abs(f.aoa) > 0.22 && !f.onGround && f.airspeed > f.vs * 0.45 ? ' · <b class="warnc">stall warning</b>' : ''}</span>
+        ui.showPrompt(`<span class="fltape${cockpitView?' cockpit':''}"><b>${Math.round(f.airspeed * 3.6)}</b> km/h · <b>${f.altitude() > 20000 ? `${Math.round(f.altitude() / 1000).toLocaleString()}</b> km` : `${Math.round(f.altitude())}</b> m`} · ${f.vel[1] >= 0 ? '↑' : '↓'}${Math.abs(f.vel[1]).toFixed(1)} m/s · thr <b>${f.throttle < -0.01 ? 'REV ' + Math.round(-f.throttle * 100) : Math.round(f.throttle * 100)}%</b>${f.hover > 0.05 ? ` · lift ${Math.round(f.hover * 100)}%` : ''} · α ${(f.aoa * 57.3).toFixed(0)}° · ${f.gload.toFixed(1)} g${f.assist ? '' : ' · <b class="late">ASSIST OFF</b>'}${myCraft ? ` · hull <b class="${myCraft.hp / myCraft.maxHp < 0.35 ? 'late' : ''}">${Math.max(0, Math.round(myCraft.hp / myCraft.maxHp * 100))}%</b>${myCraft.guns ? ` · msl ${myCraft.missiles} · flares ${myCraft.flares}` : ''}` : ''}${war.missiles.some(m => m.target === myCraft) ? ' · <b class="late">MISSILE</b>' : ''}${f.stalled ? ' · <b class="late">STALL</b>' : Math.abs(f.aoa) > 0.22 && !f.onGround && f.airspeed > f.vs * 0.45 ? ' · <b class="warnc">stall warning</b>' : ''}</span>
           <small>${f.onGround && why ? `can't land: ${why}` : ''}${docking ? ` · docking with the ${esc(docking.C.name)}` : (() => { const q = !f.onGround && dockTarget(); return q ? ` · <kbd>E</kbd> dock with the ${esc(q.C.name)}` : ''; })()}</small>`);
       }
       else if (rampHold > 0) {}
       else if (rpn) ui.showPrompt(shipIsYours(rpn.sh, player) ? `<kbd>E</kbd> ${rpn.down ? 'Raise' : 'Lower'} the ramp — the ${esc(rpn.sh.name)}` : rpn.down ? `The ${esc(rpn.sh.name)} · ${esc(rpn.sh.ownerName)}${rpn.sh.forSale ? ` · for sale, ${PRICES[rpn.sh.model]} cr` : ''}` : `The ${esc(rpn.sh.name)} · ramp locked · hold <kbd>F</kbd> force`);
-      else if (ride) { const k = Math.round(Math.abs(ride.speed) * 3.6), L = roadLimit; ui.showPrompt(`<b${L && k > L + 8 ? ' style="color:#ff7a66"' : ''}>${k} km/h</b>${L ? ` <span style="display:inline-block;margin-left:8px;min-width:22px;padding:1px 5px;border:2px solid #e0453a;border-radius:12px;background:#fff;color:#111;font-weight:700;text-align:center">${L}</span>` : ''}`); }
+      else if (ride) { const k = Math.round(Math.abs(ride.speed) * 3.6), L = roadLimit; ui.showPrompt(`<b class="road-speed"${L && k > L + 8 ? ' style="color:#ff7a66"' : ''}>${k} km/h</b>${L ? ` <span style="display:inline-block;margin-left:8px;min-width:22px;padding:1px 5px;border:2px solid #e0453a;border-radius:12px;background:#fff;color:#111;font-weight:700;text-align:center">${L}</span>` : ''}`); }
       else if (hotwire > 0) {}
       else if (onLine() && !tankV && armor.list.some(V => !V.dead && V.side === 'ours' && V.crew === 'ai' && armor.inHull(V, ctrl.pos[0], ctrl.pos[2], 2.2))) { const V = armor.list.find(V => !V.dead && V.side === 'ours' && V.crew === 'ai' && armor.inHull(V, ctrl.pos[0], ctrl.pos[2], 2.2)); ui.showPrompt(`The ${V.T.name} · climb in`); }
       else if (tankV) ui.showPrompt(null);
@@ -3346,6 +3785,8 @@ async function start(fresh) {
     waterTick -= dt; if (waterTick <= 0) { waterTick = 1.5; const [wx0, wz0] = ctrl.pos; let nearW = ctrl.pos[1] < planet.seaLevel + 90; for (const r of [150, 450, 900]) for (let k = 0; k < 8 && !nearW; k++) { const a = k * 0.785; if ((flight ? rawHeight : surfaceHeight)(planet, wx0 + Math.cos(a) * r, wz0 + Math.sin(a) * r) < planet.seaLevel + 1) nearW = true; } sea.waterNear = nearW; }
     // a fight on foot, as you see and hear it (ui/combathud.js, render/sound.js)
     { const line = fighting(), armed = heldRanged() && !flight && !ride && ctrl.mode === 'walk'; sound.listen(ctrl.pos, cam.yaw);
+      if (sound.ctx && !motor && (ride || flight || tankV)) motor=new Motor(sound.ctx,sound.out);
+      motor?.update(paused || docking || ftl ? null : motorState(ride,flight,flight ? cockpitView : inside,tankV));
       const barks = [], aboardB = line && aboardDread() ? strikeView.board.barks : null; if (line && (infantry.F || aboardB)) for (const b of aboardB || infantry.barks) { const M = b.M; if (Math.hypot(M.pos[0] - ctrl.pos[0], M.pos[2] - ctrl.pos[2]) > 70) continue; const v = new THREE.Vector3(...toRender(M.pos[0], M.pos[1] + 2.1, M.pos[2])).project(camera); if (v.z > 1 || Math.abs(v.x) > 1.1 || Math.abs(v.y) > 1.1) continue; barks.push({ x: (v.x + 1) / 2 * innerWidth, y: (1 - v.y) / 2 * innerHeight, text: b.text, side: M.side, life: 2.2 - b.t }); }
       const W = WEAPONS[player.weapon];
       const sc = scoped(); let pip = null;
@@ -3353,6 +3794,11 @@ async function start(fresh) {
       chud.draw({ on: !paused && (line || armed || !!tankV), armed: (armed || !!tankV) && (document.pointerLockElement === renderer.domElement || params.has('auto')), spread: sc ? (W?.spread || 0.02) * 0.08 + bloom * 0.45 : (W?.spread || 0.02) * (1 - 0.65 * aimK) * (ctrl.speed > 2.5 ? 1.6 : 1) + bloom, fov: camera.fov * Math.PI / 180, aiming: aimK > 0.5, hp: player.hp, shield: line ? shield : 0, shieldMax: line ? SHIELD : 0, nades: line && !tankV ? nades : 0, rockets: line && !tankV ? rockets : 0, obj: line ? infantry.obj : null, barks,
         scope: aimK > 0.25 && (armed || tankV) ? { k: Math.max(0, Math.min(1, (aimK - 0.25) / 0.6)), tank: !!tankV, zoom: zoomNow(), breath, holding, gasp: gasp > 0 } : null,
         tank: tankV ? { hp: tankV.hp, maxHp: tankV.maxHp, reload: Math.max(0, Math.min(1, 1 - tankV.reload / tankV.T.reload)), pip, speed: tankV.speed, name: tankV.T.name } : null }, dt); }
+    if (cameraImpulse > 0.001 && !paused && !shot) {
+      camera.translateZ(0.071 * cameraImpulse);
+      camera.translateY(0.026 * cameraImpulse);
+      cameraImpulse *= Math.exp(-dt * 18);
+    }
     if (fx.shake > 0.01) { const k = fx.shake * fx.shake * 0.28, T = performance.now() * 0.05; camera.position.x += Math.sin(T * 1.13) * k; camera.position.y += Math.sin(T * 1.71 + 1) * k; camera.position.z += Math.sin(T * 0.93 + 2) * k; }
     if (!params.has('norefl') && !cloudW) sea.renderReflection(renderer, scene, camera, [ringView.group, fx.group, grass.group, weatherView.rain, crowd.group, vehView.group, rocks.group, faunaView.group, prints.group, flora.group].filter(Boolean));
     renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = (shadowTick++ & 1) === 0 || !!ride || !!flight || ctrl.speed > 3 || !!ringHere();     // (in a ring everything's turning: a map a frame stale shakes everyone in it)     // (every other frame only while nothing near you is moving fast: at speed a stale map shakes the car's own shadows)
@@ -3367,7 +3813,21 @@ async function start(fresh) {
       ftl.render(dt);
       if (ftlOut && ((ftlOut.t += dt) > 1.2 && terrain.pending < 3 && (globeView.finished || globeView.sharp.filter(Boolean).length >= 6 || ftlOut.t > 12) || ftlOut.t > 30)) {
         renderer.compile(scene, camera); ftlPic?.remove(); ftlPic = null; ftl.leave(); ftlOut.out = 0; window.__ftlOut = performance.now(); globeView.rush = -1; paused = false; ui.hush = false; }
-    } else { fogCull(); cullFix(); if ((lightTick++ & 255) === 0) lightPool.adopt(); lightPool.update(camera); renderer.render(scene, camera);
+    } else { fogCull(); cullFix(); if ((lightTick++ & 255) === 0) lightPool.adopt(); lightPool.update(camera);
+      const exterior = inSpace || ringHere() ? 0 : 1;
+      lightStreet(town,camera,sky.state.day ?? 1,exterior);
+      if(!params.has('noprobe')){
+        let place=null;
+        if(!inside && !flight && !tankV && !inSpace){
+          if(ride)place=probePos.set(...toRender(...ride.pos)).addScaledVector(camera.up,ride.T.H*.72);
+          else if(vehView.close || cityTraffic.vehicles.close)place=camera.position;
+        }
+        roadReflections.update(renderer,scene,place,[vehView.group,cityTraffic.group,avatar.object,weatherView.rain,fx.group,grass.group],dt);
+      }
+      const ownWreck=inside && ride && wreckView.items.get(ride.v.id)?.obj;
+      if(ownWreck)ownWreck.visible=false;
+      finish.render(scene,camera,sky.state.day ?? 1,exterior);
+      if(ownWreck)ownWreck.visible=true;
       // out of it: the streaks slow and shorten to points among the stars, and then the world's there in front of you, all at once
       if (ftl) { const O = ftlOut; O.out += dt; ftl.render(dt);
         if (O.out > 0.75 && !O.thud) { O.thud = true; fx.shake = Math.max(fx.shake, 0.9); try { sound.boom(ctrl.pos, 400); } catch { } }
@@ -3376,10 +3836,9 @@ async function start(fresh) {
       if (flight && !docking && !paused && !ftl) hud.draw(flight, myCraft, war, camera, toRender, aimDir, dt); else hud.hide(); }
   }
   ftlPumpOff = true; requestAnimationFrame(safeFrame);
-  window.ORBIS = { get shipsNow() { return ships; }, fleet, fleetClock, aboardOf, voyDests, placed, lighters: () => tenders, berthOf: (m, d = 0) => berthAt(U, m, fleetClock.now() + d), toRender, fromRender, probe, damageBuildings, strikeBuilding, bState, bHoles, ringStructs, ringHouses, vesperStreets, b2w, rebuilding: false, rebuildN: 0, wreckAt: (model, x, z, yaw = 0.4) => { const hk = hulkOf({ ...restPose(model, x, z, yaw, landY, 0.5), t: clock.now() }); hulks.push(hk); return hk; }, get tiltIn() { return tiltIn; }, hulks, shipDamage, shipView, shipDamageState: id => shipDamage.state(id), takeOffForTest: id => takeOff(allShips(clock.now()).find(x => x.id === id)), get terrain() { return terrain; }, vesperStreets, thrustView, crowd, dockTarget, startDock, getDocking: () => docking, capitalView, ringView, vesperB, vesperLift, ringStructs, ringHere, ringStop, meridianLift, get fleet() { return fleet; }, globeView, crossCut, roadView, towns, homeTown, get currentTown() { return currentTown; }, homeS, homeCtx, enterTown, riverFeed, camera, Flight, setFlightForTest: f => { flight = f; }, setRideForTest: r => { ride = r; ctrl.mode = 'ride'; }, vehView, shipView, rocks, prints, flora, wrecks, wreckView, fx, trafficGone, crashRec, get fauna() { return { clear: () => fauna.clear(), spawnTest: (...a) => fauna.spawnTest(...a), sim: fauna, view: faunaView }; }, peopleNearTest: (...a) => peopleNear(...a), get avatar() { return avatar; }, sites: () => siteRooms, get ladders() { return ladders; }, store, planet, get s() { return s; }, ctrl, cam, clock, world, get town() { return town; }, get doorView() { return doorView; }, scene, renderer, ready: false, save, get pop() { return pop; }, get residents() { return residents; }, crowd, getAgents: () => agents, get ctx() { return ctx; }, get polity() { return polity; }, showWork, getPursuit: () => pursuit, startPursuit, cell: holdingCell(planet, s, polity), ui, get propView() { return propView; }, use: { usableAhead, useThing, statusOf, labelOf }, showInventory, getRide: () => ride, getVehicles: () => vehicles, getFlight: () => flight, war, getRaid: () => raid, raidTick, startRaid: () => raidTick(clock.now(), true), fleetWar, front, deploy: () => deployFlow(), deployFoot: () => deployFlow(true), infantry, combat: { aim: v => { aimHeld = v; }, fire: v => { trigger = v; }, throwGrenade: () => throwGrenade(), launcher: () => fireLauncher(), board: () => tankToggle(), get tank() { return tankV; }, get scoped() { return scoped(); }, crouch: v => { crouched = v; }, get state() { return { crouchK, shield, nades, rockets, aimK, bloom, hp: player.hp, zoom: zoomNow(), breath }; } }, armor, holo: () => holoFlow(), ftlJump: to => ftlJump(to), get inSpace() { return inSpace; }, endDeployment: () => endDeployment(), gangs: () => gangsOf(planet, s, pop), townSociety: () => townSociety(planet, s), weatherView, attack, getBodies: () => bodies, cityView, cityTraffic, liftNear, outposts, getMayhem: () => mayhem, takeCar, getRide2: () => ride,  getCityRooms: () => cityRooms, city: getCity(planet), cityPlace, hurtPlayer, setCockpitView: v => { cockpitView = v; }, getShips: () => ships, syncShips, memorials, syncStones, people: { acting, get brawl() { return brawl; }, get scrap() { return scrap; }, brawlNow() { nextBrawl = 0; } }, get proned() { return proned; }, setProne: v => { proned = v; }, bodyContact, planetWar, hulks, get strikeView() { return strikeView; }, get sortie() { return sortie; }, warTable, warZones, warMove, dreadBegin, dreadEnd, camp, get run() { return run; }, skyBegin, sortieEnd, get groundRun() { return groundRun; }, get battle() { return battle; }, groundBegin, groundEnd, get myCraft() { return myCraft; } };
+  window.ORBIS = { get driverView(){return driver.active(ride||tankV) && !scoped()}, finish, infantryView, get shipsNow() { return ships; }, fleet, fleetClock, aboardOf, voyDests, placed, lighters: () => tenders, berthOf: (m, d = 0) => berthAt(U, m, fleetClock.now() + d), toRender, fromRender, probe, damageBuildings, strikeBuilding, bState, bHoles, ringStructs, ringHouses, vesperStreets, b2w, rebuilding: false, rebuildN: 0, wreckAt: (model, x, z, yaw = 0.4) => { const hk = hulkOf({ ...restPose(model, x, z, yaw, landY, 0.5), t: clock.now() }); hulks.push(hk); return hk; }, get tiltIn() { return tiltIn; }, hulks, shipDamage, shipView, shipDamageState: id => shipDamage.state(id), takeOffForTest: id => takeOff(allShips(clock.now()).find(x => x.id === id)), get terrain() { return terrain; }, vesperStreets, thrustView, crowd, dockTarget, startDock, getDocking: () => docking, capitalView, ringView, vesperB, vesperLift, ringStructs, ringHere, ringStop, meridianLift, get fleet() { return fleet; }, globeView, crossCut, roadView, towns, homeTown, get currentTown() { return currentTown; }, homeS, homeCtx, enterTown, riverFeed, camera, Flight, setFlightForTest: f => { flight = f; }, setRideForTest: r => { ride = r; ctrl.mode = 'ride'; }, vehView, shipView, rocks, prints, flora, wrecks, wreckView, fx, trafficGone, crashRec, get fauna() { return { clear: () => fauna.clear(), spawnTest: (...a) => fauna.spawnTest(...a), sim: fauna, view: faunaView }; }, peopleNearTest: (...a) => peopleNear(...a), get avatar() { return avatar; }, sites: () => siteRooms, get ladders() { return ladders; }, store, planet, get s() { return s; }, ctrl, cam, clock, world, get town() { return town; }, get doorView() { return doorView; }, scene, renderer, ready: false, save, get pop() { return pop; }, get residents() { return residents; }, crowd, getAgents: () => agents, get ctx() { return ctx; }, get polity() { return polity; }, showWork, getPursuit: () => pursuit, startPursuit, cell: holdingCell(planet, s, polity), ui, get propView() { return propView; }, use: { usableAhead, useThing, statusOf, labelOf }, showInventory, getRide: () => ride, getVehicles: () => vehicles, getFlight: () => flight, war, getRaid: () => raid, raidTick, startRaid: () => raidTick(clock.now(), true), fleetWar, front, deploy: () => deployFlow(), deployFoot: () => deployFlow(true), infantry, combat: { aim: v => { aimHeld = v; }, fire: v => { trigger = v; }, throwGrenade: () => throwGrenade(), launcher: () => fireLauncher(), board: () => tankToggle(), get tank() { return tankV; }, get scoped() { return scoped(); }, crouch: v => { crouched = v; }, get state() { return { crouchK, shield, nades, rockets, aimK, bloom, hp: player.hp, zoom: zoomNow(), breath }; } }, armor, holo: () => holoFlow(), ftlJump: to => ftlJump(to), get inSpace() { return inSpace; }, endDeployment: () => endDeployment(), gangs: () => gangsOf(planet, s, pop), townSociety: () => townSociety(planet, s), weatherView, attack, getBodies: () => bodies, cityView, cityTraffic, liftNear, outposts, getMayhem: () => mayhem, takeCar, getRide2: () => ride,  getCityRooms: () => cityRooms, city: getCity(planet), cityPlace, hurtPlayer, setCockpitView: v => { cockpitView = v; }, getShips: () => ships, syncShips, memorials, syncStones, people: { acting, get brawl() { return brawl; }, get scrap() { return scrap; }, brawlNow() { nextBrawl = 0; } }, get proned() { return proned; }, setProne: v => { proned = v; }, bodyContact, planetWar, hulks, get strikeView() { return strikeView; }, get sortie() { return sortie; }, warTable, warZones, warMove, dreadBegin, dreadEnd, camp, get run() { return run; }, skyBegin, sortieEnd, get groundRun() { return groundRun; }, get battle() { return battle; }, groundBegin, groundEnd, get myCraft() { return myCraft; } };
   // let a few frames settle (shadows, env map) before declaring ready for screenshots
   if (params.get('auto') === 'arrive') arrival();
-  if (params.get('auto') === 'line') lineStart();
   warTune();
   if (liveWar) { const nat = myNation(), Fs = nat ? frontsOf(planet, nat) : []; front.pin = Fs.find(onLand) || Fs[0] || null; }      // (the war's going on from the first: the battle on a front of ours is fought wherever you are)
   if (!awayDue) setTimeout(() => { window.ORBIS.ready = true; document.title = 'READY'; }, 1500);

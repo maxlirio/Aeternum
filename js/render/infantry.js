@@ -6,6 +6,8 @@ import { lib, poseCrowd } from '../player/mixamo.js';
 import { buildRig, applyPose, holdLong } from '../player/avatar.js';
 import { armParts, advParts } from './weapons.js';
 import { townSurface } from './materials.js';
+import {soldierMotion} from '../player/soldier-motion.js';
+import {FieldSection} from './field-section.js';
 
 const MAX = 64, SIDES = { ours: { suit: 0x4a5236, pad: 0x2a2c22, hair: 0x3a4030, accent: 0x9aa070 }, theirs: { suit: 0x5e4436, pad: 0x2e2420, hair: 0x4a3a30, accent: 0xb06a40 } };
 const SKIN = [0xe2b99a, 0xc9967a, 0xb48a6e, 0x8d5f45, 0x6b4532, 0xd8a888];
@@ -27,7 +29,7 @@ export class InfantryView {
     this.tr.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX * 6), 3)); this.tr.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(MAX * 6), 3)); this.tr.frustumCulled = false; this.group.add(this.tr);
     this.flash = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ color: 0xffd08a, size: 0.5, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
     this.flash.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX * 3), 3)); this.flash.frustumCulled = false; this.group.add(this.flash);
-    this.col = new THREE.Color(); this.gait = new Map(); this.last = new Map(); this.vel = new Map(); this.line = null; this.m = new THREE.Matrix4();
+    this.col = new THREE.Color(); this.line = null; this.m = new THREE.Matrix4();
     // grenades in the air: a ribbed steel egg with its lever; and what the dead dropped: cells glowing blue, grenades olive
     const egg = new THREE.SphereGeometry(0.055, 10, 8); egg.scale(1, 1.3, 1);
     this.nadeIm = new THREE.InstancedMesh(egg, new THREE.MeshStandardMaterial({ color: 0x4c5432, roughness: 0.6, metalness: 0.4 }), 16); this.nadeIm.count = 0; this.nadeIm.frustumCulled = false; this.group.add(this.nadeIm);
@@ -113,13 +115,18 @@ export class InfantryView {
   update(I, dt, t) {
     if (!I.F) { this.group.visible = false; if (this.line) this.line.visible = false; return; } this.group.visible = true;
     if (this.builtFor !== I.F) { this.builtFor = I.F; this.build(I); { const a = issuedBy(I.F.a?.name), b0 = issuedBy(I.F.b?.name), b = b0 === a ? ISSUED[(ISSUED.indexOf(a) + 3) % ISSUED.length] : b0; this.issue('ours', a); this.issue('theirs', b); } } this.line.visible = true; this.works(I);
-    const rig = this.rig, n = Math.min(MAX, I.men.length);
+    if(this.mode!==I.assault){
+      this.field?.dispose();
+      this.mode=I.assault;
+      this.field=I.assault?new FieldSection(this,I):null;
+    }
+    this.field?.update(I,dt);
+    const rig = this.rig, n = this.field && !this.field.fallback ? 0 : Math.min(MAX, I.men.length);
     for (let i = 0; i < n; i++) {
-      const M = I.men[i], L = SIDES[M.side], h = hashId(M.id); let ph = this.gait.get(M.id) || 0; if (M.moving) ph += dt * 6.2; this.gait.set(M.id, ph);
+      const M = I.men[i], L = SIDES[M.side], h = hashId(M.id);
       rig.root.position.set(...this.toRender(...M.pos)); rig.root.rotation.set(0, M.facing, 0); rig.root.scale.setScalar(0.95 + (h % 10) / 100);
       // how fast and which way he's going (for the recorded sprint and the backward walk)
-      { const L0 = this.last.get(M.id); this.last.set(M.id, [M.pos[0], M.pos[2]]); if (L0 && dt > 0) { const vx = (M.pos[0] - L0[0]) / dt, vz = (M.pos[2] - L0[1]) / dt, v = Math.hypot(vx, vz); const S = this.vel.get(M.id) || { v: 0, back: 0 }; S.v += (v - S.v) * Math.min(1, dt * 5); S.back = v > 0.4 ? (vx * Math.sin(M.facing) + vz * Math.cos(M.facing)) / v : S.back; this.vel.set(M.id, S); } }
-      const ok = soldierPose(rig, M, ph, I.t, this.vel.get(M.id));
+      const ok = soldierPose(rig, M, dt, I.t);
       if (M.hp <= 0 && !ok) { const lying = M.dead >= FALL; rig.root.rotation.set(0, M.fall + Math.PI, 0); rig.root.rotateX(-Math.PI / 2 * (lying ? 1 : rig.fallTilt || 0)); }      // (no recorded fall: he faced the one who shot him, and goes over backwards)
       rig.root.updateMatrixWorld(true);
       for (const im of this.meshes) { const part = rig.parts[this.meshes.indexOf(im)]; im.setMatrixAt(i, part.mesh.matrixWorld); im.setColorAt(i, this.col.setHex(im.userData.kind === 'skin' ? SKIN[h % SKIN.length] : L[im.userData.kind])); }
@@ -152,25 +159,68 @@ function gunInHands(rig) {      // the gun from the right hand toward the left (
   const inv = _m4.copy(rig.torso.matrixWorld).invert(), a = _hr.clone().applyMatrix4(inv), b = _hl.clone().applyMatrix4(inv), d = b.clone().sub(a).normalize();
   G.position.copy(a); G.quaternion.setFromUnitVectors(DOWN_T.set(0, 0, 1), d); G.updateMatrix();
 }
-export function soldierPose(rig, M, ph, now = 0, mv = null) {
+// The lightweight rig is reused for every soldier, including boarding crews.
+// Keep individual timings on the soldier and never on the shared skeleton.
+const rhythms = new WeakMap();
+export function soldierPose(rig, M, dt, now = 0) {
+  let mv = rhythms.get(M);
+  const [x, , z] = M.pos;
+  if (!mv) {
+    mv = { x, z, v: 0, back: 0, distance: 0, motion: soldierMotion(M.id) };
+    rhythms.set(M, mv);
+  }
+  // Integrate travel once. Multiplying the speed by the entire battle clock
+  // would jump to an unrelated frame whenever a runner changed speed.
+  if (dt > 0) {
+    const dx = x - mv.x, dz = z - mv.z, travel = Math.hypot(dx, dz);
+    const speed = Math.min(9, travel / dt);
+    mv.v += (speed - mv.v) * Math.min(1, dt * 5);
+    if (speed > .4) mv.back = (dx * Math.sin(M.facing) + dz * Math.cos(M.facing)) / travel;
+    if (M.moving) mv.distance += speed * dt;
+  }
+  mv.x = x; mv.z = z;
+  const motion = mv.motion;
+  const ph = Math.PI * 2 * (motion.step + mv.distance / 1.8);
+  function stride(id) {
+    const clip = lib.by.get(id);
+    return clip && take(id, motion.step * clip.dur + mv.distance / clip.speed);
+  }
+  function take(id, t, w = 1) {
+    applyPose(rig, { mode: 'stand', phase: 0, blend: 0, k: 0 });
+    return poseCrowd(rig, id, t, w);
+  }
+  const aim = motion.lift(M.aim || 0);
+  motion.sample(now, mv.v, aim);
+  const ready = THREE.MathUtils.clamp((M.moving ? .25 : .3 + .7 * aim) - motion.low * (1 - aim), 0, 1);
+  const hitA = motion.hitSide(Math.round((M.hitTime ?? 0) * 1000));
+  function settle() {
+    const k = 1 - aim;
+    rig.torso.rotation.x += motion.lean * k;
+    rig.torso.rotation.z += motion.roll * k;
+    rig.torso.rotation.y += motion.look * .17;
+  }
   if (lib) {
-    const take = (id, t, w = 1) => { applyPose(rig, { mode: 'stand', phase: 0, blend: 0, k: 0 }); return poseCrowd(rig, id, t, w); };
-    if (M.hp <= 0) { const k = M.fall != null ? Math.cos(M.fall - M.facing) : -1, id = M.diedBy === 'blast' || (M.id.length * 13) % 5 === 0 ? 'dying' : k > 0 ? 'death_back' : 'death_front';
+    if (M.hp <= 0) { const k = M.fall != null ? Math.cos(M.fall - M.facing) : -1, id = M.diedBy === 'blast' || motion.fall < .2 ? 'dying' : k > 0 ? 'death_back' : 'death_front';
       if (M.diedBy === 'blast' && take('death_blast', M.dead * 1.1)) { if (rig.gunSock) rig.gunSock.visible = false; rig.fallTilt = 0; return true; }      // (thrown by a shell or a grenade)      // (the round going his way: shot from behind)
       if (take(id, M.dead * (id === 'dying' ? 1.3 : 1))) { if (rig.gunSock) rig.gunSock.visible = false; rig.fallTilt = 0; return true; } }
-    else if (M.climb) { applyPose(rig, { mode: 'climb', phase: now * 5.5 + M.id.length, blend: 1, k: 1, lean: 0 }); rig.fallTilt = 0; if (rig.gunSock) rig.gunSock.visible = false; return true; }      // (on a ladder: hand over hand, the rifle slung)
+    else if (M.climb) { applyPose(rig, { mode: 'climb', phase: now * 5.5 + motion.step * Math.PI * 2, blend: 1, k: 1, lean: 0 }); rig.fallTilt = 0; if (rig.gunSock) rig.gunSock.visible = false; return true; }      // (on a ladder: hand over hand, the rifle slung)
     else {
       rig.fallTilt = 0; let placed = false, hands = false;
       if (M.stab != null && now - M.stab < 1.3) { placed = take('bayonet', 0.55 + (now - M.stab) * 1.6); hands = true; }
-      else if (M.prone) { const thr = M.throwT != null && now - M.throwT < 1.4; placed = thr ? take('grenade', 0.5 + (now - M.throwT) * 1.5) : take('prone_fire', M.firedT != null && now - M.firedT < 0.8 ? (now * 1.2) % 0.83 : 0); hands = !thr; if (thr && rig.gunSock) rig.gunSock.visible = false; }
+      else if (M.prone) { const thr = M.throwT != null && now - M.throwT < 1.4; placed = thr ? take('grenade', 0.5 + (now - M.throwT) * 1.5) : take('prone_fire', M.firedT != null && now - M.firedT < 0.8 ? ((now - M.firedT) * 1.2 / motion.recovery) % 0.83 : 0); hands = !thr; if (thr && rig.gunSock) rig.gunSock.visible = false; }
       else if (M.throwT != null && now - M.throwT < 1.1) { placed = take(M.duck > 0.3 ? 'nade_crouch' : 'nade_stand', 1.75 + (now - M.throwT) * 1.4); if (rig.gunSock) rig.gunSock.visible = false; }      // (a grenade from cover, ducked or standing: the recorded throws, from just before they let go)
-      else if (M.moving && mv && mv.back < -0.5) placed = take('rifle_back', (ph / 6.2 * 1.3) % 1.27);
-      else if (M.moving && mv && mv.v > 5.6) placed = take('sprint', (ph / 6.2 * (mv.v / 7.05) * 2) % 0.5);
-      else if (M.moving && mv && mv.v > 2.8) placed = take('rifle_run', ((now + (M.id.length % 5) * 0.13) * mv.v / 4.2) % 0.73) || take('sprint', (ph / 6.2 * (mv.v / 7.05) * 2) % 0.5);      // (going forward under arms: the recorded run with the rifle carried across him)
-      else if (!M.moving && !(M.duck > 0.3)) placed = take(M.firedT != null && now - M.firedT < 0.5 ? 'rifle_fire' : 'rifle_aim', (now + (M.id.length % 7)) % 3);
+      else if (M.moving && mv.back < -.5) placed = stride('rifle_back');
+      else if (M.moving && mv.v > 5.6) placed = stride('sprint');
+      else if (M.moving && mv.v > 2.8) placed = stride('rifle_run') || stride('sprint');
+      else if (!M.moving && !(M.duck > 0.3)) {
+        const sinceShot = now - (M.firedT ?? -Infinity);
+        placed = sinceShot < .5 ? take('rifle_fire', sinceShot / motion.recovery)
+          : take('rifle_aim', now * motion.tempo + motion.rest * 3.1);
+      }
       if (placed) {
-        if (hands) gunInHands(rig); else holdLong(rig, M.moving ? 0.25 : 0.3 + 0.7 * M.aim);
-        if (M.flinch > 0) { const k = Math.min(1, M.flinch / 0.28); poseCrowd(rig, (M.id.length % 2) ? 'hit_a' : 'hit_b', (1 - k) * 0.6 + 0.3, 0.6 * k); if (!hands) holdLong(rig, 0.3 + 0.7 * M.aim); }
+        if (hands) gunInHands(rig); else holdLong(rig, ready);
+        if (M.flinch > 0) { const k = Math.min(1, M.flinch / 0.28); poseCrowd(rig, hitA ? 'hit_a' : 'hit_b', (1 - k) * .6 * motion.hitRate + .3, 0.6 * k); if (!hands) holdLong(rig, ready); }
+        if (!hands && !M.prone && !(now - M.throwT < 1.1)) settle();
         return true; }
     }
   }
@@ -185,14 +235,15 @@ export function soldierPose(rig, M, ph, now = 0, mv = null) {
     return;
   }
   rig.fallTilt = 0;
-  const a = M.moving ? 0.25 : 0.3 + 0.7 * M.aim * (1 - 0.6 * (M.duck || 0));      // at the ready running (muzzle down, across the body), up into the shoulder to fire
+  const a = ready * (1 - .6 * (M.duck || 0));      // at the ready running (muzzle down, across the body), up into the shoulder to fire
   // ducked behind the wall: down on his heels, back bent, the gun held up and over it
   const d = M.duck || 0;
   if (d > 0.01) { rig.hips.position.y = 0.95 - 0.47 * d; rig.legL.upper.rotation.x = -1.35 * d; rig.legR.upper.rotation.x = -0.9 * d; rig.legL.lower.rotation.x = 2.0 * d; rig.legR.lower.rotation.x = 1.6 * d; }
   holdLong(rig, a);
   rig.torso.rotation.y = -0.22 * a; rig.torso.rotation.x = 0.06 + (M.moving ? 0.12 : 0.04 * a) + 0.35 * d;
+  settle();
   // hit: thrown back a little at the shoulders
-  if (M.flinch > 0) { const k = Math.min(1, M.flinch / 0.28); rig.torso.rotation.x -= 0.45 * k; rig.torso.rotation.z = (((M.id.length * 7) % 2) ? 0.2 : -0.2) * k; }
+  if (M.flinch > 0) { const k = Math.min(1, M.flinch / 0.28); rig.torso.rotation.x -= 0.45 * k; rig.torso.rotation.z = (hitA ? .2 : -.2) * k; }
 }
 const GONE = new THREE.Matrix4().makeTranslation(0, -1000, 0);
 // the rifles nations issue (gen/weapons.js makes): a nation's is picked by its name, so it's always the same one

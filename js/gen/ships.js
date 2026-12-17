@@ -75,7 +75,7 @@ function customPlan(model, L) {
 // The ships parked in a town at the epoch: one per pad.
 const cache = new Map();
 export function shipsAt(planet, s) {
-  const ck = planet.universeSeed.join(':') + '|' + s.key;
+  const ck = (planet.frontier || 0) + '|' + planet.universeSeed.join(':') + '|' + s.key;
   if (cache.has(ck)) return cache.get(ck);
   const rng = new Rng(derive(planet.universeSeed, 'ships', [hashStr(9, s.key)]));
   const firms = s.buildings.filter(b => (b.type === 'hangar' || b.type === 'workshop' || b.type === 'store') && b.owner);

@@ -97,18 +97,18 @@ export class SkySystem {
     this.sky.position.copy(cameraPos);
     this.stars.position.copy(cameraPos); this.heaven.position.copy(cameraPos);
     const day = THREE.MathUtils.smoothstep(el, -0.12, 0.08);           // 0 night .. 1 day
-    const low = 1 - THREE.MathUtils.smoothstep(el, 0.02, 0.35);        // golden hour warmth
+    const low = 1 - THREE.MathUtils.smoothstep(el, 0.02, 0.57);        // golden hour warmth
     // sun light: warm and weak near the horizon, off below it; a dim blue moonlight at night
     const sunCol = new THREE.Color().setRGB(1, 0.93 - 0.35 * low, 0.85 - 0.6 * low);
     const lightDir = el > -0.05 ? dir : new THREE.Vector3(-dir.x, Math.abs(dir.y) + 0.4, -dir.z).normalize();
     this.sun.color.copy(el > -0.05 ? sunCol : new THREE.Color(0.55, 0.65, 0.9));
     const cover = w ? w.cloud : 0;
-    this.sun.intensity = (el > -0.05 ? 4.6 * THREE.MathUtils.smoothstep(el, -0.05, 0.12) : 0.45) * (1 - 0.72 * THREE.MathUtils.smoothstep(cover, 0.45, 0.95));
+    this.sun.intensity = (el > -0.05 ? 5.35 * THREE.MathUtils.smoothstep(el, -0.05, 0.12) : 0.45) * (1 - 0.72 * THREE.MathUtils.smoothstep(cover, 0.45, 0.95));
     const snap = 70 * 2 / 4096;
     const fx = Math.round(focus.x / snap) * snap, fz = Math.round(focus.z / snap) * snap;
     this.sun.target.position.set(fx, focus.y, fz);
     this.sun.position.set(fx + lightDir.x * 300, focus.y + lightDir.y * 300, fz + lightDir.z * 300);
-    this.ambient.intensity = 0.05 + 0.55 * (1 - day) + day * (0.2 + 0.25 * THREE.MathUtils.smoothstep(cover, 0.4, 0.95)) + 0.75 * low * day;     // (a low sun lights the whole sky: the shadows are open, not black)   // (the open sky lights whatever the sun doesn't reach: shade is never black by day)
+    this.ambient.intensity = 0.05 + 0.55 * (1 - day) + day * (0.2 + 0.25 * THREE.MathUtils.smoothstep(cover, 0.4, 0.95)) + 0.4 * low * day;     // (a low sun lights the whole sky: the shadows are open, not black)   // (the open sky lights whatever the sun doesn't reach: shade is never black by day)
     const space = THREE.MathUtils.smoothstep(alt, 18000, 70000);
     this.starMat.opacity = Math.max(1 - THREE.MathUtils.smoothstep(el, -0.2, 0.0), THREE.MathUtils.smoothstep(alt, 32000, 80000));
     this.sky.material.uniforms.uFade.value = 1 - space;
@@ -129,7 +129,7 @@ export class SkySystem {
       const old = this.envRT;
       this.envRT = deep.plain(() => this.pmrem.fromScene(this.envScene, 0, 0.1, 2000));      // (the sky's light, gathered and blurred by three's own flat passes)
       this.scene.environment = this.envRT.texture;
-      this.scene.environmentIntensity = 0.08 + 0.42 * day;
+      this.scene.environmentIntensity = 0.08 + 0.37 * day;
       old?.dispose();
       this.lastEnvDir = dir.clone();
     }

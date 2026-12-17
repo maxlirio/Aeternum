@@ -229,6 +229,269 @@ suites.offline = async () => {
   }
 };
 
+suites.streetlife = async () => {
+  const { streetFrame, lotCorners, overlapsRoad } = await import('../js/gen/street-frame.js');
+  const { lines } = await import('../js/game/street-news.js');
+  const { articulation, followUp } = await import('../js/game/conversation.js');
+  const { tremor } = await import('../js/sim/tremor.js');
+  const { tracks, fps } = JSON.parse(readFileSync('assets/voices/speech.json'));
+  const {genderOf,voiceOf,readings,wardrobe,women,men}=await import('../js/gen/resident-style.js');
+  const {weaponFeel}=await import('../js/game/weapon-feel.js');
+  const {ARMS_BY_MODEL}=await import('../js/gen/weapons.js');
+  const cast=new Set();
+  for(let i=0;i<500;i++){
+    const resident={id:'town/'+i}, gender=genderOf(resident),voice=voiceOf(resident);
+    cast.add(voice);
+    check(readings[gender].includes(voice)&&!readings[gender==='man'?'woman':'man'].includes(voice),'voice matches appearance');
+    check((gender==='woman'?women:men).includes(wardrobe(resident)),'wardrobe');
+    check(voiceOf({...resident,gender})===voice,'identity on return');
+  }
+  check(cast.size===14,'all readings in use');
+  for(const [id,model] of Object.entries(ARMS_BY_MODEL)){
+    const profile=weaponFeel(id);
+    check(profile.family===model.family&&Number.isFinite(profile.body),'sound and recoil '+id);
+  }
+  for (const [file, seq] of Object.entries(tracks)) {
+    check(existsSync('assets/voices/'+file) && /^([0-9a-f]{2})+$/.test(seq), 'valid track '+file);
+    const poses = Array.from({length:seq.length/2-1},(_,i)=>articulation(file,(i+.5)/fps));
+    check(poses.some(p=>p.open>.2) && poses.every(p=>p.open>=0 && p.open<=1 && Math.abs(p.round)<=1), 'mouth range '+file);
+    check(!articulation(file,seq.length/fps), 'mouth release '+file);
+  }
+  for (const key of Object.keys(lines)) {
+    for (const j of cast) check(tracks[j+'-'+key+'.mp3'], 'timed reading '+key);
+    if(followUp(key)) check(lines[followUp(key)[1]],'spoken reply '+key);
+  }
+  const hit=d=>tremor([0,0,0],[0,0,d],.17,310);
+  check(hit(0)===.17 && hit(155)===.0425 && hit(310)===0 && hit(1000)===0, 'bombardment falloff');
+  let towns=0, lanes=0, lots=0;
+  for(let n=0;n<32;n++) {
+    const s=getSettlement(Object.assign(makePlanet(uni(n),HOMEWORLD),{frontier:3}),0,0);
+    if(!s?.lanes) continue;
+    towns++;
+    const connected=new Set([s.roads[0].na]);
+    for(let i=0;i<s.nodes.length;i++) for(const {na,nb} of s.roads)
+      if(connected.has(na)||connected.has(nb)) { connected.add(na); connected.add(nb); }
+    for(const r of s.roads){
+      check(connected.has(r.na)&&connected.has(r.nb),'connected '+s.name);
+      if(!r.skew) continue;
+      lanes++;
+      const f=streetFrame(r), [a,b]=f.local(f.at(11,4));
+      check(Math.abs(a-11)+Math.abs(b-4)<1e-6,'pavement alignment '+s.name);
+    }
+    for(const b of s.buildings){
+      lots++;
+      const corners=lotCorners(b);
+      check(s.roads.every(r=>!overlapsRoad(r,corners,0)), 'clear street '+s.name);
+    }
+  }
+  check(towns>12 && lanes>towns && lots>10*towns,'populated angled streets');
+  console.log('   ',towns,'towns,',lanes,'angled roads,',lots,'buildings and',Object.keys(tracks).length,'voice tracks');
+};
+
+suites.neighbourhoods = async () => {
+  const { plateauWeight }=await import('../js/gen/grading.js');
+  const { localNews, lines, conversations }=await import('../js/game/street-news.js');
+  const { motorState }=await import('../js/render/motor.js');
+  let towns=0, open=0, count=0;
+  for(let n=0;n<32;n++){
+    const planet=Object.assign(makePlanet(uni(n), HOMEWORLD),{frontier:2});
+    const s=getSettlement(planet,0,0);
+    if (!s?.contours) continue;
+    towns++;
+    const seen=new Set([s.roads[0].na]);
+    for(let i=0;i<s.nodes.length;i++)for(const {na,nb} of s.roads){
+      if(seen.has(na)||seen.has(nb)){ seen.add(na);seen.add(nb); }
+    }
+    check(s.roads.every(r=>seen.has(r.na)&&seen.has(r.nb)), 'connected streets '+s.name);
+    for (const rec of [...s.buildings,...s.pads,...s.roads.map(road=>({rect:roadRect(road)}))]){
+      const [x,z,u,v]=rec.rect;
+      for(const a of [x,u])for(const b of [z,v])check(plateauWeight(s,a,b)===1,'level foundation '+s.name);
+    }
+    for(let a=0;a<6.28;a+=.15) {
+      count++;
+      if(plateauWeight(s,.93*s.R*Math.cos(a),.93*s.R*Math.sin(a))<.8)open++;
+    }
+  }
+  check(towns>12 && open>.25*count,'natural terrain reaches the town perimeter');
+  // Loading a previous save with the same universe seed must not borrow the
+  // buildings, offices or itineraries of a newly generated settlement.
+  const { getPopulation }=await import('../js/gen/population.js');
+  const { dayPlan }=await import('../js/gen/schedule.js');
+  const versions=[3,2,true,false].map(frontier=>{
+    const p=Object.assign(makePlanet(uni(0),HOMEWORLD),{frontier});
+    const s=getSettlement(p,0,0), pop=getPopulation(p,s);
+    check(pop.s===s && pop.jobs.some(j=>j.security),'matching civic office for version '+frontier);
+    for(const person of pop.people.slice(0,12)) {
+      const plan=dayPlan(pop,person,1);
+      check(plan.segs.every(seg=>!seg.place?.b || s.buildings.includes(seg.place.b)),'local day plan');
+    }
+    return pop;
+  });
+  check(new Set(versions).size===4,'separate populations by layout version');
+  console.log('   ',towns,'towns,',open,'of',count,'rim samples retain natural relief');
+  for (const id of Object.keys(lines)) for(let i=0;i<4;i++)check(existsSync('assets/voices/'+i+'-'+id+'.mp3'),'recorded '+id);
+  const s={name:'West',key:'W'}, store={events:[{type:'raid', t:10,downed:2,n:2,settlementName:'West'}]};
+  check(localNews(store,s,15,30,null,false,[0,0])==='clear','local raid');
+  check(!localNews(store,s,54,30,null,false,[0,0]),'old news expires');
+  check(!localNews(store,{name:'East',key:'E'},15,30,null,false,[0,0]),'news stays local');
+  const pair=['a','b'].map((id,i)=>({id,person:{given:id},pos:[i,0,0],pose:'stand',seg:{place:{side:i?1:-1,friend:i?'a':'b'}}}));
+  check(conversations(pair,10,new Map()).length===1,'friends meet');
+  check(conversations(pair,10,new Map([['b',true]])).length===0,'danger interrupts');
+  check(!motorState(null,null),'silence on foot');
+  const ride={speed:12,T:{top:34,L:4.5},transfer:4,slide:[0,0],v:{}};
+  check(motorState(ride,null,true).inside && !motorState(ride,null,false).inside,'ground vehicle cabin audio follows the view');
+  const tank={speed:-4,T:{top:8.5,turn:.5},yawRate:.2,drive:{fwd:-1}};
+  const tracks=motorState(null,null,true,tank);
+  check(tracks.tracked && tracks.inside && tracks.speed>0 && tracks.scrub>0,'reverse and steer in armor');
+  check(!motorState(null,null,true,{...tank,dead:true}),'engine stops when tank destroyed');
+
+  check(motorState(null,{pos:[0,95000,0],airspeed:330,hover:0,delivered:.5,mass:2000}).wind<.0001,'no air noise in space');
+};
+
+suites.frontier = async () => {
+  const { seedFromHex } = await import('../js/core/hash.js');
+  const { sitesInTile, workedGround } = await import('../js/gen/outposts.js');
+  const { villageOf } = await import('../js/gen/villagers.js');
+  const { mainLand } = await import('../js/gen/land.js');
+  const { stoneAt } = await import('../js/gen/gallery.js');
+  const { CollisionWorld } = await import('../js/player/collision.js');
+  const build = hex => Object.assign(realPlanet(seedFromHex(hex), HOMEWORLD), { frontier:true });
+  const p = build('00c0ffee00b0a7e5'), s = getSettlement(p,0,0);
+  const old = realPlanet(p.universeSeed,HOMEWORLD);
+  const mine = sitesInTile(p,2,-1).find(t=>t.kind==='gallery');
+  check(!!mine && !sitesInTile(old,2,-1).some(t=>t.kind==='gallery'), 'save generations have separate site caches');
+  check(!getSettlement(old,0,0).plan, 'old universes retain legacy layouts');
+  check(villageOf(p,mine).people.some(person=>person.trade==='mine'), 'the town employs miners');
+  check(workedGround([mine],mine.x,mine.z)===4, 'gravel beneath the ridge');
+  const world = new CollisionWorld(p,s,()=>false);
+  const xyz = (u,v) => [mine.x + u*Math.cos(mine.axis) - v*Math.sin(mine.axis), mine.z + u*Math.sin(mine.axis) + v*Math.cos(mine.axis)];
+  for(let u=-104;u<=104;u+=2) {
+    const [x,z]=xyz(u,0), ground=world.groundAt(x,z,mine.y+.1).h;
+    const [px,pz]=world.resolve(x,z,ground);
+    check(Math.abs(ground-mine.y)<.1 && Math.hypot(px-x,pz-z)<.01, 'road through the mine is clear at '+u);
+  }
+  const slab = stoneAt(mine,mine.x,mine.z);
+  check(world.ceilingAt(mine.x,mine.z,mine.y)===slab.ceiling, 'gallery ceiling meets visible rock');
+  check(world.groundAt(mine.x,mine.z,slab.floor+.1).h===slab.floor, 'top of ridge is walkable');
+  check(world.solidAt(mine.x,slab.floor-1,mine.z) && !world.solidAt(mine.x,mine.y+2,mine.z), 'ridge has a hollow interior');
+  const trees = build('0000000000000020');
+  const house = sitesInTile(trees,-3,-2).find(t=>t.kind==='homestead');
+  check(house && mainLand(trees,house.x,house.z).kind==='jungle' && villageOf(trees,house).people.length>0,'inhabited jungle house');
+  const plans = new Set();
+  for (let i=1;i<=20;i++) {
+    const planet=build(String(i).padStart(16,'0'));
+    if (planet.genome.noGround) continue;
+    const town=getSettlement(planet,0,0);
+    if (!town) continue;
+    plans.add(town.plan);
+    const reached = new Set([town.roads[0].na]);
+    let size;
+    do {
+      size=reached.size;
+      for (const {na,nb} of town.roads) if(reached.has(na)||reached.has(nb)) { reached.add(na); reached.add(nb); }
+    } while(size!==reached.size);
+    check(town.roads.every(r=>reached.has(r.na)&&reached.has(r.nb)), 'connected roads on '+town.plan);
+    const rr=town.roads.map(roadRect), plots=town.buildings.concat(town.pads);
+    check(plots.every(b=>!rr.some(r=>rectsOverlap(b.rect,r)) && !plots.some(o=>o!==b&&rectsOverlap(b.rect,o.rect,1.5))), 'clear lots on '+town.plan);
+  }
+  check(plans.size===5, 'sample covers all five styles of town');
+};
+
+suites.handling = async () => {
+  const { Ride } = await import('../js/player/ride.js'), { Flight } = await import('../js/player/flight.js');
+  const ground = { groundAt:()=>({h:0}), resolve:(x,z)=>[x,z] }, planet={seaLevel:-1};
+  function drive(type) {
+    const vehicle = new Ride(ground,planet,{type,pos:[0,0,0],facing:0});
+    for(let i=0;i<120;i++) vehicle.step(1/120,{fwd:1,right:0});
+    const speed=vehicle.speed;
+    for(let i=0;i<60;i++) vehicle.step(1/120,{fwd:1,right:1});
+    const slip=Math.hypot(...vehicle.slide);
+    for(let i=0;i<180;i++) vehicle.step(1/120,{fwd:0,right:0});
+    check(slip>.05 && Math.hypot(...vehicle.slide)<slip*.1,'lateral grip recovers in '+type);
+    return speed;
+  }
+  check(drive('speeder')>drive('hauler'),'lighter vehicles accelerate faster');
+  function vacuum(model,assist) {
+    const plane=new Flight(ground,planet,{model},[0,90000,0],0);
+    plane.vel=[100,0,0]; plane.onGround=false; plane.assist=assist; plane.vtol=false;
+    for(let i=0;i<30;i++) plane.step(1/120,{});
+    return plane.vel[0];
+  }
+  check(vacuum('interceptor',true)<vacuum('freighter',true),'fighter corrects crosswise drift sooner');
+  check(vacuum('interceptor',false)>99,'unassisted ship retains momentum in space');
+};
+
+suites.encounters = async () => {
+  const { performanceAt, advanceAction } = await import('../js/sim/performance.js');
+  for (const fps of [20, 30, 60, 144]) {
+    let last = 0, sounds = 0;
+    for (let f = 1; f <= fps * 5; f++) {
+      const beat = performanceAt('td_fight', f / fps, (f - 1) / fps, () => sounds++);
+      check(beat.time >= last, 'a contact accent does not reverse the performance');
+      last = beat.time;
+    }
+    check(sounds === 6, 'one sound at each exchange cue');
+    let notified = 0;
+    const take = { t: 0, rate: 1.2, contact: { pending: true, time: 0.36, hold: 0, notify() { notified++; return true; } } };
+    for (let frame = 0; frame < fps; frame++) take.t += advanceAction(take, 1 / fps) * take.rate;
+    check(notified === 1 && Math.abs(take.t - 1.128) < 0.0001, 'one reaction and a brief hold at any frame rate');
+    take.t = 0.35;
+    take.contact.pending = true;
+    advanceAction(take, 0);
+    take.out = true;
+    advanceAction(take, 0.1);
+    check(notified === 1, 'no late reaction during pause or cancellation');
+    take.out = false;
+    take.contact.notify = () => false;
+    check(advanceAction(take, 0.05) === 0.05, 'a miss continues without hit pause');
+  }
+  const { chooseDuel, playDuel, returnToRoute, noticeDuel, spectatorSpot } = await import('../js/sim/encounters.js');
+  const world = { groundAt: () => ({ h: 2 }), solidAt: () => false, resolve: (east, north) => [east, north] };
+  const person = (id, east, north) => ({ id, pos: [east, 2, north], facing: 0, pose: 'stand' });
+  const cast = [person('first', 0, -1.5), person('second', 0, 1.5)];
+  const player = [5, 2, 1];
+  const motion = { duration: 2, sample: time => [-1, 1].map(side => ({ across: 0, forward: side * 0.42, time })) };
+  const find = overrides => chooseDuel(cast, { ...world, ...overrides }, player, () => null, motion, 0);
+  check(!find({ solidAt: () => true }), 'no scene inside a wall');
+  check(!find({ resolve: (east, north) => [east + 0.35, north] }), 'a parked car obstructs the scene');
+  check(!find({ groundAt: east => ({ h: east > 0.4 ? 2.9 : 2 }) }), 'no staging across a ledge');
+  const event = find({});
+  if (!check(event, 'clear level ground accepts a pair')) return;
+  check(spectatorSpot(event, world)?.pos[0] === -3.5, 'preview starts to one side of the action');
+  check(!spectatorSpot(event, { ...world, solidAt: () => true }), 'preview avoids obstructed sight lines');
+  const active = (now, delta) => playDuel(event, cast, world, player, now, delta, () => false);
+  active(0, 0);
+  check(cast[0].pos[2] === -1.5 && cast[1].pos[2] === 1.5, 'no instant snap to the centre');
+  for (let frame = 1; frame <= 120; frame++) active(frame / 60, 1 / 60);
+  check(cast[0].duel.time === cast[1].duel.time && cast[0].duel.weight === 1, 'both performers share the same clock');
+  const { Jostle } = await import('../js/sim/jostle.js');
+  for (const order of [cast, cast.slice().reverse()]) {
+    const walker = person('through', 0.1, -0.4);
+    const positions = JSON.stringify(cast.map(agent => agent.pos));
+    new Jostle().step(order[0] === cast[0] ? [...order, walker] : [walker, ...order], 0.05, world, [0, 2, 0]);
+    check(JSON.stringify(cast.map(agent => agent.pos)) === positions, 'bystanders cannot displace the pair');
+    check(cast.every(agent => Math.hypot(walker.pos[0] - agent.pos[0], walker.pos[2] - agent.pos[2]) >= 1.19), 'pedestrian gives the pair room');
+  }
+  active(2.5, 0);
+  check(Math.abs(event.time - 2) < 1e-6, 'pause holds both people');
+  const passer = person('observer', 1.4, 0), observers = new Map();
+  noticeDuel(passer, event, 0.05, { ...world, solidAt: () => true }, observers);
+  check(!observers.size, 'no reaction through a wall');
+  noticeDuel(passer, event, 0.05, world, observers);
+  check(passer.pos[0] > 1.4 && passer.watching > 0, 'a passerby backs off and looks');
+  const walking = person('observer', 1, 0);
+  returnToRoute(walking, observers.get('observer'), 0.05, world);
+  check(walking.pos[0] < passer.pos[0] && walking.pos[0] > 1, 'measured return to the route');
+  check(!playDuel(event, cast, world, player, 2.6, 0.05, agent => agent.id === 'first'), 'an interrupted resident leaves the scene');
+  check(!active(20, 0.05), 'no stale event after a time skip');
+  const approach = find({});
+  check(!playDuel(approach, cast, world, cast[0].pos, 0, 0.01, () => false), 'stop if player steps between participants');
+  const full = find({});
+  let ongoing = true;
+  for (let step = 0; step < 300 && ongoing; step++) ongoing = playDuel(full, cast, world, player, step / 60, 1 / 60, () => false);
+  check(!ongoing && full.time >= full.dur && cast.every(agent => agent.duel.weight === 0), 'ends with both actors blended back to idle');
+};
+
 suites.people = async () => {
   const { getPopulation, occupation } = await import('../js/gen/population.js');
   const { whereAt, dayPlan, dayIndex } = await import('../js/gen/schedule.js');
@@ -563,6 +826,96 @@ suites.life = async () => {
   check(stable, 'nothing appears on a week\'s board mid-week');
 };
 
+suites.streetorders = async () => {
+  const {Infantry}=await import('../js/sim/infantry.js');
+  const I=new Infantry({ground:(x,z)=>.14*x+.08*z});
+  I.setup({x:0,z:0,dir:0,a:{name:'A'},b:{name:'B'}});
+  const A=I.muster(),O=A.O;
+  A.ready=true;I.cover=[];I.props=[];
+  const m=I.men[6],e=I.men[30],r=I.men[21];
+  I.men=[m,e,r];m.pos=I.at(O.a-14,O.s);e.pos=O.pos.slice();r.pos=I.at(O.a-19,O.s+6);
+  e.wait=100;
+  const path=[m.pos.slice(),I.at(O.a-13,O.s),I.at(O.a-13,O.s),I.at(O.a-12,O.s),I.at(O.a-10,O.s)];
+  for(const p of path.slice(2))p[1]=path[1][1]+3;
+  path.lad=2;path.ladFace=0;
+  const P={pos:path[4],path,b:'block',n:[0,1],k:1,roof:true,face:0,id:1,s:O.s};
+  I.posts=[P,{...P,id:2}];
+  let climbed=false,over=false,shared=false,grade=false;
+  for(let i=0;i<300;i++){
+    I.step(1/24,null);
+    climbed ||= m.posture==='ladder';
+    over ||= m.posture==='mantle';
+    shared ||= !!r.assignment;
+    grade ||= Math.abs(r.grade)>.02;
+    if(!r.post&&!r.walk)check(Math.abs(r.pos[1]-I.ground(r.pos[0],r.pos[2]))<.001,'slope contact');
+  }
+  check(climbed&&over&&m.post===P&&m.postShots>0,'climbs, mantles and fires from the roof');
+  check(!shared && grade,'one climber per building, other soldier traverses slope');
+  I.changed('block');
+  for(let i=0;i<90;i++)I.step(1/24,null);
+  check(!P.by && !r.assignment && !m.hp,'lost building releases reservations');
+};
+
+suites.fieldassault = async () => {
+  const {Infantry}=await import('../js/sim/infantry.js');
+  const {ARMS}=await import('../js/gen/weapons.js');
+  const I=new Infantry({ground:()=>0});
+  const F={x:500,z:-300,dir:.4,a:{name:'A'},b:{name:'B'}};
+  I.setup(F);
+  const A=I.muster();
+  for(const side of ['ours','theirs']){
+    const count=new Map();
+    for(const m of I.men.filter(m=>m.side===side)){
+      const f=ARMS[m.weapon].family;
+      count.set(f,(count.get(f)||0)+1);
+    }
+    check(count.size===15 && [...count.values()].every(n=>n===(side==='ours'?2:1)),side+' has the full mixed roster');
+  }
+  I.step(.1,null);check(A.elapsed===0,'the assault waits for the rigs');
+  A.ready=true;
+  let hold=0,duck=0,recoil=0,swing=0,blast=0;
+  for(let k=0;k<24*25;k++){
+    I.step(1/24,null);
+    for(const m of I.men){
+      if(m.state==='hold')hold++;
+      if(m.duck>.6)duck++;
+      if(m.hp && m.flinch>0)recoil++;
+    }
+    for(const e of I.drain()){
+      if(e.type==='swing')swing++;
+      if(e.type==='nade')blast++;
+    }
+  }
+  check(hold && duck && recoil,'use of cover, ducking and hit responses');
+  check(swing && blast && A.log.some(h=>h.down),'both close attacks and launcher impacts, casualties');
+  check(I.men.every(m=>m.pos.every(Number.isFinite) && m.hp>=0),'valid positions and health after the push');
+  I.setup(F);check(!I.assault,'normal fronts can resume');
+  const {BattlePlan,T}=await import('../js/sim/battleplan.js');
+  const plan=new BattlePlan(I,{first:'theirs'}),start=I.obj.map(o=>o.prog);
+  I.muster(plan);
+  check(I.plan===plan && I.assault.ready && I.obj.every((o,i)=>o.prog===start[i]),'campaign preserves capture and turn state');
+  check(I.men.filter(m=>m.side==='theirs').length===30,'opposing nation can lead the assault');
+  let moved=0,turn=0,close=0,valid=true;
+  for(let tick=0;tick<810;tick++){
+    const prev=new Map(I.men.map(m=>[m.id,[m.facing,m.pos]]));
+    plan.step(1/24);I.step(1/24,null);I.drain();
+    for(const m of I.men){
+      valid&&=Number.isFinite(m.facing+m.speed+m.pos[0]+m.pos[2]);
+      if(!m.hp||!prev.has(m.id))continue;
+      const [f,p]=prev.get(m.id);
+      turn=Math.max(turn,Math.abs(Math.atan2(Math.sin(m.facing-f),Math.cos(m.facing-f))));
+      if(I.near(m.pos,p)>.005)moved++;
+      if(I.men.some(e=>e!==m&&e.hp&&I.near(e.pos,m.pos)<.55))close++;
+    }
+  }
+  check(valid&&moved>0&&turn<.23,`bounded turns (max ${turn}) and finite speed (${valid})`);
+  check(close===0,'no overlapping standing bodies on unobstructed ground');
+  check(I.assault.elapsed>T.prep && plan.res.theirs<=70,'assault progresses on campaign time');
+  const shooter=I.men.find(m=>m.hp);
+  I.hurt(shooter,12,'player',[0,1],null,'body');
+  check(shooter.hitTime===I.t && I.assault.log.at(-1).from==='player','player hits drive reactions and events');
+  I.end();check(!I.assault&&!I.F,'leaving releases the front');
+};
 suites.infantry = async () => {
   // the war on foot (sim/infantry.js), ten minutes of it on rolling ground: men fall, the objectives change hands, nobody wanders off the line, nothing goes NaN
   const { Infantry } = await import('../js/sim/infantry.js');
@@ -1085,6 +1438,22 @@ suites.items = async () => {
   const tOpen = (() => { for (let t = t0; ; t += 600) if (U2.shopOpen(p, shelf.b, t)) return t; })();
   const tShut = (() => { for (let t = t0; ; t += 600) if (!U2.shopOpen(p, shelf.b, t)) return t; })();
   const S = setup(), stock = U2.contents(S.st, p, shelf.b, shelf.u, tOpen), cr = S.st.player.credits;
+  const testShop=setup(),{kitOf,wearArmour,fitted}=await import('../js/game/service.js');
+  const K=kitOf(testShop.st.meta);
+  const start=fitted(K).shield;
+  wearArmour(K,{kind:'graze'});
+  check(fitted(K).shield<start,'wear reduces shield capacity');
+  for(let i=0;i<6;i++)wearArmour(K,{kind:'dent'});
+  check(fitted(K).shield===0,'broken armour cannot recharge');
+  const cart=[{u:shelf.u,id:stock[0].id},{u:shelf.u,id:'replacement'}];
+  const attempt=()=>U2.checkout(testShop.ctx,shelf.b,cart,tOpen);
+  testShop.st.player.credits=0;
+  check(!attempt().ok&&testShop.st.player.inventory.length===0&&fitted(K).shield===0,'no partial checkout');
+  testShop.st.player.credits=30000;
+  check(!U2.checkout(testShop.ctx,shelf.b,cart,tShut).ok,'no checkout while shut');
+  const result=attempt();
+  check(result.ok&&testShop.st.player.credits===30000-result.cost&&fitted(K).shield===start&&testShop.st.player.inventory[0].id===stock[0].id,'pay and replace broken armour');
+  check(!attempt().ok&&testShop.st.player.credits===30000-result.cost,'duplicate sale rejected');
   const bought = U2.buy(S.ctx, shelf.b, shelf.u, 0, 2, tOpen);
   check(bought.ok && S.st.player.credits === cr - bought.cost && bought.cost > 0, `bought 2 ${bought.id} for ${bought.cost} cr`);
   check(U2.contents(S.st, p, shelf.b, shelf.u, tOpen)[0]?.n !== stock[0].n || stock[0].n === 2, 'the shelf has fewer');
@@ -1877,6 +2246,43 @@ suites.land = async () => {
 };
 suites.fauna = async () => {
   const F = await import('../js/gen/fauna.js'), C = await import('../js/gen/creature.js'), { FaunaSim } = await import('../js/sim/fauna.js'), { surfaceHeight } = await import('../js/gen/surface.js');
+  // Regenerating a planet preserves its displays. Related species elsewhere
+  // vary even on two worlds with the same climate.
+  // Use the actual generator here. The ground-test wrapper skips cloud worlds.
+  const { ARCHETYPES } = await import('../js/gen/genome.js');
+  const variants = new Map(), habitats = new Set(), sky = new Map();
+  for (let n = 1; n <= 128; n++) {
+    const world = realPlanet(uni(n), HOMEWORLD);
+    const local = F.speciesOf(world), repeat = F.speciesOf(realPlanet(uni(n), HOMEWORLD));
+    habitats.add(world.genome.arch);
+    check(JSON.stringify(local.map(s => s.display)) === JSON.stringify(repeat.map(s => s.display)), 'stable displays');
+    for (const s of local) {
+      const d = s.display;
+      check(d.habitat === world.genome.arch && d.hue >= 0 && d.hue < 1, 'native palette and habitat');
+      if (!variants.has(s.plan)) variants.set(s.plan, new Set());
+      variants.get(s.plan).add(d.hue);
+      if (s.K.fear === 0 && !sky.has(s.plan)) sky.set(s.plan, { world, s });
+      if (world.genome.noGround) check(s.K.fear === 0, 'no land animals on cloud worlds');
+    }
+  }
+  check(Object.keys(ARCHETYPES).every(k => habitats.has(k)) && variants.size === 14, 'sample covers all climates and body plans');
+  for (const [plan, hues] of variants) check(hues.size > 1, plan + ' varies across planets');
+  check(sky.size === 3, 'all flying plans represented');
+  for (const [plan, {world, s}] of sky) {
+    const rig = F.rigOf(s);
+    if (plan === 'jelly') check(new Set(rig.tendrils.map(t => t[0])).size === 7, 'seven independent tentacles');
+    else check(rig.wings.length === (plan === 'flock' ? 2 : 4), plan + ' wing count');
+    const sim = new FaunaSim(world);
+    sim.test = true;
+    sim.spawnHerd({id: 'flight', sp: s, x: 18, z: 13, seed: 19, n: 6});
+    for (let i = 0; i < 180; i++) {
+      sim.update(1/30, 0, 0, 0);
+      for (const a of sim.animals) {
+        check([a.x,a.y,a.z,a.facing,a.bank].every(Number.isFinite) && Math.abs(a.bank) < 1.3, plan + ' stable turn');
+        check(a.y > a.gh, plan + ' stays aloft');
+      }
+    }
+  }
   // a world with something shy and something bold on the ground (each world has its own five to eight body plans: gen/genome.js)
   let p = null, sps = null; for (let n = 1; n < 40 && !p; n++) { const q = makePlanet(uni(n), HOMEWORLD), L = F.speciesOf(q); if (L.some(s => s.K.fear > 0 && !s.K.bold && s.plan !== 'shell') && L.some(s => s.K.bold && s.K.fear > 0)) { p = q; sps = L; } }
   const plans = new Set(sps.map(s => s.plan)), every = new Set(); for (let n = 1; n < 60; n++) for (const S of F.speciesOf(makePlanet(uni(n), HOMEWORLD))) every.add(S.plan);

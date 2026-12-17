@@ -6,8 +6,9 @@ import { makePlanet } from './planet.js';
 import { chunkData } from './chunk.js';
 
 let planet = null;
-self.onmessage = ({ data: { universe, address, craters, l, i, j } }) => {
+self.onmessage = ({ data: { universe, frontier, address, craters, l, i, j } }) => {
   planet ??= makePlanet(universe, Address.parse(address));
+  planet.frontier = frontier || false;
   if (craters) planet.craters = craters;
   const d = chunkData(planet, l, i, j);
   self.postMessage(d, [d.pos.buffer, d.nrm.buffer, d.col.buffer, d.rock.buffer, d.uv.buffer, d.idx.buffer, d.ground.buffer]);

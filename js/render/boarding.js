@@ -21,7 +21,7 @@ export class BoardingView {
     this.tr.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX * 6), 3)); this.tr.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(MAX * 6), 3)); this.tr.frustumCulled = false; this.group.add(this.tr);
     this.flash = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ color: 0xff9a6a, size: 0.5, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
     this.flash.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX * 3), 3)); this.flash.frustumCulled = false; this.group.add(this.flash);
-    this.col = new THREE.Color(); this.gait = new Map(); this.last = new Map(); this.vel = new Map(); this.m = new THREE.Matrix4();
+    this.col = new THREE.Color(); this.m = new THREE.Matrix4();
     // the charge: two blocks in a canvas carrier strapped round a pipe, a fuse box on top with its light and its dial, the firing lead between them
     const C = this.charge = new THREE.Group(), box = (w, h, d, x, y, z, m) => { const q = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); q.position.set(x, y, z); C.add(q); return q; };
     const canvas = new THREE.MeshStandardMaterial({ color: 0x4a4a32, roughness: 0.95 }), steel = new THREE.MeshStandardMaterial({ color: 0x2a2c30, roughness: 0.5, metalness: 0.7 }), strap = new THREE.MeshStandardMaterial({ color: 0x15140f, roughness: 0.9 });
@@ -35,10 +35,9 @@ export class BoardingView {
     if (!B) { this.group.visible = false; return; } this.group.visible = true;
     const rig = this.rig, n = Math.min(MAX, B.men.length);
     for (let i = 0; i < n; i++) {
-      const M = B.men[i], h = hashId(M.id); let ph = this.gait.get(M.id) || 0; if (M.moving) ph += dt * 6.2; this.gait.set(M.id, ph);
+      const M = B.men[i], h = hashId(M.id);
       rig.root.position.set(...this.toRender(...M.pos)); rig.root.rotation.set(0, M.facing, 0); rig.root.scale.setScalar(0.96 + (h % 10) / 100);
-      { const L0 = this.last.get(M.id); this.last.set(M.id, [M.pos[0], M.pos[2]]); if (L0 && dt > 0) { const vx = (M.pos[0] - L0[0]) / dt, vz = (M.pos[2] - L0[1]) / dt, v = Math.hypot(vx, vz), S = this.vel.get(M.id) || { v: 0, back: 0 }; S.v += (v - S.v) * Math.min(1, dt * 5); S.back = v > 0.4 ? (vx * Math.sin(M.facing) + vz * Math.cos(M.facing)) / v : S.back; this.vel.set(M.id, S); } }
-      const ok = soldierPose(rig, M, ph, B.t, this.vel.get(M.id));
+      const ok = soldierPose(rig, M, dt, B.t);
       if (M.hp <= 0 && !ok) { const lying = M.dead >= 0.55; rig.root.rotation.set(0, M.fall + Math.PI, 0); rig.root.rotateX(-Math.PI / 2 * (lying ? 1 : rig.fallTilt || 0)); }
       rig.root.updateMatrixWorld(true);
       this.meshes.forEach((im, k) => { im.setMatrixAt(i, rig.parts[k].mesh.matrixWorld); im.setColorAt(i, this.col.setHex(im.userData.kind === 'skin' ? SKIN[h % SKIN.length] : KIT[im.userData.kind])); });

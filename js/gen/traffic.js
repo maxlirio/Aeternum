@@ -15,7 +15,7 @@ const LAT = 1.9, KERB = 3.0, PACE = 11, OPEN_PACE = 15;
 // down a road out of town and back later, parking where they stop. A trip is a route through the
 // street graph, keeping right; each starts exactly where the last one ended. Pure in time.
 function roads(planet, s) {
-  const ck = planet.universeSeed.join(':') + '|' + s.key;
+  const ck = (planet.frontier || 0) + '|' + planet.universeSeed.join(':') + '|' + s.key;
   if (cache.has(ck)) return cache.get(ck);
   const adj = new Map(), link = (a, b, r) => (adj.get(a) || adj.set(a, []).get(a)).push({ to: b, r });
   s.roads.forEach((r, i) => { link(r.na, r.nb, i); link(r.nb, r.na, i); });

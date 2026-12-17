@@ -1,3 +1,4 @@
+import { weathered } from './weathering.js';
 // Shared PBR materials. Geometry carries UVs in metres; each material scales its
 // texture to the physical size it represents, so all surfaces have consistent texel
 // density. Per-building colour variation rides on vertex colours, keeping one material
@@ -130,7 +131,7 @@ const facades = new Map();
 export function townFacade(type) {
   const name = FACADES[cultureKey][type === 'office' || type === 'workshop' || type === 'hangar' ? 1 : 0];
   if (name === 'facade') return null;
-  if (!facades.has(name)) facades.set(name, std(name, 3.2, { vertexColors: true }, name));
+  if (!facades.has(name)) facades.set(name, weathered(std(name, 3.2, { vertexColors: true }, name)));
   return facades.get(name);
 }
 
@@ -151,9 +152,9 @@ export function materials() {
     darkTrim: std('metal', 2, { color: 0x3c4148, metalness: 0.6 }),
     glass: glassMaterial(),
     pane: Object.assign(new THREE.MeshStandardMaterial({ color: 0xc4d6df, roughness: 0.05, metalness: 0, transparent: true, opacity: 0.1, depthWrite: false }), { userData: { lit: false } }),   // a window from inside: you see out through it
-    asphalt: std('asphalt', 6, {}, 'asphalt'),
-    pavers: std('pavers', 4, {}, 'pavers'),
-    marking: new THREE.MeshStandardMaterial({ color: 0xd9d4c4, roughness: 0.7 }),
+    asphalt: std('asphalt', 6, { vertexColors: true }, 'asphalt'),
+    pavers: std('pavers', 4, { vertexColors: true }, 'pavers'),
+    marking: new THREE.MeshStandardMaterial({ color: 0xd9d4c4, vertexColors:true, roughness: 0.7 }),
     plaster: std('plaster', 3, { vertexColors: true }, 'render'),
     tiles: std('tiles', 4, { vertexColors: true }, 'floortile'),
     fabric: std('fabric', 1, { vertexColors: true }, 'fabric'),
@@ -167,5 +168,7 @@ export function materials() {
     lamp: new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffd7a0, emissiveIntensity: 0 }),
     art: SURF ? new THREE.MeshStandardMaterial({ map: (() => { const t = new THREE.TextureLoader().load(BASE + 'art_c.webp'); t.colorSpace = THREE.SRGBColorSpace; return t; })(), roughness: 0.75 }) : null,   // the paintings atlas (4 × 4)
   };
+  for (const name of ['asphalt','pavers','marking']) weathered(M[name], name);
+  for (const name of ['panels','concrete','corrugated']) weathered(M[name]);
   return M;
 }

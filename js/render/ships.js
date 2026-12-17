@@ -150,7 +150,7 @@ export class ShipView {
 
 // the windscreen round the pilot's eye E (layout frame, looking +z): a bubble of glass across the forward view, its frame — sill, header, two
 // pillars, a centre post — and the console under it with its screens lit
-const glassMat = Object.assign(new THREE.MeshStandardMaterial({ color: 0xb8d6e6, roughness: 0.04, metalness: 0.2, transparent: true, opacity: 0.13, depthWrite: false, side: THREE.DoubleSide, envMapIntensity: 1.6 }), { userData: { lit: false } });
+const glassMat = Object.assign(new THREE.MeshStandardMaterial({ color: 0xb8d6e6, roughness: 0.04, metalness: 0.2, transparent: true, opacity: 0.055, depthWrite: false, side: THREE.DoubleSide, envMapIntensity: 1.6 }), { userData: { lit: false } });
 const frameMat = new THREE.MeshStandardMaterial({ color: 0x2c3036, roughness: 0.45, metalness: 0.7 }), dashMat = new THREE.MeshStandardMaterial({ color: 0x1a1d22, roughness: 0.6, metalness: 0.3 });
 const screenMat = new THREE.MeshStandardMaterial({ color: 0x08141a, emissive: 0x3aa6c8, emissiveIntensity: 0.9, roughness: 0.25 });
 function windscreen(E) {
@@ -170,31 +170,8 @@ function windscreen(E) {
   for (let i = 0; i <= N; i++) { const th = T0 + (T1 - T0) * i / N, c = Math.cos(th), sn = Math.sin(th); for (const [r, y] of [[r1, sy], [r0, sy], [r0, sy - 0.75]]) sp.push(E[0] + sn * r, y, E[2] + c * r); }
   for (let i = 0; i < N; i++) { const a = i * 3; for (const k of [0, 1]) si.push(a + k, a + 3 + k, a + 1 + k, a + 1 + k, a + 3 + k, a + 4 + k); }
   const sg = new THREE.BufferGeometry(); sg.setAttribute('position', new THREE.Float32BufferAttribute(sp, 3)); sg.setIndex(si); sg.computeVertexNormals(); out.push(new THREE.Mesh(sg, Object.assign(dashMat, { side: THREE.DoubleSide })));
-  const COLS = [0x3aa6c8, 0x7ad08a, 0xd0a040, 0x3aa6c8, 0xc86a4a, 0x3aa6c8];
-  for (let k = 0; k < 6; k++) { const th = -0.75 + k * 0.3, r = (r0 + r1) / 2 + 0.02, p = new THREE.Vector3(E[0] + Math.sin(th) * r, sy + 0.012, E[2] + Math.cos(th) * r);
-    const sc = new THREE.Mesh(new THREE.PlaneGeometry(k % 2 ? 0.16 : 0.12, 0.08), screenOf(k, COLS[k])); sc.position.copy(p); sc.rotation.order = 'YXZ'; sc.rotation.set(-1.05, th + Math.PI, 0); out.push(sc); }
   for (const m of out) { m.frustumCulled = false; m.userData.own = true; }
-  return out;
+  return out.concat(consoleParts(E));
 }
-// the column of figures: what the ship is doing now, in the console's amber
-let figures = null;
-function drawFigures(lines) {
-  const F = figures; if (!F || (F.lines && F.lines.join() === lines.join())) return; F.lines = lines; const g = F.g;
-  g.globalAlpha = 1; g.fillStyle = '#03070a'; g.fillRect(0, 0, 128, 64); g.fillStyle = F.hex; g.globalAlpha = 0.9; g.font = '9px monospace';
-  lines.forEach((l, i) => g.fillText(l, 8, 11 + i * 9.5)); if (F.t) F.t.needsUpdate = true;
-}
-export function cockpitReadout(lines) { drawFigures(lines); }
-// a display's picture: a readout drawn once — a horizon, a radar sweep, a column of figures, a bar graph — in its colour on black
-const screens = new Map();
-function screenOf(k, col) {
-  const key = k % 4 + ':' + col; if (screens.has(key)) return screens.get(key);
-  const c = document.createElement('canvas'); c.width = 128; c.height = 64; const g = c.getContext('2d'), hex = '#' + col.toString(16).padStart(6, '0');
-  g.fillStyle = '#03070a'; g.fillRect(0, 0, 128, 64); g.strokeStyle = hex; g.fillStyle = hex; g.lineWidth = 1.5; g.globalAlpha = 0.9;
-  if (k % 4 === 0) { g.beginPath(); g.moveTo(0, 36); g.lineTo(128, 28); g.stroke(); for (let i = 1; i < 5; i++) { g.globalAlpha = 0.4; g.beginPath(); g.moveTo(44, 32 - i * 7); g.lineTo(84, 32 - i * 7); g.stroke(); } g.globalAlpha = 0.9; g.strokeRect(58, 28, 12, 6); }
-  else if (k % 4 === 1) { for (const r of [10, 20, 30]) { g.beginPath(); g.arc(64, 32, r, 0, 6.283); g.globalAlpha = 0.4; g.stroke(); } g.globalAlpha = 0.9; g.beginPath(); g.moveTo(64, 32); g.lineTo(90, 14); g.stroke(); for (const [x, y] of [[50, 20], [80, 40], [70, 18]]) g.fillRect(x, y, 3, 3); }
-  else if (k % 4 === 2) figures = { g, hex, t: null, lines: null };      // (the flight's own figures, written in by readout() as they change)
-  else for (let i = 0; i < 9; i++) { const h = 8 + ((i * 37) % 40); g.fillRect(8 + i * 13, 58 - h, 8, h); }
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; if (k % 4 === 2) { figures.t = t; drawFigures(['ALT ----', 'SPD ----', 'HDG ---', 'THR ---', 'LIFT ---']); }
-  const m = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xffffff, emissiveMap: t, emissiveIntensity: 0.85, roughness: 0.3 }); screens.set(key, m); return m;
-}
-
+import { consoleParts } from './instruments.js';
+export { cockpitReadout } from './instruments.js';

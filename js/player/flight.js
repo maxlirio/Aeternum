@@ -49,6 +49,10 @@ export class Flight {
     this.k = 0.055;
     this.hoverMax = this.mass * G * (F.vtol ?? 1.45);
     this.agility = clamp(F.yaw ?? 0.9, 0.4, 2.4);
+    // Rate response and engine spool depend on the airframe, independently of top speed.
+    this.response = L.jet ? 1.48 : ['racer','arrow','wraith'].includes(L.cls) ? 1.28 :
+      clamp(Math.sqrt(18 / L.D), 0.58, 1.08);
+    this.delivered = 0;
     this.top = top;
     this.pos = c.slice(); this.vel = [0, 0, 0]; this.q = fromEuler(facing, 0, 0); this.w = [0, 0, 0];
     this.throttle = 0; this.hover = 0; this.vtol = true; this.assist = true; this.stall = 0; this.aoa = 0; this.slip = 0; this.wobble = 0;
@@ -84,6 +88,15 @@ export class Flight {
   sub(dt, inp) {
     const m = this.mass, F = this.fwd, U = this.up, X = this.left, y0 = this.pos[1], rho = RHO0 * Math.exp(-Math.max(0, y0 - 3000) / SCALE_H), vac = sstep(12000, 40000, y0), thin = Math.min(1, rho / 0.2);
     const wind = inp.wind && !vac ? [inp.wind[0], 0, inp.wind[1]] : [0, 0, 0];
+    // Spatial gusts move through the air-relative velocity calculation. They
+    // vanish in a sheltered bay, on the landing gear and outside the atmosphere.
+    if (!this.ai && !this.onGround && !vac && inp.wind) {
+      const k = Math.min(1.8,Math.hypot(wind[0],wind[2])*.13);
+      const phase = this.pos[0]*.018 + this.pos[2]*.011 + y0*.021;
+      wind[1] = k*(.54*Math.sin(phase)+.28*Math.sin(phase*2.41));
+      wind[0] += k*Math.cos(phase*.69);
+      wind[2] += k*.7*Math.sin(phase*1.43);
+    }
     this.throttle = clamp(this.throttle + (inp.throttle || 0) * dt * 0.45, -0.6, 1);      // (back through zero is reverse thrust: hold S and it slows you, then backs you)
     if (this.dead) { this.throttle = 0; inp = { ...inp, up: false, down: false, boost: false }; this.assist = false; }     // nothing's answering
     const burner = !!inp.boost && this.throttle > 0.95;
@@ -112,7 +125,15 @@ export class Flight {
       // wing gives when it's flown right (up to ~65°; past the knife-edge none of it). Pull, and the turn tightens.
       const sx = cross(up, vh), sl = len(sx);
       if (sl > 0.15) { const S = sx.map(v => v / sl), Lu = cross(vh, S), su = dot(U, S), cu = dot(U, Lu); if (cu > 0) force = add(force, S, w * su / Math.max(cu, 0.42) * sstep(0, 0.25, cu) * sstep(0.15, 0.4, sl)); } }
-    force = add(force, F, this.thrustMax * this.throttle * (burner ? 1.9 : 1) * (1 + vac * (burner ? 180 : 40)));
+    const response = this.ai ? 1 : this.response;
+    const spool = (Math.abs(this.throttle) < Math.abs(this.delivered) ? 10 : 5) * response;
+    this.delivered += (this.throttle - this.delivered) * (1 - Math.exp(-spool * dt));
+    if (this.dead || this.ai) this.delivered = this.throttle;
+    force = add(force, F, this.thrustMax * this.delivered * (burner ? 1.9 : 1) * (1 + vac * (burner ? 180 : 40)));
+    if (inp.brake && !this.onGround && !this.dead && V > 1) {
+      const drag = Math.min(16, V * V * 0.0012) * thin;
+      force = add(force, vh, -m * drag);
+    }
     if (inp.brake && vac) force = add(force, this.vel, -m * 1.5 * vac);
     if (V > 30000) force = add(force, vh, -(V - 30000) * m);
     const fade = Math.max(1 - clamp((V - 25) / 45, 0, 1), sstep(1500, 6000, y0));
@@ -134,12 +155,23 @@ export class Flight {
     }
         this.gload = dot(add(force, [0, m * G, 0]), U) / (m * G);
     this.vel = add(this.vel, force, dt / m);
-    // In space it flies as it does in the air: where the nose goes, the ship goes (the thrusters trim the drift out), so a turn is a turn, not a skid
-    if (vac > 0.01 && !this.onGround) { const Vv = len(this.vel); if (Vv > 0.5) { const along = Math.sign(dot(this.vel, F) || 1), want = F.map(x => x * Vv * along), k = Math.min(1, dt * 6 * vac), nv = add(this.vel, add(want, this.vel, -1), k), nl = len(nv) || 1; this.vel = nv.map(x => x * Vv / nl); } }
+    // With assist off, turning in vacuum leaves the velocity vector alone.
+    if (vac > 0.01 && !this.onGround && (this.assist || this.ai) && !this.dead) {
+      const speed = len(this.vel);
+      if (speed > 0.5) {
+        const along = Math.sign(dot(this.vel, F) || 1);
+        const gain = 1 - Math.exp(-dt * 3.7 * response * vac);
+        const trimmed = add(this.vel, add(F.map(x => x * speed * along), this.vel, -1), gain);
+        const scale = speed / (len(trimmed) || 1);
+        this.vel = trimmed.map(x => x * scale);
+      }
+    }
+
     // rotation: the stick commands a rate; authority from the air, plus a little from RCS jets
-    const feel = Math.max(aero, vac), auth = 0.3 + 0.7 * feel * (1 - 0.6 * this.stall), A = this.agility, resp = 4 * auth;      // (in space, the attitude jets give it the feel it has in the air)
+    const feel = Math.max(aero, vac), auth = 0.3 + 0.7 * feel * (1 - 0.6 * this.stall), A = this.agility, resp = 4 * auth * response;      // (in space, the attitude jets give it the feel it has in the air)
     let p = dot(this.w, F), qr = -dot(this.w, X), r = -dot(this.w, U);         // roll right, nose up, yaw right
-    const sp = inp.pitch || 0, sr = inp.roll || 0, sy = inp.yaw || 0;
+    const stick = x => this.ai ? x || 0 : (x || 0) * (0.68 + 0.32 * (x || 0) ** 2);
+    const sp = stick(inp.pitch), sr = stick(inp.roll), sy = stick(inp.yaw);
     const level = this.assist && !sr && !sp && Math.abs(this.pitch) < 1.0 ? -this.roll * 1.6 * (1 - sstep(0.6, 1.0, Math.abs(this.pitch))) : 0;     // (going over the top of a loop is not a reason to roll upright)
     if (sr || this.assist) p += (sr * 2.4 * A + level - p) * Math.min(1, dt * resp);
     const hoverHold = this.assist && !sp && V < this.vs * 1.1 ? -this.pitch * 1.5 * (1 - aero) : 0;   // assist in a hover: hold the nose level
@@ -148,7 +180,11 @@ export class Flight {
     let cmd = sp * 1.1 * A;
     if (this.assist && sp && aero > 0.15 && !this.onGround && !this.ai) { const room = (A_CRIT * 0.85 - Math.sign(sp) * aoa) / 0.08; cmd *= clamp(room, 0, 1); }
     if (sp || this.assist) qr += (cmd + (this.vtol ? hoverHold : 0) - qr) * Math.min(1, dt * resp);
-    if (sy || this.assist) r += (sy * 0.6 * A + (this.assist ? -slip * 2 : 0) - r) * Math.min(1, dt * resp);
+    // A vertical takeoff exposes the side of the hull to a crosswind. Only
+    // coordinate a forward turn once air is actually flowing along the wings.
+    const coordinated = this.ai ? 1 : aero;
+    const yawResponse = this.assist && this.vtol && !this.ai ? Math.max(3.8,resp) : resp;
+    if (sy || this.assist) r += (sy*.6*A - (this.assist ? slip*2*coordinated : 0) - r) * Math.min(1,dt*yawResponse);
     qr += -aoa * 3.2 * aero * dt * (1 + 2.5 * this.stall);                    // noses into the airflow
     // run out of airspeed nose-high and the nose falls through: the weight's behind the wing that's no longer holding it
     if (!this.onGround && !this.vtol && rho > 0.02) qr -= 2.2 * (1 - aero) * Math.max(0, F[1] + 0.25) * dt;

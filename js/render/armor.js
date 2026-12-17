@@ -1,3 +1,4 @@
+import { panelGeometry, vehicleFinish } from './coachwork.js';
 // Draws the armour on the line (sim/armor.js). Both are original designs, built of their real parts:
 //  · the Warden, a tank: a welded hull with a shallow upper glacis, side skirts in bolted panels over the running gear (six
 //    dual road wheels a side on swing arms, a toothed drive sprocket at the back, an idler at the front, return rollers), a
@@ -15,7 +16,31 @@ import { ARMOR } from '../sim/armor.js';
 
 const PAINT = { ours: 0x5a6442, theirs: 0x857052 };
 const matCache = new Map();
-function mat(name, color, o = {}) { const k = name + ':' + color + ':' + JSON.stringify(o); if (!matCache.has(k)) { const m = townSurface(name).clone(); m.vertexColors = false; m.color.setHex(color); Object.assign(m, o); matCache.set(k, m); } return matCache.get(k); }
+function mat(name, color, o = {}) {
+  const key=name+':'+color+':'+JSON.stringify(o);
+  if (!matCache.has(key)) {
+    const m=townSurface(name).clone();
+    m.vertexColors=false;
+    m.color.setHex(color);
+    if (name==='paint') {
+      // The enamel and dirt are sampled in the part's own coordinates.
+      // Box UVs would repeat the whole livery on every fastener.
+      m.map=m.aoMap=m.roughnessMap=m.metalnessMap=null;
+      m.normalScale.setScalar(.32);
+      m.metalness=.28;
+      m.roughness=.65;
+      m.color.multiplyScalar(1.32);
+      vehicleFinish(m,'armor');
+    }
+    if(name==='metal' || name==='rust' || name==='rubber' || name==='canvas'){
+      m.normalScale.setScalar(.56);
+      vehicleFinish(m,'hardware');
+    }
+    Object.assign(m,o);
+    matCache.set(key,m);
+  }
+  return matCache.get(key);
+}
 const charred = () => mat('metal', 0x1e1b19, { roughness: 0.95, metalness: 0.2 });
 const glassMat = () => { const k = 'glass'; if (!matCache.has(k)) matCache.set(k, new THREE.MeshStandardMaterial({ color: 0x223038, roughness: 0.1, metalness: 0.6, emissive: 0x0a1418, emissiveIntensity: 0.6 })); return matCache.get(k); };
 
@@ -23,13 +48,13 @@ const glassMat = () => { const k = 'glass'; if (!matCache.has(k)) matCache.set(k
 class Kit {
   constructor() { this.by = new Map(); }
   add(g, m) { g = g.index ? g.toNonIndexed() : g; if (!g.attributes.uv) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2)); if (!this.by.has(m)) this.by.set(m, []); this.by.get(m).push(g); return g; }
-  box(w, h, d, x, y, z, m, rx = 0, ry = 0, rz = 0) { const g = new THREE.BoxGeometry(w, h, d); if (rx || ry || rz) g.applyMatrix4(new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(rx, ry, rz))); g.translate(x, y, z); return this.add(g, m); }
+  box(w, h, d, x, y, z, m, rx = 0, ry = 0, rz = 0) { const g = Math.max(w,h,d)>.27 ? panelGeometry(w,h,d,.022) : new THREE.BoxGeometry(w,h,d); if (rx || ry || rz) g.applyMatrix4(new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(rx, ry, rz))); g.translate(x, y, z); return this.add(g, m); }
   // a cylinder along x (axis 'x'), y or z
-  cyl(r, len, x, y, z, m, axis = 'y', seg = 16, r1 = r) { const g = new THREE.CylinderGeometry(r1, r, len, seg); if (axis === 'x') g.rotateZ(Math.PI / 2); if (axis === 'z') g.rotateX(Math.PI / 2); g.translate(x, y, z); return this.add(g, m); }
+  cyl(r, len, x, y, z, m, axis = 'y', seg = 16, r1 = r) { const g = new THREE.CylinderGeometry(r1, r, len, r>.08 ? Math.max(seg,32) : seg); if (axis === 'x') g.rotateZ(Math.PI / 2); if (axis === 'z') g.rotateX(Math.PI / 2); g.translate(x, y, z); return this.add(g, m); }
   // a side profile [(z, y)…] extruded across the width (centred on x = 0)
-  prism(pts, width, m, bevel = 0.03) { const sh = new THREE.Shape(pts.map(([z, y]) => new THREE.Vector2(z, y))); const g = new THREE.ExtrudeGeometry(sh, { depth: width - bevel * 2, bevelEnabled: bevel > 0, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 1, steps: 1 }); g.translate(0, 0, -(width - bevel * 2) / 2); g.rotateY(-Math.PI / 2); return this.add(g, m); }
+  prism(pts, width, m, bevel = 0.03) { const sh = new THREE.Shape(pts.map(([z, y]) => new THREE.Vector2(z, y))); const g = new THREE.ExtrudeGeometry(sh, { depth: width - bevel * 2, bevelEnabled: bevel > 0, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 3, steps: 1 }); g.translate(0, 0, -(width - bevel * 2) / 2); g.rotateY(-Math.PI / 2); return this.add(g, m); }
   // a plan [(x, z)…] extruded upward from y0 by h
-  plan(pts, y0, h, m, bevel = 0.05) { const sh = new THREE.Shape(pts.map(([x, z]) => new THREE.Vector2(x, -z))); const g = new THREE.ExtrudeGeometry(sh, { depth: h - bevel * 2, bevelEnabled: bevel > 0, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 2, steps: 1 }); g.rotateX(-Math.PI / 2); g.translate(0, y0 + bevel, 0); return this.add(g, m); }
+  plan(pts, y0, h, m, bevel = 0.05) { const sh = new THREE.Shape(pts.map(([x, z]) => new THREE.Vector2(x, -z))); const g = new THREE.ExtrudeGeometry(sh, { depth: h - bevel * 2, bevelEnabled: bevel > 0, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 3, steps: 1 }); g.rotateX(-Math.PI / 2); g.translate(0, y0 + bevel, 0); return this.add(g, m); }
   done(parent, cast = true) { const out = []; for (const [m, list] of this.by) { const g = mergeGeometries(list.map(clean)); g.computeBoundingSphere(); const mesh = new THREE.Mesh(g, m); mesh.castShadow = cast; mesh.receiveShadow = true; parent.add(mesh); out.push(mesh); } this.by.clear(); return out; }
 }
 const clean = g => { const o = new THREE.BufferGeometry(); for (const a of ['position', 'normal', 'uv']) o.setAttribute(a, g.attributes[a]); return o; };
@@ -47,6 +72,25 @@ function trackLoop(idler, sprocket, low, lowZ) {
   return { pts, L, total: L[L.length - 1], c: [cz, cy] };
 }
 function along(loop, s) { s = ((s % loop.total) + loop.total) % loop.total; let i = 1; while (loop.L[i] < s) i++; const a = loop.pts[i - 1], b = loop.pts[i % loop.pts.length], f = (s - loop.L[i - 1]) / (loop.L[i] - loop.L[i - 1] || 1); return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, Math.atan2(b[1] - a[1], b[0] - a[0])]; }
+
+// Recessed rim, bearing cap and bolt circle. Share the rolling disc's
+// transforms to keep the fasteners aligned even through a pivot turn.
+function wheelHardware(hull,wheels,depth,metal) {
+  const parts=[];
+  for(const s of [-1,1]) {
+    for(const r of [.14,.285]) parts.push(new THREE.TorusGeometry(r,.014,6,32).rotateY(Math.PI/2).translate(s*depth,0,0));
+    for(let k=0;k<10;k++){
+      const angle=k*Math.PI/5;
+      parts.push(new THREE.CylinderGeometry(.022,.022,.026,6).rotateZ(Math.PI/2)
+        .translate(s*depth,.206*Math.sin(angle),.206*Math.cos(angle)));
+    }
+  }
+  const geo=mergeGeometries(parts.map(g=>clean(g.toNonIndexed())));
+  const rims=new THREE.InstancedMesh(geo,metal,wheels.list.length);
+  rims.instanceMatrix=wheels.disc.instanceMatrix;
+  rims.frustumCulled=false;rims.receiveShadow=true;
+  hull.add(rims);
+}
 
 // ---- the Warden
 const TW = { trackX: 1.47, wheelZ: [-2.45, -1.47, -0.49, 0.49, 1.47, 2.45], wheelY: 0.42, wheelR: 0.36, spr: [-3.22, 0.66, 0.37], idl: [3.18, 0.64, 0.31], rollers: [-1.6, 0, 1.6] };
@@ -70,11 +114,37 @@ function buildTank(side) {
   // the driver's hatch and periscopes; lights; tow hooks
   K.cyl(0.32, 0.06, 0, 1.53, 2.15, P, 'y', 18); for (const x of [-0.22, 0, 0.22]) K.box(0.14, 0.09, 0.07, x, 1.56, 2.5, G);
   for (const sx of [-1, 1]) { K.box(0.2, 0.14, 0.12, sx * 1.25, 1.12, 3.5, Md); K.box(0.16, 0.1, 0.02, sx * 1.25, 1.12, 3.565, mat('metal', 0xd8d8c8, { emissive: new THREE.Color(0x605a40), emissiveIntensity: 0.6 })); K.cyl(0.05, 0.22, sx * 0.7, 0.62, 3.4, Rs, 'z', 8); K.cyl(0.05, 0.22, sx * 0.8, 0.66, -3.5, Rs, 'z', 8); }
+  const stripe = mat('paint',side==='ours'?0xc5c1a4:0xd2a658);
+  // Overlapping skirts and upper edge rails above the moving links.
+  for(const sign of [-1,1]){
+    K.box(.08,.057,6.23,sign*1.80,1.156,-.04,Md);
+    for(let i=0;i<10;i++){
+      const z=-2.795+i*.61;
+      K.box(.085,.29,.584,sign*1.831,.807,z,i%4===0?Pd:P,.012,0,-sign*.096);
+      K.box(.036,.033,.474,sign*1.879,.904,z,Md);
+      for(const dz of [-.218,.218])K.cyl(.021,.044,sign*1.879,.728,z+dz,M,'x',6);
+    }
+    for(let i=0;i<6;i++){
+      const z=-2.55+i*1.006;
+      K.box(.095,.184,.965,sign*1.755,1.32,z,P,0,0,sign*.15);
+      K.box(.105,.047,.257,sign*1.76,1.415,z-.27,Md);
+    }
+    for (let i=0;i<5;i++) {
+      const x=sign*(.23+.29*i);
+      K.box(.27,.067,.82,x,1.295,2.94,i===0?Pd:P,.362);
+      K.cyl(.022,.026,x,1.223,3.245,Md,'y',6);
+    }
+    for (const x of [1.115,1.37]) K.box(.028,.198,.21,x*sign,1.126,3.497,M);
+    K.box(.282,.027,.245,sign*1.24,1.218,3.509,M);
+    const eye=new THREE.TorusGeometry(.093,.021,8,22).rotateY(Math.PI/2);
+    K.add(eye.translate(sign*.71,.688,3.435),Rs);
+  }
   K.done(hull);
   // the running gear that turns: wheels as instances (so they can roll), sprockets and idlers
   const wheels = { tyre: null, disc: null, list: [] }, WG = new THREE.CylinderGeometry(TW.wheelR, TW.wheelR, 0.15, 22).rotateZ(Math.PI / 2), DG = (() => { const parts = [new THREE.CylinderGeometry(0.3, 0.3, 0.17, 18).rotateZ(Math.PI / 2), new THREE.CylinderGeometry(0.09, 0.09, 0.22, 10).rotateZ(Math.PI / 2)]; for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2; parts.push(new THREE.BoxGeometry(0.2, 0.05, 0.05).translate(0, Math.cos(a) * 0.17, Math.sin(a) * 0.17)); } return mergeGeometries(parts.map(g => clean(g.toNonIndexed()))); })();
   for (const sx of [-1, 1]) for (const z of TW.wheelZ) for (const dx of [-0.12, 0.12]) wheels.list.push({ x: sx * TW.trackX + dx, y: TW.wheelY, z, r: TW.wheelR, side: sx });
   wheels.tyre = new THREE.InstancedMesh(WG, Rb, wheels.list.length); wheels.disc = new THREE.InstancedMesh(DG, Pd, wheels.list.length); for (const im of [wheels.tyre, wheels.disc]) { im.castShadow = true; im.frustumCulled = false; hull.add(im); }
+  wheelHardware(hull,wheels,.091,Md);
   const gears = [], gear = (r, teeth, m) => { const parts = [new THREE.CylinderGeometry(r * 0.82, r * 0.82, 0.12, 20).rotateZ(Math.PI / 2), new THREE.CylinderGeometry(0.1, 0.1, 0.2, 10).rotateZ(Math.PI / 2)];
     for (let i = 0; i < teeth; i++) { const a = i / teeth * Math.PI * 2; parts.push(new THREE.BoxGeometry(0.12, 0.08, 0.07).rotateX(-a).translate(0, Math.cos(a) * r * 0.9, Math.sin(a) * r * 0.9)); } return new THREE.Mesh(mergeGeometries(parts.map(g => clean(g.toNonIndexed()))), m); };
   for (const sx of [-1, 1]) for (const dx of [-0.13, 0.13]) { const s = gear(TW.spr[2], 12, M); s.position.set(sx * TW.trackX + dx, TW.spr[1], TW.spr[0]); s.castShadow = true; hull.add(s); gears.push({ m: s, r: TW.spr[2], side: sx });
@@ -98,6 +168,25 @@ function buildTank(side) {
   for (const [x, y] of [[-1.3, 0.2], [1.3, 0.2], [-1.3, 0.62], [1.3, 0.62]]) T.box(0.05, 0.05, 0.6, x, y, -2.25, Md);
   T.box(2.65, 0.05, 0.05, 0, 0.62, -2.55, Md); T.box(2.65, 0.05, 0.05, 0, 0.2, -2.55, Md); T.box(2.65, 0.03, 0.62, 0, 0.16, -2.25, Md);
   T.cyl(0.18, 1.05, -0.55, 0.36, -2.25, Cv, 'x', 12); T.cyl(0.16, 0.95, 0.6, 0.35, -2.27, mat('canvas', 0x5a5844), 'x', 12); T.box(0.9, 0.22, 0.35, 0.1, 0.5, -2.3, mat('canvas', 0x4e5440));
+  // Layered turret cheeks, lift eyes and strapped rolls on the bustle.
+  for(const sign of [-1,1]){
+    for(let i=0;i<3;i++){
+      const y=.166+.214*i;
+      T.box(1.094,.19,.181,sign*1.076,y,1.444, i===1?Pd:P,0,sign*.694);
+      for (const offset of [-.24,.24]) {
+        T.box(.086,.047,.034,sign*(1.154+offset),y,1.526-offset*.837,Md,0,sign*.694);
+      }
+    }
+    for(let j=0;j<3;j++){
+      T.box(.18,.442,.36,sign*1.628,.382,-1.368+j*.418,P);
+      T.box(.05,.074,.24,sign*1.72,.508,-1.368+j*.418,M);
+    }
+    for(const dir of [-1,1]) T.box(.018,.061,.236,sign*1.749,.333+dir*.063,-.951,stripe,dir*.6);
+    for(const z of [-1.42,.49])T.add(new THREE.TorusGeometry(.091,.021,8,20).translate(sign*1.142,.787,z),M);
+    for(const z of [-2.44,-2.13]) T.box(.069,.403,.049,sign*.805,.355,z,Md);
+    T.box(.069,.04,.371,sign*.805,.553,-2.282,Md);
+    for(let j=0;j<5;j++)T.box(.132,.048,.029,sign*1.023,.327+j*.058,-2.591,M);
+  }
   T.done(turret);
   // the hatch, open
   const hatch = new THREE.Group(); hatch.position.set(-0.6, 0.95, -0.82); turret.add(hatch); const HK = new Kit(); HK.cyl(0.34, 0.05, 0, 0, 0.33, P, 'y', 18); HK.box(0.08, 0.06, 0.3, 0, 0.04, 0.33, Md); HK.done(hatch); hatch.rotation.x = -1.75;
@@ -107,6 +196,11 @@ function buildTank(side) {
   const barrel = new THREE.Group(); gunPivot.add(barrel); const BK = new Kit();
   BK.cyl(0.095, 4.6, 0, 0, 0.2 + 2.3, Pd, 'z', 18, 0.085); for (const z of [1.2, 2.0, 3.7]) BK.cyl(0.112, 0.07, 0, 0, z, P, 'z', 18);      // the thermal sleeve's bands
   BK.cyl(0.15, 0.55, 0, 0, 2.75, Pd, 'z', 20, 0.14); BK.cyl(0.11, 0.2, 0, 0, 4.7, M, 'z', 16); BK.box(0.07, 0.06, 0.12, 0, 0.13, 4.62, Md); BK.cyl(0.13, 0.35, 0, 0, 0.35, Md, 'z', 18);      // bore evacuator, muzzle, its reference sensor, the breech collar
+  for (const z of [.73,.81,1.42,2.46,3.04,4.19,4.29]){
+    BK.cyl(.103,.045,0,0,z,z>4?stripe:M,'z',32);
+  }
+  BK.cyl(.083,.018,0,0,4.807,Md,'z',32);
+  BK.add(new THREE.TorusGeometry(.097,.012,9,36).translate(0,0,4.814),M);
   BK.done(barrel);
   const flash = muzzleFlash(1.4); flash.position.set(0, 0, 4.82); barrel.add(flash);
   return { root, hull, turret, gunPivot, barrel, flash, hatch, wheels, gears, tracks, loop, pitch, N, kind: 'tank', meshes: collect(root), T: ARMOR.tank };
@@ -126,6 +220,19 @@ function buildApc(side) {
   K.box(2.1, 0.06, 0.62, 0, 1.6, 2.83, Pd, 0.46);      // the trim vane, folded flat on the glacis for (let i = 0; i < 4; i++) K.box(0.18, 0.08, 0.05, -0.45 + i * 0.3, 1.88, 2.15, G);
   K.cyl(0.36, 0.06, -0.55, 2.03, -2.2, P, 'y', 18); K.cyl(0.36, 0.06, 0.55, 2.03, -2.2, P, 'y', 18); K.cyl(0.3, 0.06, 0.55, 1.94, 1.8, P, 'y', 18);
   K.cyl(0.04, 0.08, -1.0, 2.05, -3.0, Md, 'y', 8); K.cyl(0.01, 2.2, -1.0, 3.15, -3.0, Md, 'y', 4, 0.006);
+  for(const sign of [-1,1]){
+    for(let i=0;i<8;i++){
+      const z=-2.902+i*.742;
+      K.box(.126,.476,.714,sign*1.277,1.546,z,i%4?P:Pd,0,0,sign*.128);
+      for(const d of [-1,1]) K.cyl(.023,.039,sign*1.348,1.406,z+d*.26,M,'x',6);
+      K.box(.045,.035,.341,sign*1.362,1.531,z,Md);
+    }
+    for(let j=0;j<8;j++)K.box(.049,.266,.036,sign*1.376,1.51,-2.425+.074*j,Md,.18);
+    K.box(.18,.037,1.077,sign*.92,2.021,-.6,Md);
+    for(let j=0;j<6;j++) K.box(.157,.048,.055,sign*.92,2.062,-1+j*.155,M);
+    K.box(.291,.157,.094,sign*.711,1.44,3.165,Md);
+    K.box(.237,.043,.104,sign*.711,1.453,3.169,mat('metal',0xc4dbdb,{emissive:new THREE.Color(.84,.83,.64)}));
+  }
   K.done(hull);
   // the ramp, hinged at the bottom of the back
   const ramp = new THREE.Group(); ramp.position.set(0, 0.7, -3.52); hull.add(ramp); const RK = new Kit(); RK.box(1.85, 1.25, 0.08, 0, 0.62, 0, P); for (let i = 0; i < 5; i++) RK.box(1.6, 0.03, 0.03, 0, 0.2 + i * 0.24, 0.05, Md); RK.box(0.08, 0.6, 0.05, 0.6, 0.8, -0.06, Md); RK.done(ramp);
@@ -134,6 +241,7 @@ function buildApc(side) {
   const RG = (() => { const parts = [new THREE.CylinderGeometry(0.31, 0.31, 0.42, 18).rotateZ(Math.PI / 2), new THREE.CylinderGeometry(0.13, 0.13, 0.46, 12).rotateZ(Math.PI / 2)]; for (let i = 0; i < 8; i++) { const a = i / 8 * Math.PI * 2; parts.push(new THREE.CylinderGeometry(0.025, 0.025, 0.48, 6).rotateZ(Math.PI / 2).translate(0, Math.cos(a) * 0.2, Math.sin(a) * 0.2)); } return mergeGeometries(parts.map(g => clean(g.toNonIndexed()))); })();
   const wheels = { list: [] }; for (const sx of [-1, 1]) for (const z of DW.z) wheels.list.push({ x: sx * DW.x, y: DW.y, z, r: DW.r, side: sx });
   wheels.tyre = new THREE.InstancedMesh(TG, Rb, 8); wheels.disc = new THREE.InstancedMesh(RG, M, 8); for (const im of [wheels.tyre, wheels.disc]) { im.castShadow = true; im.frustumCulled = false; hull.add(im); }
+  wheelHardware(hull,wheels,.216,Pd);
   // the turret: small, the light cannon in it
   const turret = new THREE.Group(); turret.position.set(0, 1.95, ARMOR.apc.pivot); hull.add(turret); const T = new Kit();
   T.cyl(0.62, 0.1, 0, 0.0, 0, Md, 'y', 22); T.plan([[0.35, 0.78], [0.6, 0.35], [0.62, -0.55], [-0.62, -0.55], [-0.6, 0.35], [-0.35, 0.78]], 0.02, 0.46, P, 0.04);

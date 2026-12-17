@@ -38,7 +38,7 @@ export class RiverFeed {
       if (!this.worker) { this.worker = new Worker(new URL('../gen/rivers-worker.js', import.meta.url), { type: 'module' }); this.worker.onerror = e => { console.warn('river thread', e.message); this.worker?.terminate(); this.worker = null; this.busy = null; this.update = () => {}; };
         this.worker.onmessage = ({ data }) => { if (data.list) this.cache.put(data.roads ? 'roads' : 'rivers', data.ri + ',' + data.rj, data.list); if (data.roads) { adoptLinks(this.planet, data.list, data.ri, data.rj); this.roadsDone.add(data.ri / 5 + ',' + data.rj / 5); } else adoptRiverCell(this.planet, data.ri, data.rj, data.list); this.busy = null; }; }
       this.busy = [ri, rj];
-      this.worker.postMessage({ universe: this.planet.universeSeed, address: this.planet.address.key, ri, rj, roads });
+      this.worker.postMessage({ frontier: this.planet.frontier, universe: this.planet.universeSeed, address: this.planet.address.key, ri, rj, roads });
     } catch (e) { console.warn('no river thread', e); this.update = () => {}; }
   }
 }

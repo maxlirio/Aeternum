@@ -20,7 +20,7 @@ const CORE_W = 3.6, LANDING = 1.4, MIN_ROOM = 3.2;
 const cache = new Map();
 
 export function buildingPlan(planet, settlement, b) {
-  const ck = planet.universeSeed.join(':') + '|' + b.key;
+  const ck = (planet.frontier || 0) + '|' + planet.universeSeed.join(':') + '|' + b.key;
   if (cache.has(ck)) return cache.get(ck);
   const plan = generatePlan(planet, settlement, b);
   cache.set(ck, plan);
