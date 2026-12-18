@@ -3,6 +3,8 @@
 // are kept aside, so it can be put back. Then the dyes: each part of the look that takes one gets its colour, the rest stay as they're made.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { finishGarment } from './garment-finish.js';
+import { addLining } from './lining.js';
 import { zoneOf } from '../game/outfits.js';
 
 const nameOf = o => o.userData?.name ?? o.name ?? '';
@@ -14,7 +16,12 @@ export { load as loadOutfit };
 // root: the loaded body's scene. look: { file (null: the issue look), hair (its file, with a bare head), dyes: { zone: '#hex' } }. → { zones: { key: { name, colour, meshes } } } of what's on now
 export async function wear(root, look = {}) {
   const S = root.userData.outfit ??= { base: null, on: [], file: null };
-  if (!S.base) { S.base = []; root.traverse(o => { if (o.isMesh) S.base.push([o, o.parent]); }); }
+  if (!S.base) {
+    S.base = [];
+    root.traverse(o => { if (o.isMesh) S.base.push([o, o.parent]); });
+    addLining(S.base);
+    for(const [m,parent] of S.base) if(!m.parent)parent.add(m);
+  }
   const file = look.file || null;
   if (file !== S.file) {
     let fresh = null;
@@ -33,6 +40,7 @@ export async function wear(root, look = {}) {
           const c = new THREE.Mesh(m.geometry, m.material.clone()); c.name = m.name; c.userData = { ...m.userData }; c.position.copy(m.position); c.quaternion.copy(m.quaternion); c.scale.copy(m.scale); fresh.push([c, p]);
         }
       }
+      addLining(fresh);
     }
     for (const [m] of S.on) { m.parent?.remove(m); for (const q of [].concat(m.material)) q.dispose(); }
     for (const [m, p] of S.base) { if (fresh) p.remove(m); else p.add(m); }
@@ -42,6 +50,10 @@ export async function wear(root, look = {}) {
   // the dyes
   const zones = {};
   for (const [m] of (S.file ? S.on : S.base)) { m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
+    finishGarment(m);
+    if (m.isSkinnedMesh && !/^(Body|Cards|Eye|Caruncle)/.test(m.name)) {
+      for (const q of [].concat(m.material)) q.side = THREE.DoubleSide;
+    }
     const z = zoneOf(nameOf(m)); if (!z) continue;
     for (const q of [].concat(m.material)) { q.userData.c0 ??= q.color.clone(); const d = look.dyes?.[z.key]; if (d) q.color.set(d); else q.color.copy(q.userData.c0);
       (zones[z.key] ||= { name: z.label, colour: '#' + q.userData.c0.getHexString(), meshes: [] }).meshes.push(nameOf(m)); }

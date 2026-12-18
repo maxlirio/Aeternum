@@ -1,4 +1,4 @@
-import { metroFor, metroTrip } from './gen/metro.js';
+import { avoidSteps, metroFor, metroTrip } from './gen/metro.js';
 import { TownLife } from './render/town-life.js';
 import { streetLighting } from './render/street-lighting.js';
 // ORBIS — boot and game loop. Wires the modules together; owns no game rules itself.
@@ -3361,6 +3361,7 @@ async function start(fresh) {
         if (!bootHold) for (let sub = 0, n = Math.ceil(dt / (1 / 120)); sub < n; sub++) ctrl.step(dt / n, input, moveSpeedFactor(player));
         if (TZ) { const out = !TZ.inside(ctrl.pos, 0.2); ctrl.pos = TZ.fromLevel(ctrl.pos); ctrl.vel = TZ.vecFrom(ctrl.vel); if (out) tiltIn = null; } else if (tiltIn) tiltIn = null;
         { const rb = ringHere(); if (rb) ctrl.pos = wrapRing(world, rb, ctrl.pos); }     // round the ring and back where you started
+        if (ctrl.mode === 'walk' && !TZ) avoidSteps(metroFor(planet, s), ctrl.pos);
         const hard = mayhem?.afterStep(t, dt, ctrl);
         if (hard > 9) hurtPlayer(Math.min(120, (hard - 8.5) ** 2 * 0.9), 'a hard landing');
       }
@@ -3508,7 +3509,7 @@ async function start(fresh) {
       });
     }
     vehView.update(visibleVehicles, paused ? 0 : dt);
-    avatar.setOpacity?.(Math.min(1, Math.max(0, (cam.cur - 0.6) / 0.9)));
+
     // aboard a wreck, in from its mouth: the sun's off you, and the lamp you carry lights you and what's close
     { const D = tiltIn?.dk, depth = D ? Math.max(0, Math.min(1, (D.ship(ctrl.pos)[0] * -1 + (D.place[0] - 6)) / 26)) : 0; avatar.setShade?.(1 - 0.93 * depth);
       headLamp.intensity = 7 * depth; if (depth > 0) headLamp.position.set(...toRender(ctrl.pos[0] - Math.sin(cam.yaw) * 1.4, ctrl.pos[1] + 2.1, ctrl.pos[2] - Math.cos(cam.yaw) * 1.4)); }
@@ -3745,8 +3746,7 @@ async function start(fresh) {
         camera.updateMatrixWorld(); _rm.multiplyMatrices(ringBend, camera.matrixWorld).decompose(camera.position, camera.quaternion, _rs); camera.updateMatrixWorld();
         avatar.object.updateMatrix(); _rm.multiplyMatrices(ringBend, avatar.object.matrix).decompose(avatar.object.position, avatar.object.quaternion, avatar.object.scale);
       } }
-    // The avatar's materials cache opacity. Hide attached gear too if a wall
-    // pushes the camera into the helmet. Normal visibility resets each frame.
+    // Keep the clothing opaque. Hide the entire rig together once the camera enters it.
     if (inside || tankV || scoped() || (!flight && !ride && cam.cur <= .62)) avatar.object.visible=false;
     if(dialogue && paused) frameSpeaker();
     war.step(dt, !!myCraft); combatView.update(war, toRender); drawMarkers();

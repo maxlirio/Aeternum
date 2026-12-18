@@ -34,7 +34,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
   const motion = soldierId == null ? null : soldierMotion(soldierId);
   let motionTime = 0, sightLean = 0;
   const [g] = await Promise.all([pack || new GLTFLoader().loadAsync(url), loadMixamo().catch(e => console.warn('recorded clips', e)), gripsReady()]), root = g.scene, by = {};
-  if (look) try { await wear(root, look); } catch (e) { console.warn('outfit', e); }
+  if (look || root.getObjectByName('Helm')) try { await wear(root, look || {}); } catch (e) { console.warn('outfit', e); }
   for (const id of ['sprint', 'rifle_walk', 'rifle_run', 'rifle_strafe_l', 'rifle_strafe_r', 'rifle_back', 'strafe_l', 'strafe_r', 'rifle_aim', 'rifle_fire', 'rifle_draw', 'bayonet', 'slash', 'hook', 'grenade', 'hit_a', 'hit_b', 'punched', 'land_hard', 'jump_down', 'get_up', 'dazed', 'death_front', 'death_back', 'dying', 'prone_fire', 'fight_a', 'fight_b', 'nade_stand', 'nade_crouch', 'jump_run', 'jump_up', 'fall']) { const c = clipFor(id); if (c && !g.animations.some(a => a.name === id)) g.animations.push(c); }      // (the recorded takes: player/mixamo.js)
   root.traverse(o => { if (o.name && !by[o.name]) by[o.name] = o; if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false; } });
   root.traverse(o => { if (o.isBone) o.userData.q0 = o.quaternion.clone(); });

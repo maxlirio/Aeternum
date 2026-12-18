@@ -236,3 +236,20 @@ export function metroTrip(line, from, t, pos) {
     },
   };
 }
+
+// The foot of the staircase is solid at street level. The guided ride
+// owns the ascent. Leave enough headroom to pass under the upper flight.
+export function avoidSteps(line, pos) {
+  if (!line || Math.abs(pos[1] - (line.level - 6.3)) > 2) return;
+  const sn = Math.sin(line.yaw), cs = Math.cos(line.yaw);
+  for (const { pos: start, side } of line.stops) {
+    const dx = pos[0] - start[0], dz = pos[2] - start[2];
+    const x = cs * dx - sn * dz, z = -side * (sn * dx + cs * dz);
+    if (Math.abs(x) >= 1.21 || z <= .62 || z >= 5.42) continue;
+    const d = Math.min(1.21 - Math.abs(x), z - .62, 5.42 - z);
+    const across = d === 1.21 - Math.abs(x) ? (x < 0 ? -d : d) : 0;
+    const along = across ? 0 : side * (z < 3.02 ? d : -d);
+    pos[0] += cs * across + sn * along;
+    pos[2] += cs * along - sn * across;
+  }
+}

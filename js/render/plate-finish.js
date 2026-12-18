@@ -72,8 +72,10 @@ export function plateFinish(panel) {
     count = { value: 0 };
   const make = (m) => {
     const copy = m.clone();
-    copy.customProgramCacheKey = () => 'aeternum-plate-1';
-    copy.onBeforeCompile = (shader) => {
+    const previous = copy.onBeforeCompile.bind(copy);
+    copy.customProgramCacheKey = () => 'aeternum-plate-2-' + m.customProgramCacheKey();
+    copy.onBeforeCompile = (shader, renderer) => {
+      previous(shader, renderer);
       shader.uniforms.impacts = hits;
       shader.uniforms.hitCount = count;
       shader.vertexShader =

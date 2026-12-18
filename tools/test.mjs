@@ -495,7 +495,7 @@ suites.encounters = async () => {
 suites.workday = async () => {
   const { getPopulation } = await import('../js/gen/population.js');
   const { dayIndex, dayPlan, whereAt } = await import('../js/gen/schedule.js');
-  const { metroFor, trainAt, metroTrip } = await import('../js/gen/metro.js');
+  const { avoidSteps, metroFor, trainAt, metroTrip } = await import('../js/gen/metro.js');
   const { townSociety, CIVIC_VERSION } = await import('../js/gen/society.js');
   const { INDUSTRIES } = await import('../js/gen/genome.js');
   const world = n => Object.assign(realPlanet(uni(n), HOMEWORLD), { frontier: CIVIC_VERSION });
@@ -518,6 +518,11 @@ suites.workday = async () => {
   check(segs.some(seg => seg.carrying && at(seg.t0+.2).task === 'carry'), 'cup disappears on walk');
   const trips = segs.filter(seg => seg.type === 'metro');
   check(trips.length === 2 && trips[0].pass.from !== trips[1].pass.from, 'missing return commute');
+  for (const stop of line.stops) {
+    const foot = line.at(stop.curb, stop.d+stop.side*15, stop.pos[1]);
+    avoidSteps(line, foot);
+    check(dist(stop.pos, foot)<.63, 'walker entered the lower stairs');
+  }
   for (const { pass, seat } of trips) {
     const now = pass.depart + line.transit/2;
     check(trainAt(line, pass.depart-4).doors === 1 && trainAt(line, pass.arrive+2).doors === 1 &&
