@@ -12,7 +12,9 @@ export function fittedModel(gun) {
   if (!template || !gun.userData.ready) return template;
   if (actions.has(gun)) return actions.get(gun).model;
   const parts = [];
-  const stock = gun.getObjectByName('stock');
+  const slider = gun.getObjectByName('stock_slider');
+  const rails = gun.getObjectByName('stock_top_bar');
+  const stock = gun.getObjectByName('stock') || rails || gun.getObjectByName('buffer_tube');
   const pad = gun.getObjectByName('butt_pad');
   let model = template;
   if (
@@ -22,19 +24,27 @@ export function fittedModel(gun) {
     ['shotgun', 'rifle', 'marksman', 'heavy', 'carbine', 'energy'].includes(template.family)
   ) {
     const z = template.stock[2];
-    const length = template.family === 'shotgun' ? 0.292 : template.family === 'heavy' ? 0.335 : 0.31;
+    const length = template.family === 'heavy' ? 0.271 : 0.278;
     const shift = -length - z;
     if (shift > 0) {
       stock.geometry.computeBoundingBox();
       const { min, max } = stock.geometry.boundingBox;
       const scale = 1 - shift / (max.z - min.z);
-      for (const part of ['stock', 'cheek_riser', 'monopod']) {
+      const stretch = rails
+        ? ['stock_top_bar', 'stock_bottom_bar', 'cheek_rest']
+        : slider
+          ? ['buffer_tube']
+          : ['stock', 'cheek_riser', 'monopod'];
+      for (const part of stretch) {
         const mesh = gun.getObjectByName(part);
         if (!mesh) continue;
         mesh.scale.z = scale;
         mesh.position.z = max.z * (1 - scale);
       }
-      pad.position.z += shift;
+      for (const name of ['butt_pad', 'butt_plate', 'stock_slider', 'stock_latch']) {
+        const part = gun.getObjectByName(name);
+        if (part) part.position.z += shift;
+      }
       gun.userData.butt = length;
       if (!sized.has(template)) {
         const slide = (v) => [v[0], v[1], v[2] + shift];
@@ -78,15 +88,18 @@ export function fittedModel(gun) {
 
 // Parts are per cloned weapon, never on the shared source geometry.
 // The hand and the pump use exactly the same displacement this frame.
-export function cycleAction(gun, age, period) {
+export function cycleAction(gun, age, period, inspect) {
   const action = actions.get(gun);
   if (!action) return 0;
   const smooth = MathUtils.smoothstep;
   const fast = Math.min(0.104, period * 0.94);
   const t = age / fast,
     p = age / Math.min(0.62, period * 0.95);
-  const bolt = smooth(t, 0, 0.29) * (1 - smooth(t, 0.38, 1));
-  const rack = smooth(p, 0.23, 0.53) * (1 - smooth(p, 0.58, 0.95));
-  for (const part of action.parts) part.mesh.position.z = part.origin - part.travel * (part.slow ? rack : bolt);
+  const bolt = inspect ?? smooth(t, 0, 0.29) * (1 - smooth(t, 0.38, 1));
+  const rack = inspect ?? smooth(p, 0.23, 0.53) * (1 - smooth(p, 0.58, 0.95));
+  for (const part of action.parts) {
+    const amount = inspect != null && part.mesh.name === 'trigger' ? 0 : part.slow ? rack : bolt;
+    part.mesh.position.z = part.origin - part.travel * amount;
+  }
   return rack * action.pump;
 }

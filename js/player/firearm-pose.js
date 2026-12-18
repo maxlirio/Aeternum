@@ -1,8 +1,8 @@
 import { Vector3 as V, Quaternion as Q, Euler, MathUtils } from 'three';
-import { weaponClearance, profile } from './weapon-clearance.js';
+import { SUPPORT, boxSupport, gloveSpread } from './support-grip.js';
+import { weaponClearance } from './weapon-clearance.js';
 import { solveLimb } from './limbik.js';
 import { fittedModel, cycleAction } from './weapon-action.js';
-import { ARMS_BY_MODEL } from '../gen/weapons.js';
 
 const up = new V(0, 1, 0);
 const position = (b) => b.getWorldPosition(new V());
@@ -46,7 +46,8 @@ export function firearmPose(by, root, motion = null) {
   }));
   const clear = weaponClearance(root);
   const history = [{}, {}];
-  const previous = new V();
+  const previous = new V(),
+    supportFingers = [];
   let current,
     lastCarry,
     lastYaw,
@@ -56,7 +57,20 @@ export function firearmPose(by, root, motion = null) {
   };
   let pace = 0,
     clock = 0;
-  function fit(gun, grips, weapon, dt, speed, aim, pitch, kick, stride = 0, shotAge = Infinity, sightFit = 0) {
+  function fit(
+    gun,
+    grips,
+    weapon,
+    dt,
+    speed,
+    aim,
+    pitch,
+    kick,
+    stride = 0,
+    shotAge = Infinity,
+    sightFit = 0,
+    display = null,
+  ) {
     const model = fittedModel(gun);
     const reset = current !== gun || dt > 0.14;
     if (reset) {
@@ -106,10 +120,12 @@ export function firearmPose(by, root, motion = null) {
     lastYaw = reset ? yaw : MathUtils.damp(lastYaw, yaw, response, dt);
     roll = reset ? bank : MathUtils.damp(roll, bank, response, dt);
     const tilt = mix(lastCarry + 0.058 * bounce, pitch, ready) - kick;
-    const heading = free * (lastYaw + 0.024 * swing);
+    const heading = free * (lastYaw + 0.024 * swing) + (display?.turn || 0);
     const frame = base
       .clone()
-      .multiply(new Q().setFromEuler(new Euler(tilt, heading, roll * free + 0.14 * kick, 'YXZ')));
+      .multiply(
+        new Q().setFromEuler(new Euler(tilt, heading, roll * free + 0.14 * kick + (display?.bank || 0), 'YXZ')),
+      );
     const modelPoint = (v) => new V(...v).applyQuaternion(frame);
     const anchor = pistol
       ? mid
@@ -162,11 +178,8 @@ export function firearmPose(by, root, motion = null) {
       const socketQ = frame.clone().multiply(mount.invert());
       const q = socketQ.clone().multiply(socket.quaternion.clone().invert());
       const offset = mountAt.applyQuaternion(socketQ).negate().sub(socket.position.clone().applyQuaternion(q));
-      if (i && pistol)
-        offset
-          .add(modelPoint(model.grip))
-          .sub(modelPoint(ARMS_BY_MODEL.l_caldera_rocket.grip2))
-          .add(modelPoint([0.034, -0.014, 0.021]));
+      // Reference the actual sidearm grip, not a long gun's second handle.
+      if (i && pistol) offset.copy(modelPoint(model.grip)).add(modelPoint([0.085, -0.051, -0.011]));
       const length = position(top).distanceTo(position(elbow)) + position(elbow).distanceTo(position(hand));
       return { offset, q, length };
     });
@@ -198,65 +211,40 @@ export function firearmPose(by, root, motion = null) {
     const bore = new V(0, 0, 1).applyQuaternion(frame);
     const down = new V(0, -1, 0).applyQuaternion(frame);
     const outward = new V(-1, 0, 0).applyQuaternion(frame);
-    const bounds = profile(gun, model);
-    const pump = cycleAction(gun, shotAge, weapon.every);
+
+    const pump = cycleAction(gun, shotAge, weapon.every, display?.cycle);
     arms.forEach(({ top, elbow, hand }, i) => {
       const { q, offset, length } = targets[i];
       const wrist = anchor.clone().add(offset);
-      if (i && !pistol) {
-        const d = wrist.clone().sub(shoulder[i]),
-          z = d.dot(bore);
-        // Reserve elbow flexion for absorbing recoil, even at full aim.
-        const reach = length * (0.897 + 0.045 * ready);
-        const max = Math.sqrt(Math.max(0, reach * reach - d.lengthSq() + z * z));
-        if (z > max) wrist.addScaledVector(bore, -Math.min(z - max, Math.max(0, (model.grip2?.[2] ?? 0) - 0.065)));
-      }
-      if (i && !pistol) {
-        const z = bore.dot(wrist.clone().sub(anchor));
-        const below = down.dot(wrist.clone().sub(anchor));
-        const side = -outward.dot(wrist.clone().sub(anchor));
-        let bottom = 0,
-          width = 0;
-        for (let j = 0; j < bounds.length; j += 2) {
-          const lo = bounds[j],
-            hi = bounds[j + 1];
-          if (hi[2] < z - 0.038 || lo[2] > z + 0.031) continue;
-          if (-lo[1] > below - 0.035) width = Math.max(width, hi[0]);
-          if (hi[0] > 0.014) bottom = Math.max(bottom, -lo[1]);
+      if (i && !pistol && SUPPORT[model.id]) {
+        const grip = new V().fromArray(SUPPORT[model.id]).multiplyScalar(0.001);
+        grip.z -= pump;
+        wrist.copy(anchor).add(grip.applyQuaternion(frame));
+        if (boxSupport(model.id)) q.premultiply(new Q().setFromAxisAngle(bore, Math.PI * 0.5));
+        // Allow the shoulder girdle to reach forward before drawing the
+        // glove toward the magazine. Keep both clavicle and arm lengths.
+        const clav = by.clavicle_l;
+        if (clav) {
+          const pivot = position(clav);
+          const near = shoulder[i].clone().sub(pivot).normalize();
+          const far = wrist.clone().sub(pivot).normalize();
+          const arc = near.angleTo(far);
+          const deficit = wrist.distanceTo(shoulder[i]) - length * 0.916;
+          const extend = 0.41 * Math.tanh(Math.max(0, deficit) / 0.083);
+          const delta = new Q().setFromUnitVectors(near, far);
+          const turn = new Q().slerp(delta, Math.min(1, extend / Math.max(0.001, arc)));
+          set(clav, turn.multiply(rotation(clav)));
+          shoulder[i] = position(top);
         }
-        const drum = model.family === 'heavy' && model.grip2?.[1] < -0.05;
-        const depth = Math.max(0, bottom + 0.036 - below);
-        const across = Math.max(0, width + 0.036 - side);
-        // Keep the support palm on the fore-end. Prefer clearing a magazine
-        // to the side rather than dropping the wrist below the whole box.
-        const lateral = MathUtils.smoothstep(depth - across, -0.02, 0.02);
-        wrist.addScaledVector(down, Math.min(0.046, depth) * (1 - lateral));
-        wrist.addScaledVector(outward, -Math.min(0.052, across) * lateral);
-        if (drum) wrist.addScaledVector(down, 0.019).addScaledVector(outward, -0.012);
-        // A support grip above the box leaves the cuff alongside the box
-        // as the arm folds. Clear the outer face along the whole cuff.
-        if (model.family === 'heavy' && model.grip2?.[1] >= 0) {
-          const lip = model.hi[0] - side - Math.min(0.052, across) * lateral;
-          wrist.addScaledVector(outward, -MathUtils.clamp(lip + 0.031, 0, 0.038));
-        }
-      }
-      if (i && gun.userData.pump) {
-        // Keep the wrist in front of the trigger guard. In close poses
-        // the fingers can reach the rear edge of the sliding fore-end.
-        const along = bore.dot(wrist.clone().sub(anchor));
-        wrist.addScaledVector(bore, Math.max(0, 0.131 - along) - pump);
-        wrist.addScaledVector(outward, -pump * 0.19);
       }
       // Near full extension a millimetre of wrist movement can swing
       // the elbow several centimetres. Ease into the reach limit.
       if (i) {
         const delta = wrist.clone().sub(shoulder[i]);
-        const limit = length * 0.927,
-          slack = length * 0.046;
+        const limit = length * (pistol ? 0.927 : 0.964),
+          slack = length * (pistol ? 0.046 : 0.029);
         if (delta.length() > limit)
-          wrist
-            .copy(shoulder[i])
-            .add(delta.setLength(limit + slack * Math.tanh((delta.length() - limit) / slack)));
+          wrist.copy(shoulder[i]).add(delta.setLength(limit + slack * Math.tanh((delta.length() - limit) / slack)));
       }
       const hint = shoulder[i]
         .clone()
@@ -266,6 +254,22 @@ export function firearmPose(by, root, motion = null) {
       const pole = poles[i].lerp(hint, pistol ? 0.77 : i ? 0.61 : 0.7);
       solveLimb(top, elbow, hand, wrist, bendGuide(history[i], shoulder[i], wrist, pole, base, dt));
       set(hand, q);
+      if (i && pistol) {
+        if (!supportFingers.length) cupSidearm(by, frame, supportFingers);
+        else {
+          for (const [joint, rotation] of supportFingers) joint.quaternion.copy(rotation);
+          hand.updateMatrixWorld(true);
+        }
+      }
+      const spread = i && !pistol && gloveSpread(model.id);
+      if (spread) {
+        const axis = bore.clone().applyQuaternion(q.invert());
+        const open = new Q().setFromAxisAngle(axis, spread);
+        for (const finger of ['index', 'middle', 'ring', 'pinky'])
+          by[finger + '_01_l']?.quaternion.premultiply(open);
+        by.thumb_01_l?.quaternion.premultiply(open.invert());
+        hand.updateMatrixWorld(true);
+      }
     });
   }
   fit.sling = (gun, frame, at, back) => {
@@ -273,4 +277,49 @@ export function firearmPose(by, root, motion = null) {
     if (model) clear.sling(gun, model, frame, at, back);
   };
   return fit;
+}
+
+// A pistol's support hand closes over the firing fingers below the guard.
+// Orient each segment along the outside of that fist in the gun's frame.
+// The thumb rides forward beside the frame, clear of the reciprocating slide.
+const cup = {
+  index: [
+    [-34, -9, 23],
+    [-25, -2, 3],
+    [-18, 0, -7],
+  ],
+  middle: [
+    [-43, -3, 14],
+    [-26, -1, -3],
+    [-16, 0, -13],
+  ],
+  ring: [
+    [-36, -1, 14],
+    [-24, -2, -4],
+    [-15, 0, -14],
+  ],
+  pinky: [
+    [-28, 0, 13],
+    [-20, 1, -3],
+    [-12, 3, -9],
+  ],
+  thumb: [
+    [-34, 30, 13],
+    [-18, 18, 18],
+    [-5, 5, 25],
+  ],
+};
+function cupSidearm(by, frame, cache) {
+  for (const [name, path] of Object.entries(cup)) {
+    for (let j = 0; j < path.length; j++) {
+      const joint = by[name + '_0' + (j + 1) + '_l'];
+      const link = by[name + '_0' + Math.min(3, j + 2) + '_l'];
+      if (!joint || !link) continue;
+      const q = rotation(joint);
+      const from = link.position.clone().normalize().applyQuaternion(q);
+      const to = new V(...path[j]).normalize().applyQuaternion(frame);
+      set(joint, new Q().setFromUnitVectors(from, to).multiply(q));
+      cache.push([joint, joint.quaternion.clone()]);
+    }
+  }
 }

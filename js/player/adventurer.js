@@ -18,6 +18,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { captureRest, applyClimbPose, solveLimb } from './limbik.js';
 import { captureHand } from './grasp.js';
 import { armObject, gripsReady, gripOf } from '../render/weapons.js';
+import { supportPattern } from './support-grip.js';
 import { Holder } from './hold/grip.js';
 import { ARMS } from '../gen/weapons.js';
 import { WEAPONS } from '../sim/processes/combat.js';
@@ -224,6 +225,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
   const UP = new THREE.Vector3(0, 1, 0), wq = new THREE.Quaternion(), wq2 = new THREE.Quaternion();
   const setWorldQuat = (b, q) => { b.parent.getWorldQuaternion(wq2).invert(); b.quaternion.copy(wq2.multiply(q)); b.updateMatrixWorld(true); };
   const recoil=recoilMotion();
+  let presentation = null;
   let kick=0, shotAge=Infinity, plume=null, shotIndex=0;
   function shoulderGun(k) {
     const gun = held.children[0], meta = gun?.userData.meta; if (!meta?.two || !by.upperarm_r) return;
@@ -382,12 +384,14 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       if (Math.abs(o - opacity) < 0.01) return; opacity = o; root.visible = o > 0.02;
       for (const m of mats) { m.transparent = o < 0.99 || m.userData.t0; m.opacity = o; m.depthWrite = o >= 0.99 ? m.userData.d0 : false; }
     },
-    setHeld(id) {
+    // Only the armoury preview skips the gameplay draw and stow clips.
+    presentWeapon(pose) { presentation = pose; },
+    setHeld(id, preview = false) {
       this._requested = id;
       if (this._stowing) return;
       if (heldId === id) return; const was = heldId && WEAPONS[heldId], W = id && WEAPONS[id];
       // a long gun put away: the recorded put-back over the shoulder, the gun in the hand until it's there
-      if (was?.ranged && was.two && !(W?.ranged && W.two) && clip('rifle_draw')) {
+      if (!preview && was?.ranged && was.two && !(W?.ranged && W.two) && clip('rifle_draw')) {
         this._stowing = true;
         play('rifle_draw', { from: 3.3, to: 5.6, rate: 1.9, upper: true, done: () => {
           this._stowing = false;
@@ -398,7 +402,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       }
       for (const take of takes) if (take.swing) take.out = true;
       recoil.reset(); shotAge=Infinity; firing=0; kick=0; heldId = id; held.clear(); plume=null; graspTime = 0; fight = id && id !== 'fists' ? fightOf(id) : null; blowN = 0;
-      if (!pack?.field && W?.ranged && W.two && !(was?.ranged && was.two) && clip('rifle_draw')) play('rifle_draw', { from: 0.5, to: 3.1, rate: 1.9, upper: true });      // (and one taken up: off the back, into the hands)
+      if (!preview && !pack?.field && W?.ranged && W.two && !(was?.ranged && was.two) && clip('rifle_draw')) play('rifle_draw', { from: 0.5, to: 3.1, rate: 1.9, upper: true });      // (and one taken up: off the back, into the hands)
       long = !!(W && W.ranged && W.two);
       const idleWas = aimIdle, stance = n => fight.still ? (act[n + ':held'] ||= mixer.clipAction(clip(n).clone())) : act[n];      // (a stance that's one held frame of a take has an action of its own: the take itself is played over it)
       aimIdle = W && id !== 'fists' && !(W.ranged && W.two) ? (W.ranged ? act.pistol_idle : fight ? stance(fight.idle) : act.sword_idle) || null : null; if (idleWas && idleWas !== aimIdle) { idleWas.weight = 0; idleWas.stop(); } if (fight?.still && aimIdle) { aimIdle.timeScale = 0; aimIdle.time = 0; } else if (aimIdle) aimIdle.timeScale = 1;
@@ -407,7 +411,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       if (id && this.planet && W && id !== 'fists') { const gun = armObject(this.planet, id), adv = gun.userData.meta?.adv; held.add(gun);
         if (W.ranged && !W.launcher) { plume=muzzlePlume(W.energy); held.add(plume); }
         // a make with stored grips lies in the hand as its grip has it; one without, by its grip point in the middle of the palm
-        if (adv) { stored.r = gripOf(adv, 'r'); stored.l = gripOf(adv, 'l') || (ranged&&!long ? gripOf('l_caldera_rocket','l'):null); if (stored.r) { gun.position.fromArray(stored.r.p); gun.quaternion.fromArray(stored.r.q); } else gun.position.fromArray(gun.userData.meta.grip).multiplyScalar(-1); } }
+        if (adv) { stored.r = gripOf(adv, 'r'); stored.l = gripOf(supportPattern(adv), 'l') || (ranged&&!long ? gripOf('l_caldera_rocket','l'):null); if (stored.r) { gun.position.fromArray(stored.r.p); gun.quaternion.fromArray(stored.r.q); } else gun.position.fromArray(gun.userData.meta.grip).multiplyScalar(-1); } }
     },
     // k 0..1 how far the gun's up; pitch the camera's (+ looking down)
     aimGun(k, pitch) { gunTarget = motion ? motion.lift(k) : k; gunPitch = pitch; },
@@ -608,7 +612,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
         groundBoots(0, root.position.y, 0, 0, contactQ);
       }
       // Body contact and recoil must finish before constraining the weapon.
-      if (fitted) fitGun(held.children[0], stored, ARMS[heldId], dt, speed, prone ? 1 : gunUp, gunPitch, kick, riflePhase, shotAge, sightFit);
+      if (fitted) fitGun(held.children[0], stored, ARMS[heldId], dt, speed, prone ? 1 : gunUp, gunPitch, kick, riflePhase, shotAge, sightFit, presentation);
       if (plume) flashAt(plume, held.children[0], shotAge, ARMS[heldId], 1+.17*Math.sin(shotIndex*8.4));
       for (const take of takes) {
         if (!take.touch || take.out || dt <= 0 || take.t < take.startCheck || take.k < 0.45) continue;
