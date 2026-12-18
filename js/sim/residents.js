@@ -24,7 +24,8 @@ export class Residents {
     out.sort((a, b) => a[0] - b[0]);
     this.near = out.slice(0, MAX_DRAWN).map(x => x[1]);
     // prepare tomorrow's plans a few at a time during the last hours of the day
-    const D = dayIndex(this.pop.planet, t), frac = t / this.pop.planet.dayLength + 0.3 - D;
+    const local = t + (this.pop.s.dayOffset || 0);
+    const D = dayIndex(this.pop.planet, local), frac = local / this.pop.planet.dayLength + 0.3 - D;
     if (frac > 0.85) {
       if (this.warmFor !== D + 1) { this.warmFor = D + 1; this.warmI = 0; }
       for (let k = 0; k < 25 && this.warmI < this.pop.people.length; k++) dayPlan(this.pop, this.pop.people[this.warmI++], D + 1);
@@ -38,12 +39,16 @@ export class Residents {
   // offline time, witnesses and distant people are unaffected.
   agents(t, dt = 0, player = null, world = null) {
     const list = this.near.map(p => {
-      const lag = this.lag.get(p.id) || 0;
+      let lag = this.lag.get(p.id) || 0;
+      if(lag){
+        const seg=whereAt(this.pop,p,t).seg;
+        if(seg.fixed||seg.type==='metro')lag=0;
+      }
       return { id: p.id, person: p, ...whereAt(this.pop, p, t - lag), age: p.age };
     });
     if (!dt) return list;
     for (const a of list) {
-      if (!a.moving) { this.lag.delete(a.id); this.side.delete(a.id); continue; }
+      if (!a.moving||a.seg?.fixed) { this.lag.delete(a.id); this.side.delete(a.id); continue; }
       const fx = Math.sin(a.facing), fz = Math.cos(a.facing), rx = fz, rz = -fx;    // forward, right
       let want = 0, block = false;
       const consider = (ox, oy, oz, r) => {

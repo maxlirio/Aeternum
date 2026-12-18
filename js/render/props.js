@@ -1,3 +1,4 @@
+import { Furnishings } from './furnishings.js';
 // Furniture and fixtures drawn from the built asset library (tools/assets/build.py):
 // assets/props.glb holds one mesh per variant, its material slots named after the shared
 // tileable PBR surfaces in assets/materials/. A prop in a floor plan is a logical box
@@ -132,6 +133,7 @@ const VIEWS = new Map();      // model part → copies of its geometry no town's
 export class PropView {
   constructor(lib, radius = 26) {
     this.lib = lib; this.R = radius; this.group = new THREE.Group(); this.group.name = 'props';
+    this.furniture = new Furnishings();
     this.place = new Map();       // variant name → [{ m: Matrix4, c: Color, p: [x, z] (group-local) }]
     this.meshes = null;
     this.owner = null; this.live = null;      // (owner: the building what's added next stands in; live: when set, only what stands in these buildings is drawn. render/settlement-mesh.js)
@@ -142,6 +144,12 @@ export class PropView {
   add(pr, frame, len, dep, rng) {
     const v = variantFor(this.lib, pr.kind, len, dep, pr.h);
     if (!v) return false;
+    if ((pr.kind==='desk'&&pr.face===0)||(pr.kind==='chair'&&pr.face===2)) {
+      const [o,x,z]=frame;
+      frame=[o.map((a,i)=>a+len*x[i]+dep*z[i]),x.map(a=>-a),z.map(a=>-a)];
+    }
+    if (pr.kind==='fridge'||pr.kind==='desk') this.furniture.add(pr,this.owner,frame,len,dep);
+    if (pr.kind==='fridge'){rng.next();return true;}
     const [o, ex, ez] = frame, [L, D, H] = v.dims;
     const m = new THREE.Matrix4().set(
       ex[0] * len / L, 0, ez[0] * dep / D, o[0],
@@ -154,8 +162,9 @@ export class PropView {
     return true;
   }
   // what stood in a building that's come down: gone (inside(x, z): is that point in it, in the town's own frame)
-  clearIn(inside) { for (const list of this.place.values()) for (const it of list) if (!it.dead && inside(it.p[0], it.p[1])) it.dead = true; }
+  clearIn(inside) { for(const it of this.furniture.items)if(inside(...it.p))it.dead=true; for (const list of this.place.values()) for (const it of list) if (!it.dead && inside(it.p[0], it.p[1])) it.dead = true; }
   build() {
+    this.furniture.build(this.group);
     this.meshes = [];
     for (const [name, list] of this.place) {
       const v = this.lib.variants.get(name);
@@ -172,6 +181,7 @@ export class PropView {
   update(x, y, z) {
     if (!this.meshes) return;
     const R2 = this.R * this.R, L = this.live;
+    this.furniture.update(it=>!it.dead && (!L||it.b==null||L.has(it.b)) && (x-it.p[0])**2+(z-it.p[1])**2<R2 && Math.abs(it.y-y)<=7);
     for (const { im, list, tinted } of this.meshes) {
       let n = 0;
       for (const it of list) {
@@ -186,6 +196,6 @@ export class PropView {
     }
   }
   // This town's gone: its copies of the models go back for the next town to use. (Disposing one would free the buffers every other copy shares.)
-  release() { for (const { im } of this.meshes || []) { (VIEWS.get(im.prim) || VIEWS.set(im.prim, []).get(im.prim)).push(im.geometry); im.dispose(); } this.meshes = null; }
+  release() { this.furniture.release(); for (const { im } of this.meshes || []) { (VIEWS.get(im.prim) || VIEWS.set(im.prim, []).get(im.prim)).push(im.geometry); im.dispose(); } this.meshes = null; }
   get drawn() { return this.meshes ? this.meshes.reduce((n, m) => n + m.im.count, 0) : 0; }
 }

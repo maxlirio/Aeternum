@@ -10,10 +10,10 @@ import { streetFrame, lotCorners, overlapsRoad } from './street-frame.js';
 import { Rng } from '../core/prng.js';
 import { hash01, derive } from '../core/hash.js';
 import { REGION } from '../core/units.js';
-import { globeOf, wellInside } from './globe.js';
+import { geoAt, globeOf, wellInside } from './globe.js';
 import { rawHeight } from './terrain.js';
 import { bindSky, townAltitude } from './skyisles.js';
-import { siteFit } from './society.js';
+import { CIVIC_VERSION, siteFit } from './society.js';
 import { mainLand } from './land.js';
 import { getCity } from './city.js';
 import { placeName, personName, companyName, streetWord, streetSuffix } from './names.js';
@@ -126,6 +126,11 @@ function generate(planet, rx, rz) {
     contours, angle, cos: Math.cos(angle), sin: Math.sin(angle),
     roads: [], nodes: [], buildings: [], pads: [], outRoads: [],
   };
+  // Longitude belongs to this settlement, independent of the player's position.
+  // The home patch uses the clock at the map origin.
+  if (planet.frontier >= CIVIC_VERSION && Math.hypot(s.cx, s.cz) > 20000) {
+    s.dayOffset = geoAt(planet, s.cx, s.cz).lon / (2 * Math.PI) * planet.dayLength;
+  }
   s.toWorld = (u, v) => [s.cx + u * s.cos - v * s.sin, s.cz + u * s.sin + v * s.cos];
   s.toLocal = (x, z) => { const dx = x - s.cx, dz = z - s.cz; return [dx * s.cos + dz * s.sin, -dx * s.sin + dz * s.cos]; };
   if (planet.frontier) {

@@ -42,7 +42,8 @@ export const wageOf = (job, rank = 0) => Math.round(roleFor(job).wage * Math.pow
 export const WEEK = 7;
 export const weekOf = (planet, t) => Math.floor(dayIndex(planet, t) / WEEK);
 export function openings(pop, store, bKey, t) {
-  const W = weekOf(pop.planet, t), seed = pop.planet.universeSeed, ws = dayStart(pop.planet, W * WEEK);
+  const W = weekOf(pop.planet, t + (pop.s.dayOffset || 0)), seed = pop.planet.universeSeed;
+  const ws = dayStart(pop.planet, W * WEEK, pop.s.dayOffset);
   // the week's postings are the posts that were free when the week began: one filled since
   // keeps its place on the list (and is struck off), one that fell vacant waits for next week
   const freeAtStart = pop.jobs.filter(j => j.b === bKey && roleFor(j)).filter(j => {
@@ -71,17 +72,17 @@ export function headOf(pop, bKey) {
 // Shifts of a held job (pj: { hours, offDays }) as absolute time windows.
 export function shiftOn(planet, pj, D) {
   if (pj.offDays.includes(((D % 7) + 7) % 7)) return null;
-  const HR = planet.dayLength / 24, T0 = dayStart(planet, D);
+  const HR = planet.dayLength / 24, T0 = dayStart(planet, D, pj.dayOffset);
   const [a, b] = pj.hours;
   return { D, t0: T0 + a * HR, t1: T0 + (b > a ? b : b + 24) * HR };
 }
 // The first shift that ends after t (it may already be under way).
 export function nextShift(planet, pj, t) {
-  for (let D = dayIndex(planet, t) - 1; ; D++) { const s = shiftOn(planet, pj, D); if (s && s.t1 > t) return s; }
+  for (let D = dayIndex(planet, t, pj.dayOffset) - 1; ; D++) { const s = shiftOn(planet, pj, D); if (s && s.t1 > t) return s; }
 }
 // Shifts that start at or after t (used when hired: you begin with a whole shift).
 export function firstShiftAfter(planet, pj, t) {
-  for (let D = dayIndex(planet, t); ; D++) { const s = shiftOn(planet, pj, D); if (s && s.t0 >= t) return s; }
+  for (let D = dayIndex(planet, t, pj.dayOffset); ; D++) { const s = shiftOn(planet, pj, D); if (s && s.t0 >= t) return s; }
 }
 
 // How a hiring manager weighs an applicant. Returns { chance, why } — why explains a 0.

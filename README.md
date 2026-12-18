@@ -22,6 +22,16 @@ The app is buildless: plain ES modules plus three.js r165 from a CDN. No install
 hold F to force a lock · J work / civic office (job board, pay fines) · C your background · Esc menu (leave, backup, restore, world log) · F3 stats ·
 Shift+T skip one hour (developer).
 
+### Daily life and the metro
+
+In new universes the terrain around a settlement influences its industry, workshop signs and jobs. Offshore settlements support port trades. Distant towns follow their own local solar time for resident routines and paid shifts. Existing saves retain their original industry assignments and shift clocks.
+
+Adults follow shifts, days off and journeys between home and their workplace. Look for coworkers taking coffee breaks outside offices, stores, hangars and workshops. At close range you can see them use their kitchen, get into and out of bed, work at desks or tend equipment. Kitchen and break props are visual and do not draw down shop inventory.
+
+Larger towns with a suitable road corridor can support a two-stop elevated metro. Residents compare the walking route with the trip via both stations, including the wait. At the foot of the stairs press **E** to travel. **Space** skips the platform wait by advancing world time. Saving before departure returns you to the origin on load. After departure you resume by the destination stairs.
+
+[Try the metro in Rykraen Landing](http://127.0.0.1:8517/?store=mem&auto=new&seed=48ea7887bd7e090b&visit=metro&slowz) with the local server running. This preview uses a temporary save.
+
 ### Boats
 
 Look for a moored Tern 8 or Cormorant 12 at fishing ports, offshore towns, wide river quays and some beaches. Approach on foot or swim alongside and press **E**. From the water's edge or while swimming, **B** calls a Tern and **Shift+B** calls a Cormorant into nearby clear water. Each type has one callable boat per world.

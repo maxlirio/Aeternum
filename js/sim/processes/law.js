@@ -23,7 +23,7 @@ const roll = (ctx, ...parts) => hash01(ctx.planet.universeSeed, parts.map(p => t
 // `who`) is in it.
 export function firstPresence(pop, bKey, t, who = pop.people.filter(p => p.homeB === bKey || (p.job && pop.jobById.get(p.job).b === bKey))) {
   let best = Infinity, by = null;
-  const D0 = dayIndex(pop.planet, t);
+  const D0 = dayIndex(pop.planet, t, pop.s.dayOffset);
   for (const p of who) for (let D = D0; D <= D0 + 2; D++) {
     const seg = dayPlan(pop, p, D).segs.find(g => g.type === 'at' && g.place.b?.key === bKey && g.t1 > t);
     if (seg) { const at = Math.max(seg.t0, t); if (at < best) { best = at; by = p; } break; }

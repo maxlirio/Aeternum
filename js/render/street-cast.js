@@ -1,3 +1,4 @@
+import {workingPose} from './routine-pose.js';
 import * as THREE from 'three';
 import { boxing } from './boxing.js';
 import { bootContact, copyRig, separatePair, recoil } from './sparring.js';
@@ -78,6 +79,7 @@ async function citizen(group, outfit, clips, gender) {
   delete actor.userData.outfit;
   const spawn=()=>{
     const instance=copyRig(actor);
+    for(const name of ['DailyDrink','DailyMeal'])instance.getObjectByName(name)?.removeFromParent();
     instance.traverse(m=>{ if(m.isMesh) m.material=m.material.clone(); });
     return makeCitizen(group,outfit,clips,gender,instance,spawn);
   };
@@ -91,6 +93,7 @@ function makeCitizen(group,outfit,clips,gender,actor,spawn) {
   const mixer = new THREE.AnimationMixer(actor), actions = new Map();
   const spine = actor.getObjectByName('spine_03'), head = actor.getObjectByName('head');
   const plant = bootContact(actor);
+  const daily=workingPose(actor);
   const arm = ['upperarm_r','lowerarm_r','hand_r'].map(name => actor.getObjectByName(name));
   const restArms=fit?['l','r'].map(side=>['upperarm','lowerarm','hand'].map(part=>actor.getObjectByName(part+'_'+side))):[];
   const target = new THREE.Vector3(), pole = new THREE.Vector3(), wrist = new THREE.Vector3();
@@ -139,7 +142,8 @@ function makeCitizen(group,outfit,clips,gender,actor,spawn) {
     for (const [bone, rotation] of offsets) bone.quaternion.copy(rotation);
     actor.visible = true;
     actor.position.fromArray(agent.pos);
-    actor.rotation.y = agent.facing;
+    actor.rotation.set(0,agent.facing,0,'YXZ');
+    daily.reset();
     if (agent.dialogue) dt=agent.dialogue.dt;
     const frame = agent.duel, weight = frame ? frame.weight * (1 - (frame.release || 0)) : agent.clip?.w ?? 0;
     walk = THREE.MathUtils.damp(walk, Number(!!agent.moving), 10, dt);
@@ -200,6 +204,7 @@ function makeCitizen(group,outfit,clips,gender,actor,spawn) {
     if (!frame?.boxing) recoil(spine, head, frame?.response || (age / 0.07) * Math.exp(1 - age / 0.07));
     if (frame || agent.clip) plant(frame?.rest || 0, agent.pos[1] + 0.043, 0.15, (frame?.lower || 0) * weight);
     else actor.position.y += 0.043;
+    daily.apply(agent);
   } };
 }
 
@@ -287,7 +292,7 @@ export class StreetCast {
     const candidates = [];
     for (const agent of list) {
       if (!agent.person || agent.age < 18 || (agent.clip && !this.clips.has(agent.clip.id)) ||
-          agent.pose === 'lie' || agent.pose === 'sit' || agent.uniform || agent.bKey) continue;
+          agent.uniform || (!agent.task && (agent.pose === 'lie' || agent.pose === 'sit' || agent.bKey))) continue;
       const distance = Math.hypot(agent.pos[0] - eye.x, agent.pos[1] - eye.y, agent.pos[2] - eye.z);
       const existing = this.assigned.has(agent.id);
       if (agent.dialogue || agent.duel || distance < (existing ? 17 : 13)) candidates.push([agent.dialogue ? -120 : agent.duel ? -100 : distance - (existing ? 2 : 0), agent]);

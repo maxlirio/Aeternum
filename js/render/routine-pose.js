@@ -1,0 +1,249 @@
+import * as T from 'three';
+import { solveLimb } from '../player/limbik.js';
+import { hashStr } from '../core/hash.js';
+
+const V = (...args) => new T.Vector3(...args),
+  smooth = T.MathUtils.smoothstep,
+  lerp = T.MathUtils.lerp;
+const world = (bone) => bone.getWorldPosition(V());
+function aim(bone, child, dir) {
+  if (!child) return;
+  const delta = new T.Quaternion().setFromUnitVectors(world(child).sub(world(bone)).normalize(), dir.normalize());
+  bone.quaternion.copy(
+    bone.parent
+      .getWorldQuaternion(new T.Quaternion())
+      .invert()
+      .multiply(delta)
+      .multiply(bone.getWorldQuaternion(new T.Quaternion())),
+  );
+}
+function drink(actor) {
+  const root = new T.Group();
+  actor.add(root);
+  const ring = (r, h, y, color, top = r) => {
+    const part = new T.Mesh(
+      new T.CylinderGeometry(top, r, h, 24),
+      new T.MeshStandardMaterial({ color, roughness: 0.5 }),
+    );
+    part.position.y = y;
+    root.add(part);
+  };
+  ring(0.041, 0.132, 0, 0xefe0c4, 0.054);
+  ring(0.048, 0.069, -0.004, 0x914829, 0.054);
+  ring(0.057, 0.014, 0.065, 0x3b231f);
+  ring(0.05, 0.009, 0.075, 0x684633);
+  return root;
+}
+export function workingPose(actor) {
+  const bone = (name) => actor.getObjectByName(name);
+  const hip = bone('pelvis'),
+    head = bone('head'),
+    chest = bone('spine_03');
+  const sides = ['r', 'l'].map((tag, i) => {
+    const get = (k) => bone(k + '_' + tag);
+    return {
+      s: i ? 1 : -1,
+      leg: ['thigh', 'calf', 'foot'].map(get),
+      arm: ['upperarm', 'lowerarm', 'hand'].map(get),
+      knuckle: get('middle_01'),
+      fingers: ['index', 'middle', 'ring', 'pinky']
+        .map((n) => [get(n + '_01'), get(n + '_02'), get(n + '_03')])
+        .filter((f) => f.every(Boolean)),
+    };
+  });
+  const gear = [];
+  actor.traverse((m) => {
+    if (m.isMesh && /^(Pack|Headset)/.test(m.name)) gear.push([m, m.visible]);
+  });
+  const cup = drink(actor);
+  cup.name = 'DailyDrink';
+  cup.visible = false;
+  const carton = new T.Group();
+  carton.name = 'DailyMeal';
+  actor.add(carton);
+  carton.visible = false;
+  for (const [y, h, c] of [
+    [0, 0.187, 0xe39b35],
+    [0.029, 0.055, 0xffe0a8],
+    [0.107, 0.027, 0x265246],
+  ]) {
+    const w = y > 0.1 ? 0.062 : 0.105;
+    const o = new T.Mesh(new T.BoxGeometry(w, h, w), new T.MeshStandardMaterial({ color: c }));
+    o.position.y = y;
+    carton.add(o);
+  }
+  const fingers = sides.flatMap((s) => s.fingers.flat().map((n) => [n, n.quaternion.clone()]));
+  const reset = () => {
+    for (const [m, v] of gear) m.visible = v;
+    cup.visible = carton.visible = false;
+    for (const [b, rot] of fingers) b.quaternion.copy(rot);
+  };
+  const apply = (a) => {
+    const kind = a.task;
+    if (!kind || a.clip || a.duel || a.dialogue || a.activity === 'running from gunfire') return;
+    for (const [m, v] of gear)
+      m.visible = v && (kind === 'passenger' || (!m.name.startsWith('Pack') && kind !== 'bed'));
+    const t = a.elapsed || 0,
+      seed = (hashStr(86, a.id) % 193) * 0.23,
+      time = t * (0.93 + 0.12 * Math.sin(seed)) + seed;
+    const yaw = new T.Quaternion().setFromAxisAngle(V(0, 1, 0), a.facing),
+      origin = V(...a.pos);
+    const vec = (...args) => V(...args).applyQuaternion(yaw),
+      pt = (...args) => vec(...args).add(origin);
+    const locate = (o, point) => o.position.copy(actor.worldToLocal(point.clone()));
+    const shift = (target) => {
+      actor.position.add(target.sub(world(hip)));
+      actor.updateWorldMatrix(true, false);
+    };
+    const arm = (limb, goal, high = false) => {
+      const { s, arm } = limb;
+      solveLimb(...arm, goal, pt(s * 0.41, high ? 1.22 : 0.7, high ? -0.19 : -0.15));
+    };
+    const grasp = (limb) => {
+      const { arm, s, knuckle, fingers } = limb;
+      aim(arm[2], knuckle, vec(-s * 0.13, 0.13, 1));
+      for (const [i, f] of fingers.entries()) {
+        aim(f[0], f[1], vec(-s * 0.49, 0, 1));
+        aim(f[1], f[2], vec(-s, 0, -0.13));
+      }
+    };
+    const legs = (side, x, y, z, kneeY, kneeZ) => {
+      const foot = side.leg[2],
+        q = foot.getWorldQuaternion(new T.Quaternion());
+      solveLimb(...side.leg, pt(x, y, z), pt(x, kneeY, kneeZ));
+      foot.quaternion.copy(foot.parent.getWorldQuaternion(new T.Quaternion()).invert().multiply(q));
+    };
+    if (kind === 'bed') {
+      const { rise, turn, stand } = a.rest;
+      const recline = 1 - rise;
+      actor.rotation.set(-1.56 * recline + 0.17 * rise * (1 - stand), a.facing, 0, 'YXZ');
+      shift(pt(0, 0.157 + 0.813 * stand, -0.03 * recline));
+      head.rotateX(0.17 * recline);
+      head.rotateY(0.14 * recline);
+      chest.rotateX(0.042 * rise + 0.011 * Math.sin(time * 2));
+      for (const limb of sides) {
+        const s = limb.s;
+        const foot = limb.leg[2],
+          q = foot.getWorldQuaternion(new T.Quaternion());
+        const reach = lerp(0.827, 0.39, turn);
+        solveLimb(
+          ...limb.leg,
+          pt(s * 0.126, 0.127 - 0.52 * turn * (1 - stand), lerp(reach, 0.055, stand)),
+          pt(s * 0.126, 0.61 + 0.48 * stand, 1.06),
+        );
+        foot.quaternion.copy(foot.parent.getWorldQuaternion(new T.Quaternion()).invert().multiply(q));
+        arm(limb, pt(s * 0.266, 0.142 + 0.82 * stand, 0.12 + 0.16 * rise * (1 - stand)));
+      }
+      return;
+    }
+    if (kind === 'typing') {
+      const sit = smooth(Math.min(t, a.remaining), 0, 1.17),
+        scan = smooth(Math.sin(time * 0.98), 0.66, 0.98);
+      actor.rotation.x = sit * (0.115 - 0.068 * scan + 0.022 * Math.sin(1.83 * time));
+      shift(pt(0, 0.973 - 0.383 * sit, 0.021 * sit));
+      head.rotateX(0.15 - 0.197 * scan);
+      head.rotateY(0.05 * Math.sin(time * 0.86));
+      for (const limb of sides) {
+        const s = limb.s;
+        legs(limb, s * 0.126, 0.123, 0.062 + (0.346 + s * 0.032) * sit, 0.67, 0.86);
+        const tap = time * 13.3 + s * 1.68;
+        const active = 1 - scan * 0.83;
+        const wrist = pt(
+          s * (0.094 + 0.026 * Math.sin(tap * 0.43)),
+          0.84 + 0.011 * Math.sin(tap) * active,
+          0.435 + 0.014 * Math.cos(tap * 0.31),
+        );
+        arm(limb, wrist);
+        aim(limb.arm[2], limb.knuckle, vec(-s * 0.06, -0.24, 1));
+        for (const [i, f] of limb.fingers.entries()) {
+          const key = active * Math.max(0, Math.sin(tap + i * 4.19));
+          aim(f[0], f[1], vec(0.03 * s, -0.19 - key * 0.52, 1));
+          aim(f[1], f[2], vec(0.05 * s, -0.63 - key * 0.63, 1));
+        }
+      }
+      return;
+    }
+    if (kind === 'passenger') {
+      const sway = 0.035 * Math.sin(time * 1.82);
+      chest.rotateZ(sway);
+      head.rotateY(-0.28 + 0.13 * Math.sin(time * 0.91));
+      for (const limb of sides) arm(limb, pt(limb.s * 0.232, 0.921, 0.06));
+      return;
+    }
+    if (kind === 'counter' || kind === 'assembly') {
+      actor.rotation.x = 0.105 + 0.033 * Math.cos(time * 2);
+      head.rotateX(0.21 + 0.05 * Math.sin(time * 3));
+      for (const limb of sides) {
+        const s = limb.s,
+          beat = 2.9 * time + s * 1.2;
+        const top = a.seg.place.plan.props[a.seg.place.anchor.prop].h;
+        arm(
+          limb,
+          pt(
+            s * 0.142 + 0.058 * Math.sin(beat),
+            Math.min(1.18, top + 0.141) + 0.047 * Math.sin(beat * 1.3),
+            0.395 + 0.066 * Math.sin(beat),
+          ),
+        );
+      }
+      return;
+    }
+    if (kind === 'meal') {
+      arm(sides[0], pt(-0.214, 1.05, 0.23));
+      grasp(sides[0]);
+      carton.visible = true;
+      locate(carton, world(sides[0].arm[2]).add(vec(0.061, 0.006, 0.074)));
+      return;
+    }
+    if (kind === 'fridge') {
+      const reach = smooth(t, 1.19, 2.86) * (1 - smooth(t, 3.3, 4.95));
+      const slide = smooth(t, 0.03, 0.54) * (1 - smooth(t, 1.39, 2.03));
+      const look = smooth(t, 4.1, 5.27) * (1 - smooth(t, 6.55, 7.77));
+      actor.rotation.x = 0.245 * reach + 0.085 * slide + 0.045 * look;
+      shift(pt(0, 0.975 - 0.05 * reach, 0.032 * reach));
+      for (const l of sides) legs(l, l.s * 0.145, 0.118, l.s * 0.095, 0.6, 0.79);
+      head.rotateX(0.18 + 0.19 * look);
+      chest.rotateY(-0.09 * reach);
+      arm(sides[1], pt(0.237, 1.01 + 0.3 * slide, 0.065 + 0.34 * slide));
+      const goal = pt(
+        -0.224 + 0.15 * reach + 0.08 * look,
+        1.02 + 0.122 * reach + 0.22 * look,
+        0.088 + 0.472 * reach + 0.16 * look,
+      );
+      arm(sides[0], goal);
+      if (t > 2.77) {
+        grasp(sides[0]);
+        carton.visible = true;
+        locate(carton, world(sides[0].arm[2]).add(vec(0.061, 0.006, 0.074)));
+      }
+      return;
+    }
+    if (!['pour', 'carry', 'coffee'].includes(kind)) return;
+    const pour = kind === 'pour',
+      pick = pour ? smooth(t, 3.27, 4.17) * (1 - smooth(t, 4.51, 5.76)) : 0;
+    const drinkTime = (t + seed) % 12.68;
+    const sip = kind === 'coffee' ? smooth(drinkTime, 0.6, 1.6) * (1 - smooth(drinkTime, 2.39, 3.29)) : 0;
+    const button = pour ? smooth(t, 0.13, 0.83) * (1 - smooth(t, 1.29, 2.1)) : 0;
+    if (pour) {
+      actor.rotation.x = 0.14 * pick + 0.09 * button;
+      head.rotateX(0.17);
+      shift(pt(0, 0.98, 0.034 * pick));
+      arm(sides[0], pt(-0.24, 0.92, 0.085));
+    }
+    const holding = !pour || t >= 4.1;
+    const target = pt(0.227 - 0.114 * sip, 1.06 + 0.429 * sip + 0.024 * Math.sin(time * 3), 0.31 - 0.147 * sip);
+    if (pour) target.lerp(pt(0, 1.022, 0.422), pick);
+    const hand = sides[1];
+    const goal = target.clone().add(vec(hand.s * 0.076, -0.012, -0.066));
+    if (pour && t < 4.1)
+      goal.lerp(pt(0.21 + 0.085 * button, 0.94 + 0.266 * button, 0.079 + 0.33 * button), 1 - pick);
+    arm(hand, goal);
+    if (holding) grasp(hand);
+    cup.visible = holding || t > 0.95;
+    const c = holding ? world(hand.arm[2]).add(vec(-hand.s * 0.076, 0.012, 0.066)) : pt(0, 1.022, 0.422);
+    locate(cup, c);
+    cup.rotation.x = -0.65 * sip;
+    if (sip) head.rotateX(-0.1 * sip);
+  };
+  return { apply, reset };
+}

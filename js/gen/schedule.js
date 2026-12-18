@@ -5,16 +5,19 @@
 // The same function serves distant people (never rendered), nearby people (rendered
 // every frame), offline time and witnesses — no per-person state is ever stored.
 import { Rng } from '../core/prng.js';
-import { derive } from '../core/hash.js';
+import { derive, hashStr } from '../core/hash.js';
 import { buildingPlan } from './building.js';
 import { tripPoints } from './paths.js';
 import { pavement } from './street-frame.js';
 import { buildingToWorld } from './place.js';
 
+import { metroFor, ticket, stationPath, trainAt } from './metro.js';
+import { bedside, fridgePlace, breakFor } from './routine.js';
+
 const WALK = 1.3;                                 // m/s
 
-export function dayIndex(planet, t) { return Math.floor(t / planet.dayLength + 0.3); }
-export function dayStart(planet, D) { return (D - 0.3) * planet.dayLength; }
+export function dayIndex(planet, t, offset = 0) { return Math.floor((t + offset) / planet.dayLength + 0.3); }
+export function dayStart(planet, D, offset = 0) { return (D - 0.3) * planet.dayLength - offset; }
 
 // ---- places
 function anchorPlace(pop, bKey, ai, slot = 0) {
@@ -29,7 +32,7 @@ const homeAnchors = (pop, p, kinds) => {
 };
 
 // ---- day plan
-const plans = new Map();
+const calendars = new WeakMap();
 // Friends who have the same day off walk to opposite ends of a shop window.
 // Reserve each frontage only once, with a staggered break by neighbourhood.
 const breaks = new WeakMap();
@@ -57,31 +60,90 @@ function meetups(pop, day) {
   return places;
 }
 export function dayPlan(pop, p, D) {
-  const key = (pop.planet.frontier || 0) + '|' + p.id + '|' + (p.rev || '') + '|' + D;   // rev: a live resident's home/job/age (world/town.js)
-  let plan = plans.get(key);
-  if (plan) return plan;
-  if (plans.size > 4000) plans.clear();
-  plan = buildDay(pop, p, D);
-  plans.set(key, plan);
-  return plan;
+  let days = calendars.get(pop);
+  if (!days) calendars.set(pop, days = new Map());
+  const key = (pop.planet.frontier || 0) + '|' + D;
+  let day = days.get(key);
+  if (!day) {
+    if (days.size >= 4) days.delete(days.keys().next().value);
+    day = { plans: new Map(), bookings: new Map(), next: 0 };
+    days.set(key, day);
+  }
+  const cached = day.plans.get(p.id);
+  if (cached && cached.rev === p.rev) return cached;
+  function schedule(person) {
+    const plan = buildDay(pop, person, D, day.bookings);
+    plan.rev = person.rev;
+    day.plans.set(person.id, plan);
+    return plan;
+  }
+  // Allocate carriage spaces in stable census order even if a distant
+  // witness is queried first. Warm the ordinary daily cache as we go.
+  if (p.job && metroFor(pop.planet, pop.s)) {
+    while (day.next < pop.people.length) {
+      const person = pop.people[day.next++];
+      if (person.id === p.id) break;
+      if (person.job && !day.plans.has(person.id)) schedule(person);
+    }
+  }
+  return schedule(p);
 }
 
-function buildDay(pop, p, D) {
+function buildDay(pop, p, D, bookings) {
   const { planet } = pop;
   const rng = new Rng(derive(p.seed, 'day', [D]));
-  const T0 = dayStart(planet, D), T1 = dayStart(planet, D + 1), HR = planet.dayLength / 24;
+  const T0 = dayStart(planet, D, pop.s.dayOffset), T1 = dayStart(planet, D + 1, pop.s.dayOffset);
+  const HR = planet.dayLength / 24;
   const at = h => T0 + h * HR;
   const segs = [];
   const bed = anchorPlace(pop, p.homeB, p.bed.anchor, p.bed.slot);
   let here = bed, t = T0;
   const stay = (place, until, activity) => { if (until > t) { segs.push({ type: 'at', t0: t, t1: until, place, activity }); t = until; } };
-  const go = (place, activity) => {
+  const speed=WALK*(.9+.2*p.social);
+  const walk=(route,activity,place,extra={})=>{
+    const duration=route.length/speed;
+    segs.push({type:'move',t0:t,t1:t+duration,route,to:place,activity,...extra});t+=duration;
+  };
+  const go = (place, activity, travel=false) => {
     const pts = tripPoints(planet, pop.s, here, place);
     if (!pts || pts.length < 2) return false;
-    const route = polyline(pts, place);
-    const dur = route.length / (WALK * (0.9 + 0.2 * p.social));
-    segs.push({ type: 'move', t0: t, t1: t + dur, route, to: place, activity });
-    t += dur; here = place; return true;
+    const route=polyline(pts);
+    const line=travel && route.length>124 && metroFor(planet,pop.s);
+    if(line){
+      const [a,b]=line.stops;
+      const distance=(u,v)=>Math.hypot(u[0]-v[0],u[2]-v[2]);
+      const start=pts[0],end=pts.at(-1);
+      const from=Number(distance(start,b.pos)<distance(start,a.pos));
+      const origin=line.stops[from],dest=line.stops[1-from];
+      if(distance(start,origin.pos)+distance(end,dest.pos)<route.length-60){
+        const first=tripPoints(planet,pop.s,here,origin),last=tripPoints(planet,pop.s,dest,place);
+        if(first?.length>1&&last?.length>1){
+          const entry=polyline(first),exit=polyline(last);
+          const pass=ticket(line,p,from,t+entry.length/speed+24,bookings);
+          if (!pass) { walk(route,activity,place); here=place; return true; }
+          const up=stationPath(line,from,pass.slot),down=stationPath(line,1-from,pass.slot);
+          const climb=polyline(up.path),descend=polyline(down.path.slice().reverse());
+          const ready=t+(entry.length+climb.length)/speed;
+          const leave=pass.depart-7.6+(pass.slot>=2?1.23:0), finish=pass.arrive+8+(descend.length+exit.length)/speed;
+          if(ready<=leave && finish<t+route.length/speed && finish<T1){
+            if (!bookings.has(pass.depart)) bookings.set(pass.depart, new Map());
+            bookings.get(pass.depart).set(pass.slot, p.id);
+            walk(entry,'walking to the metro',origin);
+            walk(climb,'climbing to the platform',origin,{fixed:true});
+            stay({pos:up.path.at(-1),pose:'stand',facing:line.yaw-Math.PI/2},leave,'waiting for the metro');
+            walk(polyline([up.path.at(-1),...up.inside]),'boarding the metro',origin,{fixed:true});
+            segs.push({type:'metro',t0:t,t1:pass.arrive+1.6,pass,seat:up.seat,activity:'riding the metro'});
+            t=pass.arrive+1.6;
+            walk(polyline([...down.inside].reverse().concat([down.path.at(-1)])),'leaving the metro',dest,{fixed:true});
+            walk(descend,'leaving the station',dest,{fixed:true});
+            walk(exit,activity,place);here=place;return true;
+          }
+        }
+      }
+    }
+    walk(route,activity,place,{carrying:activity==='bringing coffee',meal:here.task==='fridge'&&activity==='breakfast'});
+    here=place;
+    return true;
   };
   const homeSpot = (kinds) => { const c = homeAnchors(pop, p, kinds); if (!c.length) return null; const { i } = rng.pick(c); return anchorPlace(pop, p.homeB, i); };
   const errand = () => {
@@ -125,15 +187,31 @@ function buildDay(pop, p, D) {
   const wake = (child ? 7.2 : old ? 6.8 : working ? Math.max(4.5, job.hours[0] - 1.6) : 7.6) + p.wakeBias * 0.5 + rng.range(-0.3, 0.3);
   const sleep = (child ? 20.5 : old ? 21.6 : 22.6) + p.wakeBias * 0.4 + rng.range(-0.4, 0.5);
 
+  const daily = planet.frontier && p.age>=18;
+  const exit = daily && bedside(bed,p.bed.slot);
+  if (exit) {
+    bed.task='bed'; bed.exit=exit;
+    bed.shift=bed.anchor.slots>1 ? (p.bed.slot ? .33 : -.33) : 0;
+    bed.spot.x=exit.x; bed.spot.z=exit.z;
+  }
   stay(bed, at(wake), 'sleeping');
+  const fridge=daily && fridgePlace(pop,p);
+  if(fridge && go(fridge,'going to the kitchen')) stay(here,t+7.8,'getting breakfast');
   const breakfast = homeSpot(['kitchen', 'livingkitchen']) || homeSpot(['sit']);
   if (breakfast && go(breakfast, 'breakfast')) stay(breakfast, t + rng.range(0.3, 0.6) * HR, 'breakfast');
   if (working) {
     const workPlace = anchorPlace(pop, job.b, job.anchor);
     const lounge = homeSpot(['sit', 'living']);
-    const leaveBy = at(job.hours[0]) - 0.35 * HR;
+    const stagger = daily && !job.security ? hashStr(D, p.id) % 91 : 0;
+    const leaveBy = at(job.hours[0]) - 0.35 * HR - stagger;
     if (lounge && t < leaveBy - 0.3 * HR && go(lounge, 'at home')) stay(lounge, Math.max(t, leaveBy - 0.05 * HR), 'at home');
-    if (go(workPlace, 'commuting')) {
+    if(daily && !job.security) {
+      const prop=workPlace.plan.props[workPlace.anchor.prop];
+      workPlace.task=prop?.kind==='chair'?'typing':prop?.kind==='machine'||prop?.kind==='bench'?'assembly':'counter';
+      // Allow time for the walk, stairs and a possible missed train.
+      if(t<leaveBy)stay({...here, task:null},leaveBy,'at home');
+    }
+    if (go(workPlace, 'commuting',daily)) {
       if (job.patrol) { // officers alternate desk time with walking a beat through town
         const end = at(job.hours[1]);
         while (t < end - 0.6 * HR) {
@@ -143,7 +221,22 @@ function buildDay(pop, p, D) {
         }
         if (here !== workPlace) go(workPlace, 'on patrol');
         if (here === workPlace) stay(workPlace, Math.max(t, end), 'on duty');
-      } else stay(workPlace, Math.max(t, at(job.hours[1])), 'working');
+      } else {
+        const pause=daily&&!job.security&&breakFor(pop,p,D);
+        if(pause && t<at(pause.hour)){
+          stay(here,at(pause.hour)+pause.delay,'working');
+          if(go(pause.counter,'going for coffee')){
+            stay(here,t+6.6,'getting coffee');
+            if(go(pause.talk,'bringing coffee'))stay(here,at(pause.hour+.17),'on a coffee break');
+            go(workPlace,'returning to work');
+          }
+        }
+        stay(here, Math.max(t, at(job.hours[1]) + stagger*.67), 'working');
+      }
+    }
+    if (daily && here===workPlace) {
+      const home=lounge || homeSpot(['stand']);
+      if(home)go(home,'commuting home',true);
     }
     if (rng.chance(0.35)) errand();
     // free afternoon/evening before dinner
@@ -209,18 +302,39 @@ function worldFacing(s, b, a) { // building-local angle → world angle
 
 // Where is person p at time t?
 export function whereAt(pop, p, t) {
-  const plan = dayPlan(pop, p, dayIndex(pop.planet, t));
+  const plan = dayPlan(pop, p, dayIndex(pop.planet, t, pop.s.dayOffset));
   let lo = 0, hi = plan.segs.length - 1;
   while (lo < hi) { const m = (lo + hi + 1) >> 1; if (plan.segs[m].t0 <= t) lo = m; else hi = m - 1; }
   const seg = plan.segs[lo];
+  if(seg.type==='metro'){
+    const {line}=seg.pass,train=trainAt(line,t);
+    return {pos:line.at(-.56,train.d+seg.seat),facing:line.yaw+Math.PI/2,pose:'stand',moving:false,
+      bKey:null,k:null,activity:seg.activity,seg,task:'passenger',elapsed:t-seg.t0};
+  }
   if (seg.type === 'at') {
     const pl = seg.place, pos = placePos(pop, pl);
-    return { pos, facing: pl.b ? worldFacing(pop.s, pl.b, pl.facing) : pl.facing, pose: pl.pose, moving: false, bKey: pl.b?.key || null, k: pl.b ? pl.spot.k : null, activity: seg.activity, seg };
+    if(pl.task==='bed'){
+      // Sit up first, pivot with hips on the edge, then transfer weight
+      // to the feet. At either end of a walk the route meets the bedside.
+      const settling = seg.t0 > plan.T0 ? t-seg.t0 : Infinity;
+      const waking = seg.t1 < plan.T1 ? seg.t1-t : Infinity;
+      const age = Math.min(settling, waking);
+      const progress=(a,b)=>{const v=Math.min(1,Math.max(0,(b-age)/(b-a)));return v*v*(3-2*v)};
+      const rise=progress(2.5,4.5),turn=progress(1.2,3.4),stand=progress(0,1.22);
+      const {anchor:a,exit:{side,edge,offset},shift}=pl;
+      const u=shift*(1-turn)+side*((edge-.14)*turn+.42*stand);
+      const x=a.x+Math.cos(a.facing)*u+Math.sin(a.facing)*offset*turn;
+      const z=a.z-Math.sin(a.facing)*u+Math.cos(a.facing)*offset*turn;
+      return {pos:buildingToWorld(pop.s,pl.b,x,pl.y-.55*stand,z),task:'bed',rest:{rise,turn,stand},
+        facing:worldFacing(pop.s,pl.b,a.facing+side*turn*Math.PI/2),pose:'lie',moving:false,bKey:pl.b.key,k:pl.spot.k,
+        activity:age>4.5?'sleeping':waking<settling?'getting up':'settling into bed',seg};
+    }
+    return { pos, task:pl.task, elapsed:t-seg.t0, remaining:seg.t1-t, facing: pl.b ? worldFacing(pop.s, pl.b, pl.facing) : pl.facing, pose: pl.pose, moving: false, bKey: pl.b?.key || null, k: pl.b ? pl.spot.k : null, activity: seg.activity, seg };
   }
   const { pts, cum, length } = seg.route;
   const d = Math.min(length, Math.max(0, (t - seg.t0) / (seg.t1 - seg.t0) * length));
   let i = 1; while (i < cum.length - 1 && cum[i] < d) i++;
   const a = pts[i - 1], b = pts[i], f = cum[i] > cum[i - 1] ? (d - cum[i - 1]) / (cum[i] - cum[i - 1]) : 0;
   return { pos: [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f], facing: Math.atan2(b[0] - a[0], b[2] - a[2]), pose: 'walk', moving: true,
-    bKey: null, k: null, activity: seg.activity, seg, routeIndex: i, nextDoor: b.door || a.door || null };
+    bKey: null, k: null, task:seg.carrying?'carry':seg.meal?'meal':null, elapsed:t-seg.t0, activity: seg.activity, seg, routeIndex: i, nextDoor: b.door || a.door || null };
 }

@@ -6,6 +6,32 @@ import { Rng } from '../core/prng.js';
 import { derive, hash01 } from '../core/hash.js';
 import { INDUSTRIES, GOVERNMENTS } from './genome.js';
 
+import { mainLand } from './land.js';
+import { rawHeight } from './terrain.js';
+
+export const CIVIC_VERSION=6;
+// Read the resource catchment beyond the graded lots. National policy still
+// matters, but ocean platforms and inland mines need different workforces.
+export function localIndustry(planet,s,policy) {
+  if (!(planet.frontier>=CIVIC_VERSION) || planet.genome.noGround) return policy;
+  const samples=[mainLand(planet,s.cx,s.cz).kind];
+  for(let i=0;i<8;i++){
+    const a=i*Math.PI/4,d=s.R+360+i%3*216;
+    const x=s.cx+Math.cos(a)*d,z=s.cz+Math.sin(a)*d;
+    samples.push(rawHeight(planet,x,z)<planet.seaLevel?'coast':mainLand(planet,x,z).kind);
+  }
+  const coast=s.onWater || samples.includes('coast');
+  let best=-1, industry=policy;
+  for (const [index,[id,I]] of Object.entries(INDUSTRIES).entries()) {
+    if (!I.near.length || (I.form==='port'&&!coast) || (s.onWater&&I.form!=='port'))continue;
+    const n=samples.filter(k=>I.near.includes(k)).length;
+    const score=n*.72+(s.onWater?5:0)+(policy===id?2.5:0)+(id===planet.genome.society.primary?1:0)
+      +hash01(s.seed,[7127,index])*2;
+    if ((n||s.onWater||id===policy)&&score>best){industry=id;best=score;}
+  }
+  return industry;
+}
+
 const memo = new WeakMap();
 // The nations, with their capitals placed on the land around home (nation 0's capital is home's region).
 export function nationsOf(planet) {
@@ -41,7 +67,7 @@ export function townSociety(planet, s) {
   if (s.society) return s.society;
   const S = planet.genome?.society; if (!S) return (s.society = null);
   const W = nationAt(planet, s.cx, s.cz), nat = W.nation, u = hash01(s.seed, [7101]);
-  const industry = u < 0.55 ? S.primary : u < 0.85 ? S.secondary : nat.econ, G = GOVERNMENTS[nat.gov] || GOVERNMENTS.council;
+  const industry = localIndustry(planet,s,u < 0.55 ? S.primary : u < 0.85 ? S.secondary : nat.econ), G = GOVERNMENTS[nat.gov] || GOVERNMENTS.council;
   const gangs = Math.min(1, S.gangs * G.gangs * (0.5 + hash01(s.seed, [7102])) * (s.R > 220 ? 1.2 : 0.8));
   const front = frontAt(planet, s.cx, s.cz);
   return (s.society = { nation: nat, government: nat.gov, govLabel: G.label, ruler: G.title, law: G.law, industry, industryLabel: INDUSTRIES[industry]?.label || industry, gangs, front });

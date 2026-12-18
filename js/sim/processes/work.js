@@ -39,7 +39,7 @@ function takeJob(ctx, job, t) {
   const R = roleFor(job), seed = hash01(planet.universeSeed, [hashStr(13, job.id), hashStr(17, pl.id)]);
   const off1 = Math.floor(seed * 7), off2 = (off1 + 3 + Math.floor(seed * 1000) % 2) % 7;  // two days off a week
   pl.job = { id: job.id, b: job.b, employer: job.employer, title: job.title, hours: job.hours, offDays: [off1, off2], rank: 0, wage: wageOf(job, 0),
-    skill: R.skill, since: t, good: 0, missed: 0, shifts: 0, worked: 0, earned: 0 };
+    dayOffset: ctx.pop?.s.dayOffset || 0, skill: R.skill, since: t, good: 0, missed: 0, shifts: 0, worked: 0, earned: 0 };
   if (!pl.keys.includes(job.b)) { pl.keys = [...pl.keys, job.b]; pl.job.key = true; }   // staff keys, returned when you leave
   store.patchDelta(`job/${job.id}`, { holder: pl.id, since: t, takenAt: t, vacatedAt: undefined });
   scheduleShift(ctx, firstShiftAfter(planet, pl.job, t));

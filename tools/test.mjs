@@ -492,6 +492,78 @@ suites.encounters = async () => {
   check(!ongoing && full.time >= full.dur && cast.every(agent => agent.duel.weight === 0), 'ends with both actors blended back to idle');
 };
 
+suites.workday = async () => {
+  const { getPopulation } = await import('../js/gen/population.js');
+  const { dayIndex, dayPlan, whereAt } = await import('../js/gen/schedule.js');
+  const { metroFor, trainAt, metroTrip } = await import('../js/gen/metro.js');
+  const { townSociety, CIVIC_VERSION } = await import('../js/gen/society.js');
+  const { INDUSTRIES } = await import('../js/gen/genome.js');
+  const world = n => Object.assign(realPlanet(uni(n), HOMEWORLD), { frontier: CIVIC_VERSION });
+  const p = world(20), s = getSettlement(p, 0, 0), pop = getPopulation(p, s), line = metroFor(p, s);
+  const who = pop.people.find(a => a.given === 'Roous' && a.surname === 'Bryrkral');
+  const D = dayIndex(p, 3200000000);
+  const { segs, T0, T1 } = dayPlan(pop, who, D);
+  const at = t => whereAt(pop, who, t);
+  const dist = (a,b) => Math.hypot(...a.map((x,i) => x-b[i]));
+  check(at(T0+.1).activity === 'sleeping' && at(T1-.1).activity === 'sleeping', 'wakes at day boundary');
+  check(at(segs[0].t1-1).activity === 'getting up' && at(segs.at(-1).t0+1).activity === 'settling into bed', 'bed transitions');
+  for (const task of ['fridge','typing','pour','coffee']) {
+    const seg = segs.find(a => a.place?.task === task);
+    check(seg && at(seg.t0+3).task === task, 'missing routine ' + task);
+  }
+  const pause = segs.find(a => a.place?.task === 'coffee'), t = (pause.t0 + pause.t1)/2;
+  const mate = whereAt(pop, pop.byId.get(pause.place.friend), t);
+  check(mate.task === 'coffee' && mate.seg.place.friend === who.id && Math.abs(dist(mate.pos,at(t).pos)-1.52)<.01,
+    'break partners out of sync');
+  check(segs.some(seg => seg.carrying && at(seg.t0+.2).task === 'carry'), 'cup disappears on walk');
+  const trips = segs.filter(seg => seg.type === 'metro');
+  check(trips.length === 2 && trips[0].pass.from !== trips[1].pass.from, 'missing return commute');
+  for (const { pass, seat } of trips) {
+    const now = pass.depart + line.transit/2;
+    check(trainAt(line, pass.depart-4).doors === 1 && trainAt(line, pass.arrive+2).doors === 1 &&
+      !trainAt(line, now).doors, 'boarding times disagree with doors');
+    check(dist(at(now).pos, line.at(-.56,line.len/2+seat)) < .001, 'passenger lost the moving train');
+    const ride = metroTrip(line,pass.from,pass.depart-60,line.stops[pass.from].pos);
+    check(ride.sample(ride.crossing-.1).state === 'Waiting' && ride.sample(ride.crossing+.8).state === 'Boarding',
+      'player wait or boarding');
+    check(dist(ride.sample(ride.go+line.transit/2).pos, line.at(.08,line.len/2)) < .001 &&
+      dist(ride.sample(ride.finish+.01).pos,line.stops[1-pass.from].pos)<.001, 'player misses destination');
+  }
+  for (const seg of segs.slice(1)) {
+    check(dist(at(seg.t0-.001).pos,at(seg.t0+.001).pos) < .1, 'jump before ' + seg.activity);
+  }
+  let rides = 0;
+  for (const q of [p, world(30), world(12)]) {
+    const group = getPopulation(q, getSettlement(q,0,0)), day = dayIndex(q,3200000000);
+    const booked = new Set();
+    for (const a of [...group.people].reverse()) {
+      for (const { pass } of dayPlan(group,a,day).segs) if (pass) {
+        const key = pass.depart + '/' + pass.slot;
+        check(!booked.has(key), 'two passengers in one space');
+        booked.add(key); rides++;
+      }
+    }
+  }
+  const ocean = world(30), port = getSettlement(ocean,2,0);
+  const industry = townSociety(ocean,port).industry;
+  check(port.onWater && INDUSTRIES[industry].form === 'port', 'offshore jobs ignore coast');
+  check(getPopulation(ocean,port).jobs.some(j => INDUSTRIES[industry].jobs.includes(j.title)), 'no local jobs');
+  // A town roughly a quarter of the way around the globe is six hours ahead.
+  const far = getSettlement(ocean,3741,0), locals = getPopulation(ocean,far);
+  const { shiftOn } = await import('../js/gen/careers.js');
+  const officer = locals.people.find(a => a.job && !a.offDays.includes(D%7) &&
+    locals.jobById.get(a.job).bType === 'office' && !locals.jobById.get(a.job).security);
+  const job = locals.jobById.get(officer.job);
+  const sh = shiftOn(ocean,{ ...job, offDays:officer.offDays, dayOffset:far.dayOffset },D);
+  check(Math.abs(far.dayOffset / ocean.dayLength - .25)<.001, 'longitude has no effect on town clock');
+  check(whereAt(locals,officer,sh.t0+ocean.dayLength/24).activity === 'working', 'employee misses local shift');
+  check(whereAt(locals,officer,sh.t0-5*ocean.dayLength/24).activity === 'sleeping', 'employee awake before dawn');
+  const outpost=world(1);
+  check(!metroFor(outpost,getSettlement(outpost,0,0)), 'sparse camp received a metro');
+  check(!metroFor(p,{ buildings:s.buildings, roads:[] }), 'metro without a viable corridor');
+  console.log(' ',rides,'passenger trips across three towns, two-way player ride, break partners, kitchen and bed');
+};
+
 suites.people = async () => {
   const { getPopulation, occupation } = await import('../js/gen/population.js');
   const { whereAt, dayPlan, dayIndex } = await import('../js/gen/schedule.js');

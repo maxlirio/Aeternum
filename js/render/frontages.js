@@ -82,7 +82,8 @@ export function frontages(town, M) {
     ink.font = 'bold 14px sans-serif';
     ink.fillStyle = tint;
     const hours = b.hours ? '   ' + b.hours.map(t => String(t).padStart(2, '0')).join('–') : '';
-    ink.fillText((trades[b.type] || 'DOMICILE') + hours, 70, 66, 173);
+    const local = b.type === 'workshop' && town.society?.industryLabel;
+    ink.fillText((local ? local.toUpperCase() : trades[b.type] || 'DOMICILE') + hours, 70, 66, 173);
     ink.restore();
     const u0 = (x + 2) / sheet.width, u1 = (x + width - 2) / sheet.width;
     const v0 = 1 - (y + height - 2) / sheet.height, v1 = 1 - (y + 2) / sheet.height;
