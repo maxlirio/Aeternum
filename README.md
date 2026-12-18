@@ -24,13 +24,19 @@ Shift+T skip one hour (developer).
 
 ### Boats
 
-Look for a moored Tern 8 or Cormorant 12 at fishing ports, offshore towns and some beaches. Approach on foot or swim alongside and press **E**. From the water's edge or while swimming, **B** calls a Tern and **Shift+B** calls a Cormorant into nearby clear water. Each type has one callable boat per world.
+Look for a moored Tern 8 or Cormorant 12 at fishing ports, offshore towns, wide river quays and some beaches. Approach on foot or swim alongside and press **E**. From the water's edge or while swimming, **B** calls a Tern and **Shift+B** calls a Cormorant into nearby clear water. Each type has one callable boat per world.
 
 Use **W/S** for forward and reverse thrust, **A/D** to steer, **Shift** for full power, **Space** to brake and **V** to change view. Slow down before leaving with **E**. The boat stays where you leave it. Saving at the helm puts you back aboard at rest.
 
-The Tern needs 0.56 m of water and the Cormorant needs 1.02 m. The depth gauge reads under the centre of the hull. Watch for warnings when the bow or stern reaches shallower water. Boats use sea-level water, including connected bays and lakes. Elevated rivers and background fishing traffic remain separate.
+The Tern needs 0.56 m of water and the Cormorant needs 1.02 m. The depth gauge reads under the centre of the hull. Watch for warnings when the bow or stern reaches shallower water. On rivers the gauge also shows the downstream current. A boat left in neutral drifts. Hold **Space** to stay put, and press **E** beside a clear quay to step ashore. The keel and cabin have to clear the riverbed and bridges. New universes get wider lower reaches and higher bridge spans. Existing saves keep the original river widths and road grades.
 
-To try a launch without touching an existing save, append `?auto=new&store=mem&seed=00c0ffee00b0a7e5&visit=marina&hour=13` to the local game URL.
+Look for fishing crews on the riverfront and offshore piers. Coastal freighters shuttle between neighboring water towns where the direct channel is deep enough. They slow down for a vessel in the fairway. Watch for pods and rays breaking the surface in deep water. The anglers and cargo crews are ambient activity.
+
+Try a temporary session on the local server without changing an existing save.
+
+- [Head upstream to Storrkouth Landing](http://127.0.0.1:8517/?store=mem&auto=new&hour=13.6&seed=18b917506ecfec1c&visit=river&slowz) and follow the bend to the left before the bridge.
+- [Meet the freighter off Brorstaesk](http://127.0.0.1:8517/?store=mem&auto=new&hour=13.6&seed=c1cab9b462c13fa9&visit=shipping&slowz).
+- [Launch at Tholalv Minor](http://127.0.0.1:8517/?auto=new&store=mem&seed=00c0ffee00b0a7e5&visit=marina&hour=13).
 
 ## Tests
 

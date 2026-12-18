@@ -1,4 +1,5 @@
 // Bridges where this town's roads cross rivers: a deck under the road, parapets, and piers down to the bed. Geometry from the route's own numbers.
+import { riverAt } from '../gen/rivers.js';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { outRoutes } from '../gen/highways.js';
@@ -20,7 +21,11 @@ export function bridgesOn(planet, routes) {
     for (let i = B.i0 - 1; i < B.i1 + 1; i++) { if (i < 0 || i + 1 >= r.pts.length) continue; const a = L(r.pts[i]), b = L(r.pts[i + 1]), wa = r.pts[i], y = Math.min(r.h[i], r.h[i + 1]) - 0.06;
       deck.push(beam(a, b, y - 0.75, y, w));
       for (const sd of [-1, 1]) { rail.push(beam(a, b, y, y + 0.55, 0.28, sd * (w / 2 - 0.14))); rail.push(beam(a, b, y + 0.55, y + 0.65, 0.36, sd * (w / 2 - 0.14))); }
-      if ((i - B.i0) % 3 === 0 || i === B.i0 - 1) { const bed = Math.min(rawHeight(planet, wa[0], wa[1]), B.water) - 3; for (const sd of [-1, 1]) pier.push(beam(a, [a[0] + (b[0] - a[0]) * 0.28, a[1] + (b[1] - a[1]) * 0.28], bed, y - 0.7, 1.1, sd * (w / 2 - 1.2))); pier.push(beam(a, [a[0] + (b[0] - a[0]) * 0.28, a[1] + (b[1] - a[1]) * 0.28], y - 1.3, y - 0.7, w - 1, 0)); }
+      if ((i - B.i0) % 3 === 0 || i === B.i0 - 1) {
+        // The navigable span has abutments on the banks, no column in the fairway.
+        const channel=riverAt(planet,wa[0],wa[1]);
+        if(channel && channel.d<channel.hw+3)continue;
+        const bed = Math.min(rawHeight(planet, wa[0], wa[1]), B.water) - 3; for (const sd of [-1, 1]) pier.push(beam(a, [a[0] + (b[0] - a[0]) * 0.28, a[1] + (b[1] - a[1]) * 0.28], bed, y - 0.7, 1.1, sd * (w / 2 - 1.2))); pier.push(beam(a, [a[0] + (b[0] - a[0]) * 0.28, a[1] + (b[1] - a[1]) * 0.28], y - 1.3, y - 0.7, w - 1, 0)); }
     }
   }
   const add = (list, mat) => { if (!list.length) return; const g = mergeGeometries(list.map(q => q.index ? q.toNonIndexed() : q)); g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 3).fill(0.8), 3)); const m = new THREE.Mesh(g, mat); m.castShadow = true; m.receiveShadow = true; G.add(m); };

@@ -7,6 +7,7 @@ export const BOATS = {
     W: 2.92,
     H: 2.5,
     draft: 0.56,
+    clearance: 2.87,
     top: 26,
     thrust: 6.1,
     turn: 0.87,
@@ -21,6 +22,7 @@ export const BOATS = {
     W: 4.14,
     H: 3.7,
     draft: 1.02,
+    clearance: 5.04,
     top: 13,
     thrust: 2.5,
     turn: 0.54,
@@ -47,7 +49,7 @@ export function sound(T, x, z, yaw, depth, except) {
     [-0.24, 0.48],
   ]) {
     for (const side of [0, 1, -1]) {
-      const d = depth(x + f * T.L * s + side * w * T.W * c, z + f * T.L * c - side * w * T.W * s, except);
+      const d = depth(x + f * T.L * s + side * w * T.W * c, z + f * T.L * c - side * w * T.W * s, except, T);
       min = Math.min(min, d);
       if (min < T.draft) return min;
     }
@@ -71,11 +73,13 @@ export function launchSpot(type, x, z, bearing, sea, depth, id) {
 }
 
 export class Boat {
-  constructor(v, depth) {
+  constructor(v, depth, waterAt = null) {
     this.v = v;
     this.T = BOATS[v.type];
     this.depthAt = depth;
-    this.pos = [v.x, v.sea, v.z];
+    this.waterAt = waterAt;
+    this.water = waterAt?.(v.x, v.z) ?? { y: v.sea, flow: 0, vx: 0, vz: 0 };
+    this.pos = [v.x, this.water.y, v.z];
     this.facing = v.facing;
     this.vel = [0, 0, 0];
     this.speed = this.drift = this.steer = this.yawRate = 0;
@@ -84,7 +88,7 @@ export class Boat {
     this.clearance = sound(this.T, v.x, v.z, v.facing, depth, v.id);
   }
   mooring() {
-    return { ...this.v, x: this.pos[0], z: this.pos[2], facing: this.facing };
+    return { ...this.v, sea: this.water.y, x: this.pos[0], z: this.pos[2], facing: this.facing };
   }
   advance(dt, input) {
     const n = Math.max(1, Math.ceil(dt * Math.max(24, Math.abs(this.speed) * 2.3)));
@@ -109,17 +113,21 @@ export class Boat {
       s = Math.sin(yaw),
       c = Math.cos(yaw);
     this.drift = damp(this.drift, -speed * this.yawRate * (T.L / 38), T.rudder, dt);
-    const vx = s * speed + c * this.drift,
-      vz = c * speed - s * this.drift;
+    // Helm and drag act on speed through the water. Current affects the
+    // track over the ground. Holding the brake engages station keeping.
+    const vx = s * speed + c * this.drift + (brake ? 0 : this.water.vx),
+      vz = c * speed - s * this.drift + (brake ? 0 : this.water.vz);
     const x = this.pos[0] + vx * dt,
       z = this.pos[2] + vz * dt;
     const depth = sound(T, x, z, yaw, this.depthAt, this.v.id);
-    if (depth < T.draft) {
+    const next = this.waterAt?.(x, z) ?? this.water;
+    if (depth < T.draft || Math.abs(next.y - this.water.y) > 0.55) {
       this.bump = 1.4;
       this.speed = this.yawRate = this.drift = this.steer = 0;
       this.vel.fill(0);
       return;
     }
+    this.water = next;
     this.depth = this.depthAt(x, z, this.v.id);
     this.clearance = depth;
     this.vel[0] = vx;
@@ -141,13 +149,21 @@ export class Boat {
       c = Math.cos(this.facing);
     const l = this.T.L * 0.37,
       w = this.T.W * 0.4;
-    const h = (a, b) => wave(x + a, z + b, this.depth);
+    const h = (a, b) => {
+      const r = this.water.river;
+      if (!r) return wave(x + a, z + b, this.depth);
+      const p = r.R.pts[r.i],
+        q = r.R.pts[r.i + 1],
+        dx = q.x - p.x,
+        dz = q.z - p.z;
+      return ((q.y - p.y) * (a * dx + b * dz)) / (dx * dx + dz * dz || 1) + wave(x + a, z + b, this.depth) * 0.23;
+    };
     const bow = h(l * s, l * c),
       stern = h(-l * s, -l * c),
       port = h(w * c, -w * s),
       star = h(-w * c, w * s);
     const lift = (bow + stern + port + star + h(0, 0)) * 0.2 + 0.105 * Math.max(0, this.speed / this.T.top);
-    this.pos[1] = this.v.sea + lift;
+    this.pos[1] = this.water.y + lift;
     this.pitch = damp(this.pitch, this.trim + Math.atan2(bow - stern, 2 * l), 8, dt);
     this.roll = damp(this.roll, this.bank + Math.atan2(port - star, 2 * w), 7, dt);
   }
@@ -171,7 +187,9 @@ export class Boat {
           Z = z + c * f - s * p;
         const depth = this.depthAt(X, Z, this.v.id);
         if (depth < -1.3 || !Number.isFinite(depth)) continue;
-        const y = this.v.sea - Math.min(depth, 1.2) + 0.02;
+        const level = this.waterAt?.(X, Z).y ?? this.water.y;
+        const y = level - Math.min(depth, 1.2) + 0.02;
+        if (Math.abs(y - this.water.y) > 1.6) continue;
         if (!clear(X, y, Z)) continue;
         if (depth < 0.35) return [X, y, Z];
         wet ??= [X, y, Z];

@@ -2403,6 +2403,78 @@ suites.bridges = async () => {
   console.log(`    ${n} bridges, ${withB} of ${towns} home towns`);
   check(withB >= towns * 0.5, `most towns have a river across a road (${withB} of ${towns})`); check(!low, `bridges clear the water (${low} too low)`); check(under >= n * 0.8, `the ground really is lower under them (${under} of ${n})`); check(!deckMiss, `you can stand on every deck (${deckMiss} missing)`); check(!steep, `no steps in the approach (${steep})`); check(crossed >= tried - 1, `a car drives across (${crossed} of ${tried})`);
 };
+suites.waterways = async () => {
+  const { riverAt, WATERWAYS_VERSION } = await import('../js/gen/rivers.js');
+  const { riverPort, onDeck, tradeRoute, routesNear, freightAt, feedingGround, swimPath } = await import('../js/gen/ports.js');
+  const { Moorings, waterAt } = await import('../js/world/boats.js');
+  const { Boat, BOATS } = await import('../js/player/boat.js');
+  const { deckAt } = await import('../js/gen/surface.js');
+  const world = (n,v=WATERWAYS_VERSION) => Object.assign(realPlanet(uni(n),HOMEWORLD),{frontier:v});
+  const db = {deltas:new Map(),patchDelta(k,v){ this.deltas.set(k,structuredClone(v)); }};
+  const p=world(92),s=getSettlement(p,0,0),m=new Moorings(p,db),P=riverPort(p,s);
+  if(!check(P?.lots.length>6,'a real settlement has a riverfront'))return;
+  const {x,z}=P,w=waterAt(p,x,z),old=waterAt(world(92,4),x,z);
+  check(w.river.hw>old.river.hw+3 && w.y===old.y,'older saves retain their river widths');
+  check(w.y>60 && w.flow>0 && m.depth(x,z,'',BOATS.tern)>.56,'local waterline and navigable bridge');
+  check(deckAt(p,x,z)>w.y+6 && m.depth(x,z,'',{clearance:50})===-Infinity,'deck limits height above the keel');
+  check(!waterAt(p,...P.point(40,0)).river,'river level is confined to its banks');
+  const R=w.river.R, start=Math.round(w.river.i+w.river.f)+4, a=R.pts[start],b=R.pts[start-1];
+  m.update([a.x,a.y,a.z],[s]);
+  const launch=m.near.find(b=>b.id.startsWith('launch-'));
+  check(launch && m.landing(new Boat(launch,m.depth,m.water)),'river customers can board and step off a public launch');
+  const v={id:'tour',type:'tern',x:a.x,z:a.z,sea:a.y,facing:Math.atan2(b.x-a.x,b.z-a.z)};
+  const drift=new Boat(v,m.depth,m.water);
+  drift.advance(1,{});
+  check(drift.pos[2]<a.z-.25 && drift.water.y<a.y,'current carries an idle hull downstream');
+  const r=m.board(v);
+  if(!check(r,'launch on a sloped reach'))return;
+  let crossed=false;
+  for(let k=0;k<885;k++){
+    const [X,,Z]=r.pos,rv=r.water.river;
+    const along=(X-x)*P.s+(Z-z)*P.c;
+    const i=rv.i+rv.f-Math.min(.38,(8+Math.abs(r.speed)*.85)/60);
+    const j=Math.floor(i),h=R.pts[j],f=R.pts[j+1];
+    const off=Math.max(0,Math.min(1,(along+7)/52))*5.9;
+    const dx=h.x+(f.x-h.x)*(i-j)-X+off*P.c,dz=h.z+(f.z-h.z)*(i-j)-Z-off*P.s;
+    const delta=Math.atan2(dx,dz)-r.facing-r.yawRate*.46;
+    const dir=Math.abs(delta)>.025?Math.sign(Math.sin(delta)):0;
+    r.advance(1/24,{fwd:r.speed<(along>34?6:11.5)?1:0,right:-dir,brake:along>=60||along>34&&r.speed>6.5});
+    r.floatOn(()=>0,1/24);
+    if(deckAt(p,X,Z)!=null)crossed=true;
+    if(r.bump)break;
+  }
+  check(!r.bump && crossed && r.pos[1]>a.y+9 && r.speed===0,'upstream, round the bend, through the bridge and stop');
+  const landing=m.landing(r);
+  if(check(landing && onDeck(m.boxes,landing[0],landing[2],landing[1])!=null,'exit to a solid town quay')){
+    m.keep(r.mooring());
+    const back=new Moorings(p,db);back.update(landing,[s]);
+    check(back.canReach(landing)&&back.alongside(landing)?.id===v.id,'the boat stays on the river when reloaded');
+  }
+  const q=world(30),lane=routesNear(q,9000,1800)[0];
+  if(!check(lane && lane===tradeRoute(q,lane.b,lane.a) && !tradeRoute(p,s,s),'surveyed connection between two ports'))return;
+  const at=t=>freightAt(lane,t-lane.offset),far=at(lane.transit+2),near=at(lane.period-2);
+  check(far.docked && near.docked && far.to===lane.b && near.to===lane.a && far.speed===0 && near.speed===0,'two port calls');
+  const out=at(lane.transit*.5),home=at(lane.period*.5+lane.transit*.5);
+  check(out.speed>5 && Math.cos(out.yaw-home.yaw)<-.99 && Math.abs(out.x-home.x)<.001,'freight returns along its lane');
+  let min=Infinity;
+  for(let i=0;i<=200;i++){
+    const a=at(lane.period*i/200);
+    min=Math.min(min,q.seaLevel-rawHeight(q,a.x,a.z));
+  }
+  check(min>=4,'hull stays in deep water');
+  const har=new Moorings(q,db);
+  har.update([out.x,0,out.z],[lane.a,lane.b]);har.moveFreight(lane.transit*.5-lane.offset);
+  check(har.depth(out.x,out.z)===-Infinity,'the moving hull blocks the player');
+  const f=har.freight.find(h=>h.id===lane.id);
+  har.moveFreight(lane.transit*.5-lane.offset+.25,[f.x+26*f.s,0,f.z+26*f.c]);
+  check(har.freight.find(h=>h.id===lane.id).speed===0,'freight holds for a stopped boat ahead');
+  const pod=feedingGround(q,42,7,[lane.a,lane.b]);
+  if(check(pod,'seeded feeding ground')){
+    const path=Array.from({length:101},(_,i)=>swimPath(pod,0,i*.1));
+    check(path.every(v=>rawHeight(q,v.x,v.z)<-4) && path.some(v=>v.height>1) && path.some(v=>v.height<-2),'animals surface and dive in deep water');
+  }
+};
+
 suites.boats = async () => {
   const { BOATS, Boat, launchSpot, sound } = await import('../js/player/boat.js');
   const { Moorings } = await import('../js/world/boats.js');

@@ -8,7 +8,7 @@ import { outRoutes, nearRoute } from './highways.js';
 import { linksAt } from './network.js';
 import { lerp, smoothstep } from '../core/noise.js';
 import { getCity, cityWeight, CURB } from './city.js';
-import { carve, riverAt } from './rivers.js';
+import { carve, riverAt, WATERWAYS_VERSION } from './rivers.js';
 import { padAt } from './outposts.js';
 
 const NO_LINKS = [];
@@ -39,6 +39,11 @@ export function bareSurfaceAt(planet, x, z, far = false, step = 0) {
     const q = nearRoute(r, x, z); if (!q || q.d > r.w / 2 + 16) continue;
     const hw = r.w / 2, endFade = r.link || r.joined ? 1 : 1 - smoothstep(r.pts.length - 12, r.pts.length - 2, q.i + q.f);   // the cut eases out at the far end
     let w = (1 - smoothstep(hw + 3, hw + 18, q.d)) * endFade; if (w <= 0) continue;
+    // A road running beside the channel can have a broad graded shoulder.
+    // Keep the pavement, but taper the shoulder before it fills the fairway.
+    if (planet.frontier >= WATERWAYS_VERSION && K.river && q.d > hw+1) {
+      w *= 1 - smoothstep(hw+1, hw+5, q.d) * (1-smoothstep(.65,1.17,K.river.d/K.river.hw));
+    }
     // on a bridge the ground stays where the river left it: the road's up on the deck
     if (r.bridges?.length) { const qi = q.i + q.f; let gap = 0; for (const B of r.bridges) if (qi > B.i0 - 1 && qi < B.i1 + 1) { gap = Math.max(gap, Math.min(1, Math.min(qi - (B.i0 - 1), (B.i1 + 1) - qi))); } if (gap > 0) { w *= 1 - gap; deck = 1; if (gap > 0.6) continue; } }
     const near = 1 / (1e-3 + q.d ** 4);      // (each road rules its own centreline: two passing at different heights mustn't average into a ramp)

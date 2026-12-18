@@ -6,7 +6,7 @@
 // Pure and cached: (planet, settlement) → routes. Only logical data — the mesh drapes
 // over it, the ground (gen/surface.js) is graded by it.
 import { rawHeight } from './terrain.js';
-import { riverAt } from './rivers.js';
+import { riverAt, WATERWAYS_VERSION } from './rivers.js';
 import { REGION } from '../core/units.js';
 import { smoothstep, lerp } from '../core/noise.js';
 import { plateauWeight } from './grading.js';
@@ -36,7 +36,7 @@ export function addBridges(planet, r) {
   for (let i = leadN + 1; i <= pts.length; i++) { const q = i < pts.length ? inRiver(i) : null; if (q && start < 0) start = i; if (!q && start >= 0) { bridges.push({ i0: Math.max(leadN + 1, start - 1), i1: Math.min(pts.length - 1, i), y: -1e9 }); start = -1; } }
   if (!bridges.length) return;
   for (let k = bridges.length - 2; k >= 0; k--) if (bridges[k + 1].i0 - bridges[k].i1 < 14) { bridges[k].i1 = bridges[k + 1].i1; bridges.splice(k + 1, 1); }     // (two crossings this close are one long bridge)
-  for (const B of bridges) { let wy = -1e9; for (let i = B.i0; i <= B.i1; i++) { const q = riverAt(planet, pts[i][0], pts[i][1]); if (q) wy = Math.max(wy, q.y); } let top = wy + 3.4; for (let i = B.i0; i <= B.i1; i++) top = Math.max(top, prof[i]); B.water = wy; B.y = top; for (let i = B.i0; i <= B.i1; i++) prof[i] = top; }
+  for (const B of bridges) { let wy = -1e9; for (let i = B.i0; i <= B.i1; i++) { const q = riverAt(planet, pts[i][0], pts[i][1]); if (q) wy = Math.max(wy, q.y); } let top = wy + (planet.frontier >= WATERWAYS_VERSION ? 6.4 : 3.4); for (let i = B.i0; i <= B.i1; i++) top = Math.max(top, prof[i]); B.water = wy; B.y = top; for (let i = B.i0; i <= B.i1; i++) prof[i] = top; }
   // two bridges close together: the road between them can only climb so fast, so the lower one comes up to meet it
   for (let pass = 0; pass < 2; pass++) for (let k = 0; k + 1 < bridges.length; k++) { const A = bridges[k], C = bridges[k + 1], most = (C.i0 - A.i1) * dh; if (C.y - A.y > most) A.y = C.y - most; if (A.y - C.y > most) C.y = A.y - most; }
   for (const B of bridges) for (let i = B.i0; i <= B.i1; i++) prof[i] = B.y;

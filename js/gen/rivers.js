@@ -12,6 +12,7 @@ import { routeLines } from './highways.js';
 import { getCity, cityWeight } from './city.js';
 import { globeOf, wellInside } from './globe.js';
 
+export const WATERWAYS_VERSION = 5;
 const LONGEST = 30000;
 export const REGION = 12000, STEP = 60, MAXLEN = 11500, BANK = 24, WIDE = 90, CELL = 240;
 const memo = new WeakMap();
@@ -37,11 +38,11 @@ function trace(planet, x, z, heading, rng, path = null, maxLen = MAXLEN, maxCut 
 }
 function generate(planet, ri, rj) {
   const S = stateOf(planet), key = ri + ',' + rj; if (S.regions.has(key)) return; const own = []; S.regions.set(key, own);
-  for (const [T, w0] of cellRivers(planet, ri, rj)) own.push(addRiver(S, T, w0));
+  for (const [T, w0] of cellRivers(planet, ri, rj)) own.push(addRiver(planet, S, T, w0));
 }
 // A cell's rivers, worked out once and handed over from a background thread, so walking into new land doesn't stop the world while they're found.
 export function riverCellDone(planet, ri, rj) { return stateOf(planet).regions.has(ri + ',' + rj); }
-export function adoptRiverCell(planet, ri, rj, list) { const S = stateOf(planet), key = ri + ',' + rj; if (S.regions.has(key)) return; const own = []; S.regions.set(key, own); for (const [T, w0] of list) own.push(addRiver(S, T, w0)); }
+export function adoptRiverCell(planet, ri, rj, list) { const S = stateOf(planet), key = ri + ',' + rj; if (S.regions.has(key)) return; const own = []; S.regions.set(key, own); for (const [T, w0] of list) own.push(addRiver(planet, S, T, w0)); }
 // Let go of the cells far from (ci, cj): their rivers out of the lists and the grid. They come back the same when you return (from the cache, world/gencache.js, or worked out again).
 export function forgetRiverCells(planet, ci, cj, keep = 3) {
   const S = stateOf(planet); if (S.regions.size <= (2 * keep + 1) ** 2) return 0; let n = 0;
@@ -69,8 +70,14 @@ export function cellRivers(planet, ri, rj) {
   townRivers(planet, out, ri, rj);
   return out;
 }
-function addRiver(S, T, w0 = 0) {
+function addRiver(planet, S, T, w0 = 0) {
   const L = T.pts.length, R = { id: S.next++, pts: T.pts, toSea: T.toSea, lake: !!T.lake, w: T.pts.map((_, i) => { const w = 2.6 + 13 * Math.min(1, (i + w0) / 110), e = L - 1 - i; return +(T.lake && e < 9 ? w + (e < 2 ? (e / 2) * 58 : 58 * Math.min(1, (9 - e) / 4)) : w).toFixed(2); }) };
+  // Broader navigable lower reaches in new universes. The existing centreline,
+  // drainage direction and elevation profile remain the source of truth.
+  if (planet.frontier >= WATERWAYS_VERSION) {
+    const grow = w0 ? 13 : 7;
+    R.w = R.w.map((w,i) => w + grow * smoothstep(0, w0 ? 16 : 60, i) * (1 + .12*Math.sin(i*.53)));
+  }
   S.rivers.push(R);
     for (let i = 0; i + 1 < L; i++) { const a = R.pts[i], b = R.pts[i + 1], reach = R.w[i] / 2 + WIDE + 2; for (let p = Math.floor((Math.min(a.x, b.x) - reach) / CELL); p <= Math.floor((Math.max(a.x, b.x) + reach) / CELL); p++) for (let q = Math.floor((Math.min(a.z, b.z) - reach) / CELL); q <= Math.floor((Math.max(a.z, b.z) + reach) / CELL); q++) { const k = p * 200003 + q; let c = S.grid.get(k); if (!c) S.grid.set(k, c = []); c.push([R, i]); } }
   return R;

@@ -294,7 +294,7 @@ function build(type) {
 
 // Sample the path in world metres, then expand and fade both shoulders of
 // the wake. Older water stays behind when the boat turns or comes to rest.
-class Wake {
+export class Wake {
   constructor() {
     this.rows = [];
     this.age = 0;
@@ -366,6 +366,8 @@ class Wake {
           beam: v.T.W * 0.48,
           power: Math.min(1, Math.abs(v.speed) / 11),
           depth: v.depth,
+          level:v.waterAt?.(x,z).y??v.water.y,
+          channel:v.water.river?.hw,
         });
       if (rows.length > 128) rows.pop();
     }
@@ -376,7 +378,7 @@ class Wake {
     let k = 0;
     for (const r of rows) {
       const spread = r.age * (1.2 + 2.3 * r.power);
-      const width = r.beam + spread;
+      const width = Math.min(r.beam + spread,r.channel??Infinity);
       for (let j = -5; j <= 5; j++, k++) {
         const a = Math.abs(j),
           f = [0, 0.19, 0.4, 0.71, 0.84, 1][a] * Math.sign(j),
@@ -385,7 +387,7 @@ class Wake {
           z = r.z - d * r.sn;
         const noise = 0.74 + 0.23 * Math.sin(38.1 * x + 57.4 * z + r.age * 5);
         const opacity = [0.69, 0.86, 0.36, 0.14, 0.85, 0][a] * noise * r.power * Math.pow(1 - r.age / 4.6, 1.7);
-        p.setXYZ(k, x, 0.055 + wave(x, z, r.depth) + (a === 4 ? 0.095 : 0.047) * opacity, z);
+        p.setXYZ(k, x, r.level + .055 + wave(x,z,r.depth)*(r.channel?.23:1) + (a === 4 ? 0.095 : 0.047) * opacity, z);
         c.setXYZW(k, 0.78, 0.96, 1, opacity);
       }
     }
@@ -451,7 +453,7 @@ class Spray {
       const y = 0.075 + up * flight - 4.905 * flight * flight;
       const f = (jet ? -0.49 : 0.215 - 0.24 * seed) * v.T.L - flight * (jet ? 6 + 0.52 * v.speed : 0.72 * v.speed);
       const w = side * ((jet ? 0.21 : 0.43) * v.T.W + flight * (1.2 + spread * 2.14) * amount);
-      p.setXYZ(k, v.pos[0] + s * f + c * w, v.v.sea + y, v.pos[2] + c * f - s * w);
+      p.setXYZ(k, v.pos[0] + s * f + c * w, v.water.y + y, v.pos[2] + c * f - s * w);
       mist.setX(k, y < 0 ? 0 : amount * (1 - t) * (0.17 + spread * 0.58));
     }
     p.needsUpdate = mist.needsUpdate = true;
@@ -489,7 +491,7 @@ export class BoatView {
     for (const b of boats.near) {
       if (b.id === active?.v.id || Math.hypot(b.x - pos[0], b.z - pos[2]) > 300) continue;
       let v = this.pool.get(b.id)?.moored;
-      if (!v || v.v !== b) v = new Boat(b, boats.depth);
+      if (!v || v.v !== b) v = new Boat(b, boats.depth,boats.water);
       v.floatOn(sea.wave, dt);
       draw(v);
       this.pool.get(b.id).moored = v;

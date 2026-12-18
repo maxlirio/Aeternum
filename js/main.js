@@ -36,7 +36,8 @@ import { FleetWarView } from './render/fleetwar.js';
 import { noteExplored } from './world/gencache.js';
 import { isCloudWorld, cloudOf } from './gen/skyisles.js';
 import { cultureOf } from './gen/culture.js';
-import { GEOGRAPHY_VERSION } from './gen/geography.js';
+import { riverPort, routesNear } from './gen/ports.js';
+import { WATERWAYS_VERSION, riverAt } from './gen/rivers.js';
 import { makePlanet } from './gen/planet.js';
 import { getSettlement, settlementNear, townOfKey, address, regionOf } from './gen/settlement.js';
 import { DUTY, berthAt, inPort, shipAt as greatShipAt, tendersAt, patrolsAt } from './gen/voyages.js';
@@ -129,6 +130,7 @@ import { SPEEDER, typeOf } from './gen/vehicles.js';
 import { vehiclesIn, park, buyVehicle, stealVehicle, isYours } from './world/vehicles.js';
 import { BOATS } from './player/boat.js';
 import { Moorings } from './world/boats.js';
+import { WorkingWater } from './render/working-water.js';
 import { BoatView } from './render/boats.js';
 import { Ride } from './player/ride.js';
 import { rideBike } from './player/bike.js';
@@ -244,7 +246,7 @@ function newUniverse() {
   const words = fixed ? null : crypto.getRandomValues(new Uint32Array(2));
   const hex = fixed ? seedHex(seedFromHex(fixed.padStart(16, '0').slice(0, 16))) : seedHex(makeSeed(words[0], words[1]));
   store.create(hex, EPOCH, Date.now());
-  store.meta.frontier = GEOGRAPHY_VERSION;
+  store.meta.frontier = WATERWAYS_VERSION;
   store.meta.nextCharacter = 1;
   return { fresh: true };
 }
@@ -932,9 +934,10 @@ async function start(fresh) {
   const fleetTowns = new Set([homeS]); for (const k of store.deltas.keys()) if (/^(veh|ship)\//.test(k)) { const q = townOfKey(planet, k); if (q) fleetTowns.add(q); }
   let vehicles = [], ride = null, camDist = cam.dist, hotwire = 0;
   const moorings=cloudW?null:new Moorings(planet,store), boatView=moorings&&new BoatView();
-  if(boatView)root.add(boatView.group);
+  const workingWater=moorings&&new WorkingWater();
+  if(boatView)root.add(boatView.group,workingWater.group);
   const atHelm=()=>ride?.T.kind==='boat';
-  const coastAccess=()=>moorings&&!flight&&!ride&&!tankV&&!dying&&ctrl.mode==='walk'&&Math.abs(ctrl.pos[1]-planet.seaLevel)<4;
+  const coastAccess=()=>moorings&&!flight&&!ride&&!tankV&&!dying&&ctrl.mode==='walk'&&moorings.canReach(ctrl.pos);
   const alongside=()=>coastAccess()&&moorings.alongside(ctrl.pos);
   function helmBoat(b) {
     const vessel=moorings.board(b);
@@ -948,16 +951,16 @@ async function start(fresh) {
   function launch(type) {
     if(!coastAccess()){ui.toast('Launch a boat at the water’s edge or while swimming.','',2300);return;}
     const b=moorings.dispatch(type,ctrl.pos,cam.yaw);
-    if(!b){ui.toast('No clear water. Move closer to the sea or try a deeper spot.','warn',3200);return;}
+    if(!b){ui.toast('No clear water. Try a deeper stretch of water.','warn',3200);return;}
     helmBoat(b);
   }
   function leaveBoat(){
     if(Math.abs(ride.speed)>1.35){ride.exitWarning=performance.now()+2400;ui.toast('Slow down with Space before leaving the boat.','warn',2200);return;}
-    const safe=ride.exitSpot((x,y,z)=>!world.solidAt(x,y+1.35,z,.3));
+    const safe=moorings.landing(ride)||ride.exitSpot((x,y,z)=>!world.solidAt(x,y+1.35,z,.3));
     if(!safe){ui.toast('No clear exit. Back away from the obstruction.','warn',2200);return;}
     moorings.keep(ride.mooring());driver.leave(cam);
     ctrl.facing=ride.facing;ctrl.pos=safe;ctrl.vel=[0,0,0];ctrl.speed=0;
-    ctrl.mode='walk';ctrl.grounded=false;ctrl.swimming=safe[1]<planet.seaLevel-1.15;
+    ctrl.mode='walk';ctrl.grounded=false;ctrl.swimming=safe[1]<moorings.water(safe[0],safe[2]).y-1.15;
     cam.dist=cam.cur=camDist;player.helming=null;ride=null;
     moorings.update(ctrl.pos,harbour.near);
   }
@@ -965,8 +968,9 @@ async function start(fresh) {
     const kts=(Math.abs(ride.speed)*1.94384).toFixed(1);
     const north=Math.PI-geoAt(planet,ride.pos[0],ride.pos[2]).turn;
     const course=String(((Math.round((north-ride.facing)*180/Math.PI)%360)+360)%360).padStart(3,'0');
+    const current=ride.water.river?'　Current '+ride.water.flow.toFixed(1)+' m/s':'';
     const warning=performance.now()<ride.exitWarning?'Slow down to leave':ride.bump?'Obstruction · steer clear':ride.clearance<ride.T.draft+1?'Shallow water':'';
-    return '<b class="road-speed">'+ride.T.name+' · '+kts+' kn</b>　'+course+'°　Depth '+ride.depth.toFixed(1)+' m'
+    return '<b class="road-speed">'+ride.T.name+' · '+kts+' kn</b>　'+course+'°　Depth '+ride.depth.toFixed(1)+' m'+current
       +(warning?'　<span style="color:#ffc682">'+warning+'</span>':'')
       +'　<small><kbd>WASD</kbd> steer · <kbd>Shift</kbd> power · <kbd>Space</kbd> stop · <kbd>V</kbd> view · <kbd>E</kbd> leave</small>';
   }
@@ -1008,6 +1012,10 @@ async function start(fresh) {
     for (const v of lastTraffic) if (!trafficGone.has(v.id)) add(v.pos[0], v.pos[1], v.pos[2], v.facing, typeOf(v), true, (v.speed || 0) * cityTraffic.life.rateOf(v.id));
     for (const v of cityTraffic.nearby) if (!v.ship && v.type && !trafficGone.has('city:' + v.car?.i) && v.car !== mayhem?.rider?.car && !cityTraffic.taken.has(v.car?.i)) add(v.pos[0], v.pos[1], v.pos[2], v.facing, typeOf(v), !mayhem?.rider && (v.parked || (v.speed || 0) < 1), v.moving === false ? 0 : (v.speed || 0));     // (the car you're riding isn't in your way; a moving roof is the rider code's to catch, or you'd stand on where it was a frame ago)
     if(moorings)for(const b of moorings.near)add(b.x,b.sea-.7,b.z,b.facing,BOATS[b.type]);
+    if(moorings)for(const b of moorings.boxes){
+      if(Math.abs(b.x-me[0])>40||Math.abs(b.z-me[2])>40)continue;
+      out.push({x:b.x,y:b.low,z:b.z,fx:b.s,fz:b.c,hl:b.length,hw:b.beam,h:b.top-b.low,reach:Math.hypot(b.length,b.beam),roof:true,vx:0,vz:0});
+    }
     world.carBoxes = out;
   }
   let rideCamY = null;
@@ -2118,6 +2126,27 @@ async function start(fresh) {
       residents.refresh(clock.now(),ctrl.pos,null);
     });
   }
+  // Disposable starts on actual generated water. After loading the normal
+  // controls, world streaming, river physics and collision tests run.
+  if (visit === 'river' && moorings) {
+    const port = riverPort(planet, homeS);
+    const r = port && riverAt(planet, port.x, port.z);
+    if (r) {
+      const i = Math.round(r.i + r.f) + 4, a = r.R.pts[i], b = r.R.pts[i - 1];
+      if (a && b) helmBoat({ type:'tern', id:'call-tern', x:a.x, z:a.z, sea:a.y, facing:Math.atan2(b.x - a.x, b.z - a.z) });
+    }
+  }
+  if (visit === 'shipping' && moorings) {
+    const lane = routesNear(planet, 9000, 1800)[0];
+    if (lane) {
+      // Open during the unloading window. A moving ship can otherwise be
+      // hundreds of metres past its initial position by the first frame.
+      const cycle = (clock.now() + lane.offset) % lane.period;
+      clock.advance((2 * lane.period - lane.dock - cycle) % lane.period);
+      const [x, z] = lane.point(0, -63);
+      helmBoat({ type:'tern', id:'call-tern', x, z, sea:planet.seaLevel, facing:lane.yaw + Math.PI / 2 });
+    }
+  }
   const preview = params.get('store') === 'mem' && params.get('auto') === 'new' && params.get('encounter');
   let previewStep = ['exchange', 'reversal'].includes(preview) ? 0 : -1;
   function findPreview() {
@@ -3150,8 +3179,11 @@ async function start(fresh) {
   if (!fresh && store.meta.gen !== GEN_VERSION) ui.toast(`This save was made with world generator v${store.meta.gen}; this build is v${GEN_VERSION}. Changes you made may not line up with the regenerated world.`, 'warn', 12000);
   if (fresh?.heir) { const A = player.after || {}; ui.toast(`<b>${esc(A.name || 'They')}</b> was buried two days ago${A.place ? ` — they fell at ${esc(A.place)}` : ''}. ${player.heirOf ? `You are <b>${esc(player.name)}</b>, ${player.age}, of the same family. What they left is yours${player.weapon ? `, ${esc(ITEMS[player.weapon]?.name || 'their gun')} with it` : ''}.` : `You are <b>${esc(player.name)}</b>, ${player.age}, of ${esc(s.name)}: you knew of them. Nothing is yours but your own.`}`, '', 14000); }
   else if (fresh) {
-    const par = player.family.parents.map(id => pop.byId.get(id));
-    if (params.get('auto') !== 'arrive' && params.get('auto') !== 'line' && (!AREA || AREA === 'life')) ui.toast(`You are <b>${player.name}</b>, ${player.age}, born in ${s.name} on ${planet.name}. ${player.withParents ? 'You still live with' : 'You live alone; your'} ${par.length ? (player.withParents ? '' : 'parent' + (par.length > 1 ? 's' : '') + ' ') + par.map(x => x.given).join(' and ') : 'family'}${player.withParents ? '' : ' live across town'}. Your home is behind you.`, '', 11000);
+    // A water preview may already have streamed into a different town.
+    const par = player.family.parents.map(id => homeCtx.pop.byId.get(id)).filter(Boolean);
+    if (atHelm() && (visit === 'river' || visit === 'shipping')) {
+      ui.toast(visit === 'river' ? 'Follow the bend upstream to the town quay.' : 'Watch for freighters crossing the channel.', '', 4400);
+    } else if (params.get('auto') !== 'arrive' && params.get('auto') !== 'line' && (!AREA || AREA === 'life')) ui.toast(`You are <b>${player.name}</b>, ${player.age}, born in ${homeS.name} on ${planet.name}. ${player.withParents ? 'You still live with' : 'You live alone; your'} ${par.length ? (player.withParents ? '' : 'parent' + (par.length > 1 ? 's' : '') + ' ') + par.map(x => x.given).join(' and ') : 'family'}${player.withParents ? '' : ' live across town'}. Your home is behind you.`, '', 11000);
   }
   let running = true, last = performance.now(), frames = 0, fpsT = last, fps = 0;
   near();
@@ -3775,6 +3807,8 @@ async function start(fresh) {
     weatherView.update(dt, wx, skyState, camera, origin, underRock || !!world.locate(...ctrl.pos)?.room && !(flight && !cockpitView));   // under a roof: no rain
     if(moorings){
       moorings.update(ctrl.pos,harbour.near);
+      moorings.moveFreight(t,ctrl.pos);
+      workingWater.update(moorings,ctrl.pos,t,sea.wave);
       boatView.update(moorings,atHelm()?ride:null,inside,sea,paused?0:dt,ctrl.pos);
     }
     sea.update(dt, camera, origin, wx.wind); terrainTime.value += dt; terrainWind.value.set(wx.wind[0], wx.wind[1]);
@@ -3803,7 +3837,7 @@ async function start(fresh) {
       if(atHelm())ui.showPrompt(marinePrompt());
       else if(berth)ui.showPrompt('<kbd>E</kbd> Board '+BOATS[berth.type].name);
       else if(shopPrompt)ui.showPrompt(shopPrompt);
-      else if(coastAccess()&&(ctrl.swimming||ctrl.pos[1]<planet.seaLevel+.6)&&!nv&&!ua&&!rpn)
+      else if(coastAccess()&&(ctrl.swimming||ctrl.pos[1]<moorings.water(ctrl.pos[0],ctrl.pos[2]).y+.6)&&!nv&&!ua&&!rpn)
         ui.showPrompt('<kbd>B</kbd> Launch Tern 8　<kbd>Shift + B</kbd> Launch Cormorant 12');
       else if (flight) {
         const why = flight.onGround ? flight.landingProblem() : null, f = flight;
@@ -3910,7 +3944,7 @@ async function start(fresh) {
       if (flight && !docking && !paused && !ftl) hud.draw(flight, myCraft, war, camera, toRender, aimDir, dt); else hud.hide(); }
   }
   ftlPumpOff = true; requestAnimationFrame(safeFrame);
-  window.ORBIS = { moorings,boatView,get driverView(){return driver.active(ride||tankV) && !scoped()}, finish, infantryView, get shipsNow() { return ships; }, fleet, fleetClock, aboardOf, voyDests, placed, lighters: () => tenders, berthOf: (m, d = 0) => berthAt(U, m, fleetClock.now() + d), toRender, fromRender, probe, damageBuildings, strikeBuilding, bState, bHoles, ringStructs, ringHouses, vesperStreets, b2w, rebuilding: false, rebuildN: 0, wreckAt: (model, x, z, yaw = 0.4) => { const hk = hulkOf({ ...restPose(model, x, z, yaw, landY, 0.5), t: clock.now() }); hulks.push(hk); return hk; }, get tiltIn() { return tiltIn; }, hulks, shipDamage, shipView, shipDamageState: id => shipDamage.state(id), takeOffForTest: id => takeOff(allShips(clock.now()).find(x => x.id === id)), get terrain() { return terrain; }, vesperStreets, thrustView, crowd, dockTarget, startDock, getDocking: () => docking, capitalView, ringView, vesperB, vesperLift, ringStructs, ringHere, ringStop, meridianLift, get fleet() { return fleet; }, globeView, crossCut, roadView, towns, homeTown, get currentTown() { return currentTown; }, homeS, homeCtx, enterTown, riverFeed, camera, Flight, setFlightForTest: f => { flight = f; }, setRideForTest: r => { ride = r; ctrl.mode = 'ride'; }, vehView, shipView, rocks, prints, flora, wrecks, wreckView, fx, trafficGone, crashRec, get fauna() { return { clear: () => fauna.clear(), spawnTest: (...a) => fauna.spawnTest(...a), sim: fauna, view: faunaView }; }, peopleNearTest: (...a) => peopleNear(...a), get avatar() { return avatar; }, sites: () => siteRooms, get ladders() { return ladders; }, store, planet, get s() { return s; }, ctrl, cam, clock, world, get town() { return town; }, get doorView() { return doorView; }, scene, renderer, ready: false, save, get pop() { return pop; }, get residents() { return residents; }, crowd, getAgents: () => agents, get ctx() { return ctx; }, get polity() { return polity; }, showWork, getPursuit: () => pursuit, startPursuit, cell: holdingCell(planet, s, polity), ui, get propView() { return propView; }, use: { usableAhead, useThing, statusOf, labelOf }, showInventory, getRide: () => ride, getVehicles: () => vehicles, getFlight: () => flight, war, getRaid: () => raid, raidTick, startRaid: () => raidTick(clock.now(), true), fleetWar, front, deploy: () => deployFlow(), deployFoot: () => deployFlow(true), infantry, combat: { aim: v => { aimHeld = v; }, fire: v => { trigger = v; }, throwGrenade: () => throwGrenade(), launcher: () => fireLauncher(), board: () => tankToggle(), get tank() { return tankV; }, get scoped() { return scoped(); }, crouch: v => { crouched = v; }, get state() { return { crouchK, shield, nades, rockets, aimK, bloom, hp: player.hp, zoom: zoomNow(), breath }; } }, armor, holo: () => holoFlow(), ftlJump: to => ftlJump(to), get inSpace() { return inSpace; }, endDeployment: () => endDeployment(), gangs: () => gangsOf(planet, s, pop), townSociety: () => townSociety(planet, s), weatherView, attack, getBodies: () => bodies, cityView, cityTraffic, liftNear, outposts, getMayhem: () => mayhem, takeCar, getRide2: () => ride,  getCityRooms: () => cityRooms, city: getCity(planet), cityPlace, hurtPlayer, setCockpitView: v => { cockpitView = v; }, getShips: () => ships, syncShips, memorials, syncStones, people: { acting, get brawl() { return brawl; }, get scrap() { return scrap; }, brawlNow() { nextBrawl = 0; } }, get proned() { return proned; }, setProne: v => { proned = v; }, bodyContact, planetWar, hulks, get strikeView() { return strikeView; }, get sortie() { return sortie; }, warTable, warZones, warMove, dreadBegin, dreadEnd, camp, get run() { return run; }, skyBegin, sortieEnd, get groundRun() { return groundRun; }, get battle() { return battle; }, groundBegin, groundEnd, get myCraft() { return myCraft; } };
+  window.ORBIS = { workingWater,moorings,boatView,get driverView(){return driver.active(ride||tankV) && !scoped()}, finish, infantryView, get shipsNow() { return ships; }, fleet, fleetClock, aboardOf, voyDests, placed, lighters: () => tenders, berthOf: (m, d = 0) => berthAt(U, m, fleetClock.now() + d), toRender, fromRender, probe, damageBuildings, strikeBuilding, bState, bHoles, ringStructs, ringHouses, vesperStreets, b2w, rebuilding: false, rebuildN: 0, wreckAt: (model, x, z, yaw = 0.4) => { const hk = hulkOf({ ...restPose(model, x, z, yaw, landY, 0.5), t: clock.now() }); hulks.push(hk); return hk; }, get tiltIn() { return tiltIn; }, hulks, shipDamage, shipView, shipDamageState: id => shipDamage.state(id), takeOffForTest: id => takeOff(allShips(clock.now()).find(x => x.id === id)), get terrain() { return terrain; }, vesperStreets, thrustView, crowd, dockTarget, startDock, getDocking: () => docking, capitalView, ringView, vesperB, vesperLift, ringStructs, ringHere, ringStop, meridianLift, get fleet() { return fleet; }, globeView, crossCut, roadView, towns, homeTown, get currentTown() { return currentTown; }, homeS, homeCtx, enterTown, riverFeed, camera, Flight, setFlightForTest: f => { flight = f; }, setRideForTest: r => { ride = r; ctrl.mode = 'ride'; }, vehView, shipView, rocks, prints, flora, wrecks, wreckView, fx, trafficGone, crashRec, get fauna() { return { clear: () => fauna.clear(), spawnTest: (...a) => fauna.spawnTest(...a), sim: fauna, view: faunaView }; }, peopleNearTest: (...a) => peopleNear(...a), get avatar() { return avatar; }, sites: () => siteRooms, get ladders() { return ladders; }, store, planet, get s() { return s; }, ctrl, cam, clock, world, get town() { return town; }, get doorView() { return doorView; }, scene, renderer, ready: false, save, get pop() { return pop; }, get residents() { return residents; }, crowd, getAgents: () => agents, get ctx() { return ctx; }, get polity() { return polity; }, showWork, getPursuit: () => pursuit, startPursuit, cell: holdingCell(planet, s, polity), ui, get propView() { return propView; }, use: { usableAhead, useThing, statusOf, labelOf }, showInventory, getRide: () => ride, getVehicles: () => vehicles, getFlight: () => flight, war, getRaid: () => raid, raidTick, startRaid: () => raidTick(clock.now(), true), fleetWar, front, deploy: () => deployFlow(), deployFoot: () => deployFlow(true), infantry, combat: { aim: v => { aimHeld = v; }, fire: v => { trigger = v; }, throwGrenade: () => throwGrenade(), launcher: () => fireLauncher(), board: () => tankToggle(), get tank() { return tankV; }, get scoped() { return scoped(); }, crouch: v => { crouched = v; }, get state() { return { crouchK, shield, nades, rockets, aimK, bloom, hp: player.hp, zoom: zoomNow(), breath }; } }, armor, holo: () => holoFlow(), ftlJump: to => ftlJump(to), get inSpace() { return inSpace; }, endDeployment: () => endDeployment(), gangs: () => gangsOf(planet, s, pop), townSociety: () => townSociety(planet, s), weatherView, attack, getBodies: () => bodies, cityView, cityTraffic, liftNear, outposts, getMayhem: () => mayhem, takeCar, getRide2: () => ride,  getCityRooms: () => cityRooms, city: getCity(planet), cityPlace, hurtPlayer, setCockpitView: v => { cockpitView = v; }, getShips: () => ships, syncShips, memorials, syncStones, people: { acting, get brawl() { return brawl; }, get scrap() { return scrap; }, brawlNow() { nextBrawl = 0; } }, get proned() { return proned; }, setProne: v => { proned = v; }, bodyContact, planetWar, hulks, get strikeView() { return strikeView; }, get sortie() { return sortie; }, warTable, warZones, warMove, dreadBegin, dreadEnd, camp, get run() { return run; }, skyBegin, sortieEnd, get groundRun() { return groundRun; }, get battle() { return battle; }, groundBegin, groundEnd, get myCraft() { return myCraft; } };
   // let a few frames settle (shadows, env map) before declaring ready for screenshots
   if (params.get('auto') === 'arrive') arrival();
   warTune();
