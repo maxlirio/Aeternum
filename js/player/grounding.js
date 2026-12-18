@@ -11,7 +11,7 @@ export function bootContact(actor, field = false) {
   const point = new THREE.Vector3(), rotation = new THREE.Quaternion(), parent = new THREE.Quaternion(), pole = new THREE.Vector3();
   const up=new THREE.Vector3(0,1,0),normal=new THREE.Vector3(),tilt=new THREE.Quaternion();
   actor.traverse(mesh => {
-    if (!field && mesh.isSkinnedMesh && /^(Pack|Lifepack|Jetpack)/.test(mesh.name)) {
+    if (!field && mesh.isSkinnedMesh && (mesh.userData.kit || /^(Pack|Lifepack|Jetpack)/.test(mesh.name))) {
       const position = mesh.geometry.attributes.position;
       const cells = new Set();
       for (let index = 0; index < position.count; index++) {

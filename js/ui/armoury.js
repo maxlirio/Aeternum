@@ -238,7 +238,7 @@ export function armoury(A) {
       R.render(S, cam); };
     draw(); frame();
     const K0 = A.kit(), W0 = worn(K0);
-    loadAdventurer(A.body, { file: W0.file, hair: W0.hair, dyes: W0.dyes }).then(a => { if (dead) return; avatar = a; a.planet = { universeSeed: [0, 0], seed: 0 }; a.object.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } }); S.add(a.object); $('.wait')?.remove(); showTab(); })
+    loadAdventurer(A.body, W0).then(a => { if (dead) return; avatar = a; a.planet = { universeSeed: [0, 0], seed: 0 }; a.object.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } }); S.add(a.object); $('.wait')?.remove(); showTab(); })
       .catch(err => { console.warn('armoury', err); $('.wait').textContent = 'The armoury is shut: the plain list instead'; done({ a: 'fallback' }); });
   });
 }

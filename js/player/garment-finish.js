@@ -83,17 +83,41 @@ void tailoring(inout vec3 paint,inout float rough,inout float metal){
    metal=.28+.12*segment;
    rough=.465+.095*gusset;
  #endif
+ #ifdef CUT_WEB
+   // Fine warp and a heavier check in the nylon. Keep the detail tied
+   // to the fabric instead of the screen, with a soft distance fade.
+   float u=p.x+.63*p.z, v=p.y-.47*p.z;
+   float rip=max(trim(mod(u,8.)-4.,.38,aa),trim(mod(v,8.)-4.,.38,aa));
+   float grain=sin(3.72*u+.74*v)*cos(4.87*v);
+   paint*=.98+.095*rip*nearDetail+.14*grain*(1.-smoothstep(.35,1.12,aa));
+   rough=clamp(rough+.05*grain*nearDetail,.62,.91);
+ #endif
  #ifdef CUT_CLOTH
    // Woven twill on cloth, faded out beyond its sampling limit.
    float weave=sin(4.2*(p.x+p.z)+2.1*y)*cos(y*6.);
    paint*=1.+.09*weave*(1.-smoothstep(.34,.95,aa));
    rough=clamp(.82*rough+.17,.62,.93);
-   float arm=smoothstep(199.,223.,x)*step(0.,y);
+   // The abdomen can be wider than 200 mm. Disambiguate it from
+   // the 45-degree sleeves before applying insignia or reflective tape.
+   float arm=smoothstep(184.,217.,x)*smoothstep(511.,592.,x+y);
    float top=step(x,200.)*step(123.,y);
    float yoke=y-415.-.245*x;
    float side=x-143.+.06*(y-243.);
    float seam=min(abs(yoke),abs(side));
    float cuff=(x-y)*.707;
+   float shoulder=step(380.,y)*smoothstep(128.,174.,x);
+   float longSeam=abs(x-136.+.13*(y-200.));
+   float elbow=trim(cuff-99.,67.,aa)*arm;
+   float shadow=smoothstep(40.,145.,x)*step(112.,y)*step(x,195.);
+   // Soft shading at the underarm and along the armhole seam.
+   paint*=1.-.17*shadow*(1.-smoothstep(280.,450.,y));
+   paint*=1.-.16*elbow*(1.-smoothstep(-35.,5.,z));
+   paint*=1.-.22*trim(longSeam,2.2,aa)*top;
+   // Cross-grain ribs at the cuff and a stitched hem.
+   float rib=arm*smoothstep(306.,321.,cuff);
+   paint*=1.-rib*(.18+.05*sin(2.7*z)*nearDetail);
+   float weltLine=arm*trim(cuff-311.,2.2,aa);
+   paint=mix(paint,carbon,weltLine*.68);
    float stitching=trim(mod(y+2.*x+.7*z,7.)-3.5,1.85,aa)*nearDetail;
    #ifdef CUT_JACKET
      paint*=1.-.19*top*smoothstep(0.,8.,yoke);
@@ -110,10 +134,44 @@ void tailoring(inout vec3 paint,inout float rough,inout float metal){
      #endif
      paint*=1.-arm*.38*smoothstep(279.,287.,cuff);
      #ifdef CUT_SERVICE
-     paint=mix(paint,carbon,arm*trim(cuff+40.,12.,aa)*.72);
-     paint=mix(paint,ivory,arm*trim(cuff+45.,2.,aa)*.88);
+       // A small woven sleeve tab replaces the repeated white arm bands.
+       float tab=boxMark(vec2(cuff+35.,z-6.),vec2(37.,29.),aa)*arm*step(0.,p.x);
+       paint=mix(paint,carbon,tab*.8);
+       paint=mix(paint,ivory,tab*trim(cuff+54.,3.8,aa)*step(abs(z-6.),17.));
+       paint=mix(paint,amber,tab*trim(cuff+39.,3.2,aa)*step(abs(z-13.),10.));
      #else
-     paint*=1.-.37*arm*trim(cuff-202.,5.,aa);
+       paint*=1.-.37*arm*trim(cuff-202.,5.,aa);
+     #endif
+     #if defined(STYLE_LIFEGUARD) || defined(STYLE_ICEFIELD)
+       vec3 signal=vec3(.97,.204,.035);
+       float tape=arm*trim(cuff+10.,39.,aa);
+       paint=mix(paint,signal,max(tape,shoulder)*.9);
+       float safety=arm*max(trim(cuff+24.,10.,aa),trim(cuff-3.,5.,aa));
+       paint=mix(paint,ivory,safety);
+       rough=mix(rough,.34,safety);
+       paint=mix(paint,carbon,.61*arm*trim(cuff-223.,75.,aa));
+       paint=mix(paint,carbon,.46*step(y,179.)*smoothstep(130.,150.,x)*step(x,198.));
+     #elif defined(STYLE_DOCKMASTER)
+       vec3 gold=vec3(.82,.53,.18);
+       float rank=arm*max(trim(cuff-207.,11.,aa),max(trim(cuff-233.,5.,aa),trim(cuff-251.,5.,aa)));
+       paint=mix(paint,gold,rank);
+       metal=mix(metal,.57,rank);
+       paint=mix(paint,carbon,.6*top*smoothstep(450.,460.,y));
+     #elif defined(STYLE_SWITCHBACK)
+       float cape=smoothstep(392.,405.,y-.18*x);
+       paint=mix(paint,carbon,.76*max(shoulder,cape));
+       paint=mix(paint,ivory,.7*trim(y-.18*x-394.,3.5,aa)*step(0.,y));
+       paint=mix(paint,carbon,.77*arm*smoothstep(159.,165.,cuff));
+       paint=mix(paint,amber,arm*trim(cuff-174.,3.5,aa));
+       paint=mix(paint,carbon,.49*top*step(0.,z)*trim(p.x,6.,aa));
+     #elif defined(STYLE_SALVAGE)
+       float band=arm*trim(cuff-176.,56.,aa);
+       paint=mix(paint,carbon,.85*band);
+       paint=mix(paint,amber,band*trim(mod(cuff+z*.52,33.)-16.,6.,aa));
+       paint=mix(paint,carbon,.64*shoulder);
+     #elif defined(STYLE_NIGHTWATCH)
+       float mark=trim(cuff+33.,9.,aa)*arm;
+       paint=mix(paint,vec3(.08,.58,.51),mark*.77);
      #endif
    #endif
    #ifdef CUT_TROUSERS
@@ -121,6 +179,11 @@ void tailoring(inout vec3 paint,inout float rough,inout float metal){
      paint*=1.-.38*tape;
      paint+=vec3(.064)*stitching*trim(abs(z+5.)-10.,1.,aa)*smoothstep(121.,151.,x);
      paint*=1.-.18*trim(y+481.+.24*abs(x-106.),51.,aa);
+     #if defined(STYLE_ICEFIELD) || defined(STYLE_SWITCHBACK) || defined(STYLE_NIGHTWATCH)
+       float knee=boxMark(vec2(x-116.,y+428.+.18*x),vec2(75.,102.),aa);
+       paint=mix(paint,carbon,knee*.58);
+       paint+=vec3(.042)*knee*trim(mod(y+.12*x,17.)-8.,1.1,aa)*nearDetail;
+     #endif
    #endif
  #endif
 }
@@ -150,23 +213,25 @@ class GarmentMaterial extends T.MeshStandardMaterial {
   }
 }
 
-export function finishGarment(m) {
+export function finishGarment(m, cut = null) {
   if (!m.isSkinnedMesh || m.material instanceof GarmentMaterial) return;
   const name = m.userData.name || m.name,
     zone = zoneOf(name)?.key;
-  const tag = name.includes('Helm_visor_metal')
-    ? 'GLASS'
-    : name === 'Helm'
-      ? 'HELM'
-      : zone === 'plates'
-        ? 'PLATE'
-        : ['jacket', 'top', 'suit'].includes(zone)
-          ? 'CLOTH\n#define CUT_JACKET'
-          : zone === 'legs'
-            ? 'CLOTH\n#define CUT_TROUSERS'
-            : /^(Gloves|Belt|Vest_strap|Boot_strap|Crew_strap)/.test(name)
-              ? 'CLOTH'
-              : null;
+  const tag = /^(Pack|Webbing)$/.test(name)
+    ? 'WEB'
+    : name.includes('Helm_visor_metal')
+      ? 'GLASS'
+      : name === 'Helm'
+        ? 'HELM'
+        : zone === 'plates'
+          ? 'PLATE'
+          : ['jacket', 'top', 'suit'].includes(zone)
+            ? 'CLOTH\n#define CUT_JACKET'
+            : zone === 'legs'
+              ? 'CLOTH\n#define CUT_TROUSERS'
+              : /^(Gloves|Belt|Vest_strap|Boot_strap|Crew_strap)/.test(name)
+                ? 'CLOTH'
+                : null;
   if (!tag) return;
   const g = m.geometry;
   if (!g.getAttribute('patternPoint')) {
@@ -183,6 +248,7 @@ export function finishGarment(m) {
   const material = new GarmentMaterial().copy(m.material);
   material.cut = '#define CUT_' + tag;
   if (/^(Crew|Pilot|Officer|Flight|Suit|Field)/.test(name)) material.cut += '\n#define CUT_SERVICE';
+  if (cut && tag.startsWith('CLOTH')) material.cut += '\n#define STYLE_' + cut.toUpperCase();
   if (tag === 'HELM' || tag === 'PLATE') material.normalScale?.set(0.23, 0.23);
   m.material = material;
 }

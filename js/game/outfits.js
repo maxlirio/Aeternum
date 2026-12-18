@@ -2,6 +2,7 @@
 // other in the character project, exported by tools/outfits); its parts (jacket, trousers, plates, helmet…) each take a dye. Bought with
 // credits like anything else in the armoury (game/service.js), and yours for good. What you wear changes how you look, not what you can take.
 // Pure: no three.js, no DOM.
+import { CUTS, PACKS } from './field-kit.js';
 import { OUTFIT_DATA } from '../gen/outfitdata.js';
 
 // What a mesh is, by the name the wardrobe gave it (the pack joins the meshes of one material: 'Bomber+Bomber_pocket'). A part that takes a
@@ -22,7 +23,7 @@ export function zoneOf(name) {
   const Z = hit.find(Z => Z[0] === 'plates') || hit[0]; return { key: Z[0], label: Z[1] };
 }
 
-// The looks. `line` is the family it belongs to (how the armoury groups them). The issue hardsuit is the body the game loads as it is: no file of its own.
+// The looks, including fitted variants from field-kit.js. `line` is the family it belongs to (how the armoury groups them). The issue hardsuit is the body the game loads as it is: no file of its own.
 export const BASE = 'trooper';
 export const OUTFITS = {
   trooper: { name: 'Line hardsuit', line: 'Armour', value: 0, say: 'Issue. Sealed helm, carapace, shells and bracers over a bodyglove, life-support on the back.' },
@@ -63,12 +64,16 @@ export const OUTFITS = {
   striker: { name: 'Street', line: 'Civil', value: 900, say: 'A track jacket, cargo trousers, boots, a cap and a respirator.' },
   drifter: { name: 'Drifter', line: 'Civil', value: 1000, say: 'A hooded jacket over a knit, joggers and a daypack.' },
   expedition: { name: 'Expedition', line: 'Civil', value: 1400, say: 'A quilted jacket, cargo trousers, boots, goggles and a daypack.' },
+  ...CUTS,
 };
-// a look the game can put on: the issue one, or one whose file has been made
-export const hasLook = id => id === BASE || !!OUTFIT_DATA[id];
-export const lookFile = id => id && id !== BASE && OUTFIT_DATA[id] ? `./assets/outfits/${id}.glb` : null;
-// what to put on for a look: { file (null: the issue look, which is the body as it loads), hair (the hair's own file, on a look with the head bare) }
-export const lookOf = id => ({ file: lookFile(id), hair: lookFile(id) && OUTFIT_DATA[id].hair ? './assets/outfits/hair.glb' : null });
+const foundation = id => CUTS[id]?.base || id;
+export const hasLook = id => id === BASE || !!OUTFIT_DATA[foundation(id)];
+export const lookFile = id => id && id !== BASE && hasLook(id) ? `./assets/outfits/${foundation(id)}.glb` : null;
+export const lookOf = id => ({
+  file:lookFile(id),
+  hair:OUTFIT_DATA[foundation(id)]?.hair ? './assets/outfits/hair.glb' : null,
+  cut:CUTS[id] ? id : null,
+});
 
 // The dyes: a colour for any one part of any look.
 export const DYES = {
@@ -92,7 +97,14 @@ export const WARDROBE = {
 export const ISSUE_OUTFIT = 'outfit_' + BASE;
 
 // the parts of a look that take a dye: [{ key, name, colour (as made) }]; the issue look's are read off the body when it's worn (player/outfit.js)
-export const zonesOf = (look, seen = null) => { const D = OUTFIT_DATA[look]?.zones || seen || {}; return Object.entries(D).map(([key, z]) => ({ key, name: z.name, colour: z.colour })); };
+export function zonesOf(look, seen=null) {
+  const zones = {...(OUTFIT_DATA[foundation(look)]?.zones || seen)};
+  const pack = PACKS[look];
+  if (pack) zones.pack = { name: 'Pack', colour: pack[2] };
+  return Object.entries(zones).map(([key,z])=>({
+    key, name:z.name, colour:CUTS[look]?.colours[key] || z.colour
+  }));
+}
 // dye a part of a look with a dye you own (null: as it's made). K: the kit on the save (service.js kitOf)
 export function setDye(K, look, zone, dye) {
   if (dye && (!DYES[dye] || !K.owned[dyeKey(dye)])) return false;
@@ -102,5 +114,5 @@ export function setDye(K, look, zone, dye) {
 export function worn(K) {
   const id = K?.loadout?.outfit, look = (id && K.owned?.[id] && WARDROBE[id]?.look) || BASE, L = hasLook(look) ? look : BASE, dyes = {};
   for (const [z, d] of Object.entries(K?.dyes?.[L] || {})) if (DYES[d] && K.owned[dyeKey(d)]) dyes[z] = DYES[d].hex;
-  return { look: L, ...lookOf(L), lamp: L === BASE || !!OUTFIT_DATA[L]?.lamp, dyes };
+  return { look: L, ...lookOf(L), lamp: L === BASE || !!OUTFIT_DATA[foundation(L)]?.lamp, dyes };
 }

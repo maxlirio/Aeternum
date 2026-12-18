@@ -25,57 +25,6 @@ function reshape(p, out) {
   );
 }
 
-// A ring of the field pack's webbing was exported on each forearm.
-// Rebuild it from the neighbouring rings, including the torso weights.
-// Use triangle adjacency so mirrored strips and repacked indices work too.
-function repairStraps(src, sk, space) {
-  const { position, normal, skinIndex, skinWeight } = src.attributes;
-  const index = src.index,
-    v = new Vector3(),
-    bad = new Map();
-  if (!index) return src;
-  for (let i = 0; i < position.count; i++) {
-    v.fromBufferAttribute(position, i).applyMatrix4(space);
-    if (
-      Math.abs(v.x) > 0.32 &&
-      v.y > 0.12 &&
-      v.y < 0.23 &&
-      sk.bones[skinIndex.getX(i)].name.startsWith('lowerarm')
-    )
-      bad.set(i, new Set());
-  }
-  if (!bad.size) return src;
-  for (let i = 0; i < index.count; i += 3) {
-    const tri = [index.getX(i), index.getX(i + 1), index.getX(i + 2)];
-    for (const a of tri) if (bad.has(a)) for (const b of tri) if (!bad.has(b)) bad.get(a).add(b);
-  }
-  const dst = src.clone();
-  const p = new Vector3(),
-    n = new Vector3(),
-    t = new Vector3();
-  for (const [i, near] of bad) {
-    if (!near.size) continue;
-    p.set(0, 0, 0);
-    n.set(0, 0, 0);
-    for (const j of near) {
-      p.add(t.fromBufferAttribute(position, j));
-      n.add(t.fromBufferAttribute(normal, j));
-    }
-    p.divideScalar(near.size);
-    n.normalize();
-    dst.attributes.position.setXYZ(i, p.x, p.y, p.z);
-    dst.attributes.normal.setXYZ(i, n.x, n.y, n.z);
-    const j = near.values().next().value;
-    for (let c = 0; c < 4; c++) {
-      dst.attributes.skinIndex.setComponent(i, c, skinIndex.getComponent(j, c));
-      dst.attributes.skinWeight.setComponent(i, c, skinWeight.getComponent(j, c));
-    }
-  }
-  dst.computeBoundingBox();
-  dst.computeBoundingSphere();
-  return dst;
-}
-
 export function fitShoulders(mesh) {
   if (!mesh.isSkinnedMesh) return;
   const src = mesh.geometry;
@@ -90,12 +39,6 @@ export function fitShoulders(mesh) {
   const inverse = space.clone().invert();
   const normalIn = new Matrix3().getNormalMatrix(space);
   const normalOut = new Matrix3().getNormalMatrix(inverse);
-  if (/^Pack_strap/.test(mesh.name)) {
-    mesh.geometry = repairStraps(src, sk, space);
-    fitted.set(src, mesh.geometry);
-    fitted.set(mesh.geometry, mesh.geometry);
-    return;
-  }
   const { position, normal } = src.attributes;
   const p = new Vector3(),
     q = new Vector3(),
