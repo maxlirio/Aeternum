@@ -22,6 +22,16 @@ The app is buildless: plain ES modules plus three.js r165 from a CDN. No install
 hold F to force a lock · J work / civic office (job board, pay fines) · C your background · Esc menu (leave, backup, restore, world log) · F3 stats ·
 Shift+T skip one hour (developer).
 
+### Boats
+
+Look for a moored Tern 8 or Cormorant 12 at fishing ports, offshore towns and some beaches. Approach on foot or swim alongside and press **E**. From the water's edge or while swimming, **B** calls a Tern and **Shift+B** calls a Cormorant into nearby clear water. Each type has one callable boat per world.
+
+Use **W/S** for forward and reverse thrust, **A/D** to steer, **Shift** for full power, **Space** to brake and **V** to change view. Slow down before leaving with **E**. The boat stays where you leave it. Saving at the helm puts you back aboard at rest.
+
+The Tern needs 0.56 m of water and the Cormorant needs 1.02 m. The depth gauge reads under the centre of the hull. Watch for warnings when the bow or stern reaches shallower water. Boats use sea-level water, including connected bays and lakes. Elevated rivers and background fishing traffic remain separate.
+
+To try a launch without touching an existing save, append `?auto=new&store=mem&seed=00c0ffee00b0a7e5&visit=marina&hour=13` to the local game URL.
+
 ## Tests
 
 ```sh

@@ -112,11 +112,26 @@ export function makeSea(planet) {
     }
     if (hRow >= HM) { hdata.set(hNext.data); htex.needsUpdate = true; hAt = [hNext.x, hNext.z]; hAt.rough = hNext.rough; hNext = null; }
   };
+  // Read the same wave trains as the vertex shader for boats and foam.
+  const trains = WAVES.map(([d,L],i)=>({d,k:6.28318/L,w:+(1/(i+1.4)).toFixed(3)}));
+  sea.wave = (x,z,depth) => {
+    let h=0;
+    for(const q of trains)h+=q.w*Math.sin(q.k*(x*q.x+z*q.z-q.phase));
+    return h*u.uAmp.value*.55*THREE.MathUtils.smoothstep(depth,0,6);
+  };
+  const syncWaves=()=>{
+    for(const q of trains){
+      q.x=Math.cos(q.d+u.uWindDir.value);q.z=Math.sin(q.d+u.uWindDir.value);
+      q.phase=Math.sqrt(9.81/q.k)*u.uTime.value;
+    }
+  };
+  syncWaves();
   sea.update = (dt, camera, origin, wind) => {
     u.uTime.value += dt; u.uOff.value.set(origin[0], origin[2]);
     const ws = wind ? Math.hypot(wind[0], wind[1]) : 4;
     u.uAmp.value += (0.06 + ws * 0.035 - u.uAmp.value) * Math.min(1, dt * 0.2);   // ~0.1 m on a still day, ~0.5 m in a gale
     if (wind) u.uWindDir.value = Math.atan2(wind[1], wind[0]);
+    syncWaves();
     const S = 16;                                         // snap so the grid doesn't swim
     sea.position.set(Math.round(camera.position.x / S) * S, planet.seaLevel, Math.round(camera.position.z / S) * S); u.uCtr.value.set(sea.position.x, sea.position.z);
     const wx = camera.position.x + origin[0], wz = camera.position.z + origin[2];

@@ -15,6 +15,7 @@ export function motorState(ride, flight, inside=false, armor=null) {
   }
   if (!ride || ride.dead) return null;
   const speed=unit(Math.abs(ride.speed)/ride.T.top);
+  if(ride.T.kind==='boat')return {boat:true,inside,speed,size:ride.T.W/5,load:unit(.15+.62*speed+ride.transfer*.11),wind:speed,scrub:speed**.65};
   return { ship:false, inside, speed, size:unit(ride.T.L/9), load:unit((ride.transfer||0)/8),
     wind:speed, scrub:ride.air || ride.v.fly ? 0 : unit(Math.hypot(...ride.slide)/3 + Math.max(0,-ride.transfer/18))*speed };
 }
@@ -44,13 +45,13 @@ export class Motor {
   update(state, t=this.ctx.currentTime) {
     if (!state && !this.active) return;
     this.active=!!state;
-    const {ship,tracked,inside,speed=0,load=0,size=0,wind=0,scrub=0}=state||{};
+    const {ship,boat,tracked,inside,speed=0,load=0,size=0,wind=0,scrub=0}=state||{};
     const trim=state ? inside ? .56 : 1 : 0;
     const set=(param,value,tau=.09)=>param.setTargetAtTime(value,t,tau);
     // Tyre noise follows road speed. Engine pitch drops on an upshift.
     const revs=speed*4.3;
     const gear=Math.min(4,Math.floor(revs+.06));
-    const base=tracked ? 39+speed*23+load*29 : ship ? 39+34*load+12*speed :
+    const base=boat ? 32+speed*58+load*19 : tracked ? 39+speed*23+load*29 : ship ? 39+34*load+12*speed :
       29+12*gear+(revs-gear)*27+15*load;
     const surge=Math.min(1,Math.abs(load-(this.previousLoad??load))*6);
     this.previousLoad=load;
@@ -64,7 +65,7 @@ export class Motor {
       (ship?.13:.09)*wind*wind+(ship?.035*load:.085*speed),
       .13*scrub+.035*surge];
     this.bands.forEach(({level,hz},i)=>{
-      set(hz,[145+load*(ship?390:125),440+wind*680,1450+scrub*670][i]);
+      set(hz,[145+load*(ship?390:125),440+wind*680,boat ? 660+speed*1120 : 1450+scrub*670][i]);
       set(level,gains[i]*trim);
     });
   }

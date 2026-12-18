@@ -34,6 +34,7 @@ export class DriverView {
   update(dt, v, orbit, cam, toRender) {
     const armor = v.kind === 'tank' || v.kind === 'apc';
     const bike = v.T.kind === 'bike' && bikeFit(v.T);
+    const marine = v.T.kind === 'boat';
     const heavy = v.T.kind === 'truck' || v.T.kind === 'van';
     // Preserve the driver's direction relative to the chassis through turns.
     let yaw = clamp(wrap(orbit.yaw - this.last), -0.94, 0.94);
@@ -41,9 +42,9 @@ export class DriverView {
     if (!armor && Math.abs(v.speed) > 1) yaw *= Math.exp(-dt * 1.48);
     orbit.yaw = v.facing + yaw;
     orbit.pitch = clamp(orbit.pitch, -0.27, 0.37);
-    const z = armor ? v.T.L * 0.295 : bike ? bike.seat + Math.sin(bike.lean) * 0.67 : v.T.seat[0];
-    const x = armor || bike ? 0 : v.T.W * 0.204;
-    const height = armor
+    const z = marine ? v.T.helm : armor ? v.T.L * 0.295 : bike ? bike.seat + Math.sin(bike.lean) * 0.67 : v.T.seat[0];
+    const x = marine || armor || bike ? 0 : v.T.W * 0.204;
+    const height = marine ? v.T.eye : armor
       ? 1.53
       : hoverGap + (bike ? bike.top + 0.182 + Math.cos(bike.lean) * 0.65 : v.T.H * (heavy ? 0.754 : 0.802));
     const damp = (a, t, k) => T.MathUtils.damp(a, t, k, dt);

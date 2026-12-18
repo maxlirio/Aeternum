@@ -127,6 +127,9 @@ import { laddersIn, ladderOf } from './gen/climb.js';
 import { interiorPoints } from './gen/paths.js';
 import { SPEEDER, typeOf } from './gen/vehicles.js';
 import { vehiclesIn, park, buyVehicle, stealVehicle, isYours } from './world/vehicles.js';
+import { BOATS } from './player/boat.js';
+import { Moorings } from './world/boats.js';
+import { BoatView } from './render/boats.js';
 import { Ride } from './player/ride.js';
 import { rideBike } from './player/bike.js';
 import { steering } from './gen/hover.js';
@@ -567,7 +570,8 @@ async function start(fresh) {
     if ((e.code === 'KeyZ' || e.code === 'ControlLeft') && !e.repeat && !flight && !ride && !tankV && ctrl.mode === 'walk') {      // (down at a full run: a slide, then crouched where it stops)
       if (!crouched && ctrl.grounded && ctrl.speed > 5.2 && !proned) { crouched = true; slideQueued = true; } else crouched = !crouched; proned = false; }
     if (e.code === 'KeyX' && !flight && !ride && !tankV && ctrl.mode === 'walk') { proned = !proned; if (proned) crouched = false; }      // (prone: flat behind your rifle; get up with it again, or by moving off)      // (crouch: down behind cover, or moving low)
-    if (e.code === 'KeyE' && !gunToggle() && !tankToggle() && !plantCharge()) interact();
+    if(e.code==='KeyB'&&!e.repeat&&coastAccess()){launch(e.shiftKey?'cormorant':'tern');return;}
+    if (e.code === 'KeyE' && !e.repeat && !gunToggle() && !tankToggle() && !plantCharge()) interact();
     if (e.code === 'KeyQ' && onLine() && !tankV && ctrl.mode === 'walk') fireLauncher();
     if (e.code === 'KeyI') showInventory();
     if (e.code === 'KeyL') switchLight();
@@ -605,7 +609,9 @@ async function start(fresh) {
 
   const save = async () => {
     if (dying) return;
-    if (ride) { park(store, ride.v, ride.pos, ride.facing); player.pos = ride.dismountSpot(); }
+    player.helming=atHelm()?ride.v.id:null;
+    if(atHelm()){moorings.keep(ride.mooring());player.pos=ride.pos.slice();}
+    else if (ride) { park(store, ride.v, ride.pos, ride.facing); player.pos = ride.dismountSpot(); }
     else if (flight) { store.patchDelta(shipKey(flight.ship.id), { flying: true, at: { c: flight.pos.slice(), facing: flight.facing } }); player.piloting = flight.ship.id; player.pos = flight.pos.slice(); }
     else player.pos = ctrl.pos.slice();
     if (!flight) player.piloting = null;
@@ -682,6 +688,9 @@ async function start(fresh) {
     ui.toast(`The lift ${q.y > st.y ? 'climbs' : 'drops'} ${Math.round(Math.abs(q.y - st.y))} m. <small>${q.label}</small>`, '', 3500);
   }
   function interact() {
+    if(atHelm()){leaveBoat();return;}
+    const berth=alongside();
+    if(berth){helmBoat(berth);return;}
     if(!ride&&!flight&&ctrl.mode==='walk'&&shop.use(world.locate(...ctrl.pos),clock.now()))return;
     const tk = carToTake(clock.now()); if (tk && !(nearVehicle() && isYours(nearVehicle(), player))) { takeCar(tk); return; }
     const lf = liftNear();
@@ -922,6 +931,45 @@ async function start(fresh) {
   // Whatever's been moved or bought stays where you left it, wherever it came from: so every town anything has come from is looked at, as well as this one.
   const fleetTowns = new Set([homeS]); for (const k of store.deltas.keys()) if (/^(veh|ship)\//.test(k)) { const q = townOfKey(planet, k); if (q) fleetTowns.add(q); }
   let vehicles = [], ride = null, camDist = cam.dist, hotwire = 0;
+  const moorings=cloudW?null:new Moorings(planet,store), boatView=moorings&&new BoatView();
+  if(boatView)root.add(boatView.group);
+  const atHelm=()=>ride?.T.kind==='boat';
+  const coastAccess=()=>moorings&&!flight&&!ride&&!tankV&&!dying&&ctrl.mode==='walk'&&Math.abs(ctrl.pos[1]-planet.seaLevel)<4;
+  const alongside=()=>coastAccess()&&moorings.alongside(ctrl.pos);
+  function helmBoat(b) {
+    const vessel=moorings.board(b);
+    if(!vessel){ui.toast('The hull needs deeper water.','warn',2100);return;}
+    ride=vessel;camDist=cam.dist;cam.dist=cam.cur=ride.T.L*1.63;
+    cam.yaw=ctrl.facing=ride.facing;cam.pitch=.265;
+    ctrl.mode='ride';ctrl.swimming=false;ctrl.speed=0;ctrl.vel=[0,0,0];ctrl.pos=ride.pos.slice();
+    player.helming=b.id;world.carBoxes=null;bootHold=null;
+    aimHeld=aimBtn=aimStick=false;aimSync();
+  }
+  function launch(type) {
+    if(!coastAccess()){ui.toast('Launch a boat at the water’s edge or while swimming.','',2300);return;}
+    const b=moorings.dispatch(type,ctrl.pos,cam.yaw);
+    if(!b){ui.toast('No clear water. Move closer to the sea or try a deeper spot.','warn',3200);return;}
+    helmBoat(b);
+  }
+  function leaveBoat(){
+    if(Math.abs(ride.speed)>1.35){ride.exitWarning=performance.now()+2400;ui.toast('Slow down with Space before leaving the boat.','warn',2200);return;}
+    const safe=ride.exitSpot((x,y,z)=>!world.solidAt(x,y+1.35,z,.3));
+    if(!safe){ui.toast('No clear exit. Back away from the obstruction.','warn',2200);return;}
+    moorings.keep(ride.mooring());driver.leave(cam);
+    ctrl.facing=ride.facing;ctrl.pos=safe;ctrl.vel=[0,0,0];ctrl.speed=0;
+    ctrl.mode='walk';ctrl.grounded=false;ctrl.swimming=safe[1]<planet.seaLevel-1.15;
+    cam.dist=cam.cur=camDist;player.helming=null;ride=null;
+    moorings.update(ctrl.pos,harbour.near);
+  }
+  function marinePrompt(){
+    const kts=(Math.abs(ride.speed)*1.94384).toFixed(1);
+    const north=Math.PI-geoAt(planet,ride.pos[0],ride.pos[2]).turn;
+    const course=String(((Math.round((north-ride.facing)*180/Math.PI)%360)+360)%360).padStart(3,'0');
+    const warning=performance.now()<ride.exitWarning?'Slow down to leave':ride.bump?'Obstruction · steer clear':ride.clearance<ride.T.draft+1?'Shallow water':'';
+    return '<b class="road-speed">'+ride.T.name+' · '+kts+' kn</b>　'+course+'°　Depth '+ride.depth.toFixed(1)+' m'
+      +(warning?'　<span style="color:#ffc682">'+warning+'</span>':'')
+      +'　<small><kbd>WASD</kbd> steer · <kbd>Shift</kbd> power · <kbd>Space</kbd> stop · <kbd>V</kbd> view · <kbd>E</kbd> leave</small>';
+  }
   const allVehicles = () => [...fleetTowns].flatMap(q => vehiclesIn(store, planet, q)).concat((player.cityCars || []).map(i => { const id = 'cf:' + i, d = store.getDelta('veh/' + id); return d && { id, city: true, ...d, ownerName: 'you' }; }).filter(Boolean));
   vehicles = allVehicles();
   sched.add(TIER.NEAR, { update: () => { vehicles = allVehicles(); } });
@@ -959,6 +1007,7 @@ async function start(fresh) {
     for (const D of wrecks.list.values()) if (D.kind !== 'ship' && !vehicles.some(v => v.id === D.id)) add(D.pos[0], D.pos[1], D.pos[2], D.facing, D, true);
     for (const v of lastTraffic) if (!trafficGone.has(v.id)) add(v.pos[0], v.pos[1], v.pos[2], v.facing, typeOf(v), true, (v.speed || 0) * cityTraffic.life.rateOf(v.id));
     for (const v of cityTraffic.nearby) if (!v.ship && v.type && !trafficGone.has('city:' + v.car?.i) && v.car !== mayhem?.rider?.car && !cityTraffic.taken.has(v.car?.i)) add(v.pos[0], v.pos[1], v.pos[2], v.facing, typeOf(v), !mayhem?.rider && (v.parked || (v.speed || 0) < 1), v.moving === false ? 0 : (v.speed || 0));     // (the car you're riding isn't in your way; a moving roof is the rider code's to catch, or you'd stand on where it was a frame ago)
+    if(moorings)for(const b of moorings.near)add(b.x,b.sea-.7,b.z,b.facing,BOATS[b.type]);
     world.carBoxes = out;
   }
   let rideCamY = null;
@@ -2046,6 +2095,12 @@ async function start(fresh) {
   const watching = new Map(), rejoining = new Map();
   // A disposable exploration shortcut. Visit the actual generated tile with normal controls.
   const visit = params.get('store') === 'mem' && params.get('auto') === 'new' && params.get('visit');
+  if (visit==='marina'&&moorings&&planet.name==='Tholalv Minor'){
+    const x=-6240,z=-1487;
+    ctrl.pos=[x,Math.max(planet.seaLevel-1.1,surfaceHeight(planet,x,z))+.1,z];
+    ctrl.vel=[0,0,0];ctrl.facing=cam.yaw=Math.PI;cam.pitch=.18;
+    residents.refresh(clock.now(),ctrl.pos,null);
+  }
   if (visit && /^-?\d{1,3},-?\d{1,3}$/.test(visit)) {
     const [i,j] = visit.split(',').map(Number);
     sitesNear(planet, (i+.5)*900, (j+.5)*900, 0, site => {
@@ -3086,6 +3141,10 @@ async function start(fresh) {
 
   // ---- loop
   ui.closePanel(); ui.showHud(true);
+  if(!fresh && !flight && !ride && player.helming && moorings){
+    const parked=moorings.moved.get(player.helming);
+    if(parked)helmBoat(parked);
+  }
   if (!fresh && !flight && !ride && ctrl.mode === 'walk') bootHold = { x: ctrl.pos[0], y: ctrl.pos[1], z: ctrl.pos[2], until: performance.now() + 12000 };
   const awayDue = !!(report && (report.elapsed > 60 || report.events.length)); if (awayDue) paused = true;      // (what happened while you were away is shown once the world's already drawing behind it: below)
   if (!fresh && store.meta.gen !== GEN_VERSION) ui.toast(`This save was made with world generator v${store.meta.gen}; this build is v${GEN_VERSION}. Changes you made may not line up with the regenerated world.`, 'warn', 12000);
@@ -3165,10 +3224,15 @@ async function start(fresh) {
           cam.pitch += (0.18 + (0.4 * THREE.MathUtils.smoothstep(flight.pos[1], 30000, 900000) + 0.85 * THREE.MathUtils.smoothstep(flight.pos[1], 500000, 12000000)) - flight.pitch * 0.6 - cam.pitch) * Math.min(1, dt * 3); }     // (from orbit you want to be looking at the planet)
       } else if (ride) {
         world.carBoxes = null;
-        rideBumps(t);
-        for (let sub = 0, n = Math.ceil(dt / (1 / 120)); sub < n; sub++) ride.step(dt / n, { fwd: input.fwd, right: input.right, boost: input.run, up: keys.has('Space'), down: keys.has('KeyQ') });
+        if(atHelm()){
+          ride.advance(dt,{...input,boost:input.run,brake:input.jumpHeld});
+          ride.floatOn(sea.wave,dt);
+        } else {
+          rideBumps(t);
+          for (let sub = 0, n = Math.ceil(dt / (1 / 120)); sub < n; sub++) ride.step(dt / n, { fwd: input.fwd, right: input.right, boost: input.run, up: keys.has('Space'), down: keys.has('KeyQ') });
+        }
         ctrl.pos = ride.pos.slice(); ctrl.facing = ride.facing; ctrl.speed = Math.abs(ride.speed);
-        afterRide(dt);
+        if(!atHelm())afterRide(dt);
         if (ride && !driver.active(ride)) cam.yaw += Math.atan2(Math.sin(ride.facing - cam.yaw), Math.cos(ride.facing - cam.yaw)) * Math.min(1, dt * (ride.speed > 2 ? 2.5 : 0));   // the camera swings in behind
       } else if (tankV) {
         // in your tank: you drive it, the turret follows where you look, the gun fires with the left button, the machine gun with Space
@@ -3327,7 +3391,7 @@ async function start(fresh) {
       const damage = wrecks.get(v.id);
       if (!damage?.hits?.length && !(damage?.burnt > 0)) visibleVehicles.push({ ...v, pos: toRender(...v.pos) });
     }
-    if (ride && !inside) {
+    if (ride && !atHelm() && !inside) {
       const damage = wrecks.get(ride.v.id);
       visibleVehicles.push({
         type: ride.v.type, colour: ride.v.colour, pos: toRender(...ride.pos),
@@ -3654,7 +3718,7 @@ async function start(fresh) {
     homeTown.town.group.visible = Math.hypot(ctrl.pos[0] - homeS.cx, ctrl.pos[2] - homeS.cz) < 7000;   // (the town is a speck from the city)
     { const me = flight ? null : ride ? ride.pos : ctrl.pos, blocks = me ? [me] : []; for (const D of wrecks.list.values()) if (!D.ride && (D.hits.length || D.burnt) && Math.abs(D.pos[0] - ctrl.pos[0]) < 300 && Math.abs(D.pos[2] - ctrl.pos[2]) < 300) blocks.push(D.pos); cityTraffic.update(clock.now(), dt, ctrl.pos, 1 - (sky.state.day ?? 1), toRender, blocks, town.group.visible ? trafficNear(planet, s, clock.now(), ctrl.pos[0], ctrl.pos[2], 320, cityTraffic.life.delayOf).filter(v => !v.parked).map(v => { const r = townRedAhead(s, v.pos[0], v.pos[2], Math.sin(v.facing), Math.cos(v.facing), clock.now()); return r ? { ...v, stop: Math.max(0, r.d) } : v; }) : []); }
     showCityLights();
-    roadLimit = ride ? (roadRules ||= new RoadRules({ planet, store, signalAt, say: h => ui.toast(h, 'bad', 5000) })).step(dt, clock.now(), ride, town.group.visible ? s : null, cityView.city, mayhem) : null;
+    roadLimit = ride && !atHelm() ? (roadRules ||= new RoadRules({ planet, store, signalAt, say: h => ui.toast(h, 'bad', 5000) })).step(dt, clock.now(), ride, town.group.visible ? s : null, cityView.city, mayhem) : null;
     if (!cityRooms) { cityRooms = new CityInteriors(planet, homeS, cityView.city, world, cityView, propLib); root.add(cityRooms.group);
       mayhem = new Mayhem({ world, store, planet, city: cityView.city, view: cityTraffic }); mayhem.onAlarm = (A, n) => { if (n && A.kind !== 'trespassing') ui.toast(`<i>“${SHOUTS[Math.floor(A.t * 7) % SHOUTS.length]}”</i>`, 'bad', 2600); }; mayhem.peopleNear = (t, x, z, r, max) => { const here = world.locate(...ctrl.pos)?.b?.item; return peopleNear(t, x, z, r, max).filter(w => !w.indoors || w.indoors === here); };   // (whoever's indoors sees only what happens indoors, with them)
       cityView.isBroken = (B, idx) => mayhem.brokenProp(B, idx); }
@@ -3671,7 +3735,7 @@ async function start(fresh) {
       if (!inSpace) flora.update(ctrl.pos[0], ctrl.pos[2], agl, spd);
       if (!inSpace) rocks.update(ctrl.pos[0], ctrl.pos[2], agl, spd); }
     if (!fauna) fauna = window.__fauna = new FaunaSim(planet, { resolve: (x, z, y, r) => world.resolve(x, z, y + 0.1, r, 1.4, true), isDead: id => { const v = store.getDelta('fauna:' + id); return v && v.until > clock.now(); }, markDead: (id, secs) => store.patchDelta('fauna:' + id, { until: clock.now() + secs }), onStruck: A => { hurtPlayer?.(14 + A.sp.size * 6); ctrl.knock(Math.sin(A.facing) * 7, Math.cos(A.facing) * 7, 3.5, 0.7); } });
-    if (ride && ride.speed > 5) fauna.struck(ride.pos[0], ride.pos[2], ride.speed);
+    if (ride && !atHelm() && ride.speed > 5) fauna.struck(ride.pos[0], ride.pos[2], ride.speed);
     runOver(t);
     if (!inSpace) { fauna.update(dt, ctrl.pos[0], ctrl.pos[2], ctrl.pos[1]); faunaView.update(dt, fauna, ctrl.pos[0], ctrl.pos[2]); }
     if (!inSpace) { { const v = flight ? flight.vel : ride?.vel; outposts.update(ctrl.pos[0], ctrl.pos[2], flight ? ctrl.pos[1] - roughY(ctrl.pos[0], ctrl.pos[2]) : 0, v ? Math.hypot(v[0] || 0, v[2] || 0) : 0); } rivers.update(ctrl.pos[0], ctrl.pos[2], dt); harbour?.update(ctrl.pos[0], ctrl.pos[2], clock.now(), dt); }
@@ -3709,6 +3773,10 @@ async function start(fresh) {
       });
     }
     weatherView.update(dt, wx, skyState, camera, origin, underRock || !!world.locate(...ctrl.pos)?.room && !(flight && !cockpitView));   // under a roof: no rain
+    if(moorings){
+      moorings.update(ctrl.pos,harbour.near);
+      boatView.update(moorings,atHelm()?ride:null,inside,sea,paused?0:dt,ctrl.pos);
+    }
     sea.update(dt, camera, origin, wx.wind); terrainTime.value += dt; terrainWind.value.set(wx.wind[0], wx.wind[1]);
     prints.update(dt, ctrl, wx.wind, !ride && !flight && !dying && proneK < 0.5 ? avatar : null, footImpact);
     if (player.waypoint) {
@@ -3731,7 +3799,12 @@ async function start(fresh) {
       if(goods)goods.group.visible=!shop.displaying;
       const nv = !ride && !ua && hotwire === 0 ? nearVehicle() : null;
       const rpn = !ride && !flight && !ua ? nearRamp() : null;
-      if(shopPrompt)ui.showPrompt(shopPrompt);
+      const berth=alongside();
+      if(atHelm())ui.showPrompt(marinePrompt());
+      else if(berth)ui.showPrompt('<kbd>E</kbd> Board '+BOATS[berth.type].name);
+      else if(shopPrompt)ui.showPrompt(shopPrompt);
+      else if(coastAccess()&&(ctrl.swimming||ctrl.pos[1]<planet.seaLevel+.6)&&!nv&&!ua&&!rpn)
+        ui.showPrompt('<kbd>B</kbd> Launch Tern 8　<kbd>Shift + B</kbd> Launch Cormorant 12');
       else if (flight) {
         const why = flight.onGround ? flight.landingProblem() : null, f = flight;
         ui.showPrompt(`<span class="fltape${cockpitView?' cockpit':''}"><b>${Math.round(f.airspeed * 3.6)}</b> km/h · <b>${f.altitude() > 20000 ? `${Math.round(f.altitude() / 1000).toLocaleString()}</b> km` : `${Math.round(f.altitude())}</b> m`} · ${f.vel[1] >= 0 ? '↑' : '↓'}${Math.abs(f.vel[1]).toFixed(1)} m/s · thr <b>${f.throttle < -0.01 ? 'REV ' + Math.round(-f.throttle * 100) : Math.round(f.throttle * 100)}%</b>${f.hover > 0.05 ? ` · lift ${Math.round(f.hover * 100)}%` : ''} · α ${(f.aoa * 57.3).toFixed(0)}° · ${f.gload.toFixed(1)} g${f.assist ? '' : ' · <b class="late">ASSIST OFF</b>'}${myCraft ? ` · hull <b class="${myCraft.hp / myCraft.maxHp < 0.35 ? 'late' : ''}">${Math.max(0, Math.round(myCraft.hp / myCraft.maxHp * 100))}%</b>${myCraft.guns ? ` · msl ${myCraft.missiles} · flares ${myCraft.flares}` : ''}` : ''}${war.missiles.some(m => m.target === myCraft) ? ' · <b class="late">MISSILE</b>' : ''}${f.stalled ? ' · <b class="late">STALL</b>' : Math.abs(f.aoa) > 0.22 && !f.onGround && f.airspeed > f.vs * 0.45 ? ' · <b class="warnc">stall warning</b>' : ''}</span>
@@ -3823,7 +3896,7 @@ async function start(fresh) {
           if(ride)place=probePos.set(...toRender(...ride.pos)).addScaledVector(camera.up,ride.T.H*.72);
           else if(vehView.close || cityTraffic.vehicles.close)place=camera.position;
         }
-        roadReflections.update(renderer,scene,place,[vehView.group,cityTraffic.group,avatar.object,weatherView.rain,fx.group,grass.group],dt);
+        roadReflections.update(renderer,scene,place,[boatView?.group,vehView.group,cityTraffic.group,avatar.object,weatherView.rain,fx.group,grass.group],dt);
       }
       const ownWreck=inside && ride && wreckView.items.get(ride.v.id)?.obj;
       if(ownWreck)ownWreck.visible=false;
@@ -3837,7 +3910,7 @@ async function start(fresh) {
       if (flight && !docking && !paused && !ftl) hud.draw(flight, myCraft, war, camera, toRender, aimDir, dt); else hud.hide(); }
   }
   ftlPumpOff = true; requestAnimationFrame(safeFrame);
-  window.ORBIS = { get driverView(){return driver.active(ride||tankV) && !scoped()}, finish, infantryView, get shipsNow() { return ships; }, fleet, fleetClock, aboardOf, voyDests, placed, lighters: () => tenders, berthOf: (m, d = 0) => berthAt(U, m, fleetClock.now() + d), toRender, fromRender, probe, damageBuildings, strikeBuilding, bState, bHoles, ringStructs, ringHouses, vesperStreets, b2w, rebuilding: false, rebuildN: 0, wreckAt: (model, x, z, yaw = 0.4) => { const hk = hulkOf({ ...restPose(model, x, z, yaw, landY, 0.5), t: clock.now() }); hulks.push(hk); return hk; }, get tiltIn() { return tiltIn; }, hulks, shipDamage, shipView, shipDamageState: id => shipDamage.state(id), takeOffForTest: id => takeOff(allShips(clock.now()).find(x => x.id === id)), get terrain() { return terrain; }, vesperStreets, thrustView, crowd, dockTarget, startDock, getDocking: () => docking, capitalView, ringView, vesperB, vesperLift, ringStructs, ringHere, ringStop, meridianLift, get fleet() { return fleet; }, globeView, crossCut, roadView, towns, homeTown, get currentTown() { return currentTown; }, homeS, homeCtx, enterTown, riverFeed, camera, Flight, setFlightForTest: f => { flight = f; }, setRideForTest: r => { ride = r; ctrl.mode = 'ride'; }, vehView, shipView, rocks, prints, flora, wrecks, wreckView, fx, trafficGone, crashRec, get fauna() { return { clear: () => fauna.clear(), spawnTest: (...a) => fauna.spawnTest(...a), sim: fauna, view: faunaView }; }, peopleNearTest: (...a) => peopleNear(...a), get avatar() { return avatar; }, sites: () => siteRooms, get ladders() { return ladders; }, store, planet, get s() { return s; }, ctrl, cam, clock, world, get town() { return town; }, get doorView() { return doorView; }, scene, renderer, ready: false, save, get pop() { return pop; }, get residents() { return residents; }, crowd, getAgents: () => agents, get ctx() { return ctx; }, get polity() { return polity; }, showWork, getPursuit: () => pursuit, startPursuit, cell: holdingCell(planet, s, polity), ui, get propView() { return propView; }, use: { usableAhead, useThing, statusOf, labelOf }, showInventory, getRide: () => ride, getVehicles: () => vehicles, getFlight: () => flight, war, getRaid: () => raid, raidTick, startRaid: () => raidTick(clock.now(), true), fleetWar, front, deploy: () => deployFlow(), deployFoot: () => deployFlow(true), infantry, combat: { aim: v => { aimHeld = v; }, fire: v => { trigger = v; }, throwGrenade: () => throwGrenade(), launcher: () => fireLauncher(), board: () => tankToggle(), get tank() { return tankV; }, get scoped() { return scoped(); }, crouch: v => { crouched = v; }, get state() { return { crouchK, shield, nades, rockets, aimK, bloom, hp: player.hp, zoom: zoomNow(), breath }; } }, armor, holo: () => holoFlow(), ftlJump: to => ftlJump(to), get inSpace() { return inSpace; }, endDeployment: () => endDeployment(), gangs: () => gangsOf(planet, s, pop), townSociety: () => townSociety(planet, s), weatherView, attack, getBodies: () => bodies, cityView, cityTraffic, liftNear, outposts, getMayhem: () => mayhem, takeCar, getRide2: () => ride,  getCityRooms: () => cityRooms, city: getCity(planet), cityPlace, hurtPlayer, setCockpitView: v => { cockpitView = v; }, getShips: () => ships, syncShips, memorials, syncStones, people: { acting, get brawl() { return brawl; }, get scrap() { return scrap; }, brawlNow() { nextBrawl = 0; } }, get proned() { return proned; }, setProne: v => { proned = v; }, bodyContact, planetWar, hulks, get strikeView() { return strikeView; }, get sortie() { return sortie; }, warTable, warZones, warMove, dreadBegin, dreadEnd, camp, get run() { return run; }, skyBegin, sortieEnd, get groundRun() { return groundRun; }, get battle() { return battle; }, groundBegin, groundEnd, get myCraft() { return myCraft; } };
+  window.ORBIS = { moorings,boatView,get driverView(){return driver.active(ride||tankV) && !scoped()}, finish, infantryView, get shipsNow() { return ships; }, fleet, fleetClock, aboardOf, voyDests, placed, lighters: () => tenders, berthOf: (m, d = 0) => berthAt(U, m, fleetClock.now() + d), toRender, fromRender, probe, damageBuildings, strikeBuilding, bState, bHoles, ringStructs, ringHouses, vesperStreets, b2w, rebuilding: false, rebuildN: 0, wreckAt: (model, x, z, yaw = 0.4) => { const hk = hulkOf({ ...restPose(model, x, z, yaw, landY, 0.5), t: clock.now() }); hulks.push(hk); return hk; }, get tiltIn() { return tiltIn; }, hulks, shipDamage, shipView, shipDamageState: id => shipDamage.state(id), takeOffForTest: id => takeOff(allShips(clock.now()).find(x => x.id === id)), get terrain() { return terrain; }, vesperStreets, thrustView, crowd, dockTarget, startDock, getDocking: () => docking, capitalView, ringView, vesperB, vesperLift, ringStructs, ringHere, ringStop, meridianLift, get fleet() { return fleet; }, globeView, crossCut, roadView, towns, homeTown, get currentTown() { return currentTown; }, homeS, homeCtx, enterTown, riverFeed, camera, Flight, setFlightForTest: f => { flight = f; }, setRideForTest: r => { ride = r; ctrl.mode = 'ride'; }, vehView, shipView, rocks, prints, flora, wrecks, wreckView, fx, trafficGone, crashRec, get fauna() { return { clear: () => fauna.clear(), spawnTest: (...a) => fauna.spawnTest(...a), sim: fauna, view: faunaView }; }, peopleNearTest: (...a) => peopleNear(...a), get avatar() { return avatar; }, sites: () => siteRooms, get ladders() { return ladders; }, store, planet, get s() { return s; }, ctrl, cam, clock, world, get town() { return town; }, get doorView() { return doorView; }, scene, renderer, ready: false, save, get pop() { return pop; }, get residents() { return residents; }, crowd, getAgents: () => agents, get ctx() { return ctx; }, get polity() { return polity; }, showWork, getPursuit: () => pursuit, startPursuit, cell: holdingCell(planet, s, polity), ui, get propView() { return propView; }, use: { usableAhead, useThing, statusOf, labelOf }, showInventory, getRide: () => ride, getVehicles: () => vehicles, getFlight: () => flight, war, getRaid: () => raid, raidTick, startRaid: () => raidTick(clock.now(), true), fleetWar, front, deploy: () => deployFlow(), deployFoot: () => deployFlow(true), infantry, combat: { aim: v => { aimHeld = v; }, fire: v => { trigger = v; }, throwGrenade: () => throwGrenade(), launcher: () => fireLauncher(), board: () => tankToggle(), get tank() { return tankV; }, get scoped() { return scoped(); }, crouch: v => { crouched = v; }, get state() { return { crouchK, shield, nades, rockets, aimK, bloom, hp: player.hp, zoom: zoomNow(), breath }; } }, armor, holo: () => holoFlow(), ftlJump: to => ftlJump(to), get inSpace() { return inSpace; }, endDeployment: () => endDeployment(), gangs: () => gangsOf(planet, s, pop), townSociety: () => townSociety(planet, s), weatherView, attack, getBodies: () => bodies, cityView, cityTraffic, liftNear, outposts, getMayhem: () => mayhem, takeCar, getRide2: () => ride,  getCityRooms: () => cityRooms, city: getCity(planet), cityPlace, hurtPlayer, setCockpitView: v => { cockpitView = v; }, getShips: () => ships, syncShips, memorials, syncStones, people: { acting, get brawl() { return brawl; }, get scrap() { return scrap; }, brawlNow() { nextBrawl = 0; } }, get proned() { return proned; }, setProne: v => { proned = v; }, bodyContact, planetWar, hulks, get strikeView() { return strikeView; }, get sortie() { return sortie; }, warTable, warZones, warMove, dreadBegin, dreadEnd, camp, get run() { return run; }, skyBegin, sortieEnd, get groundRun() { return groundRun; }, get battle() { return battle; }, groundBegin, groundEnd, get myCraft() { return myCraft; } };
   // let a few frames settle (shadows, env map) before declaring ready for screenshots
   if (params.get('auto') === 'arrive') arrival();
   warTune();

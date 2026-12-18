@@ -2403,6 +2403,62 @@ suites.bridges = async () => {
   console.log(`    ${n} bridges, ${withB} of ${towns} home towns`);
   check(withB >= towns * 0.5, `most towns have a river across a road (${withB} of ${towns})`); check(!low, `bridges clear the water (${low} too low)`); check(under >= n * 0.8, `the ground really is lower under them (${under} of ${n})`); check(!deckMiss, `you can stand on every deck (${deckMiss} missing)`); check(!steep, `no steps in the approach (${steep})`); check(crossed >= tried - 1, `a car drives across (${crossed} of ${tried})`);
 };
+suites.boats = async () => {
+  const { BOATS, Boat, launchSpot, sound } = await import('../js/player/boat.js');
+  const { Moorings } = await import('../js/world/boats.js');
+  const { motorState } = await import('../js/render/motor.js');
+  const { seedFromHex } = await import('../js/core/hash.js');
+  const { GEOGRAPHY_VERSION } = await import('../js/gen/geography.js');
+  const flat = () => 30;
+  const vessel = (type, depth=flat) => new Boat({type,id:type,x:0,z:0,sea:0,facing:0},depth);
+  const run = (v, seconds, input, hz=30) => {
+    for(let i=0; i<Math.round(seconds*hz); i++)v.advance(1/hz,input);
+    return v;
+  };
+  const full={fwd:1,boost:true};
+  check(!launchSpot('tern',0,0,0,0,()=>-.02,'dry'),'cannot deploy a launch on land or solid ice');
+  check(launchSpot('tern',0,0,0,0,()=>.85,'shoal') && !launchSpot('cormorant',0,0,0,0,()=>.85,'shoal'),'draft limits access to shallow bays');
+  const light=run(vessel('tern'),5,full),heavy=run(vessel('cormorant'),5,full);
+  check(light.speed > heavy.speed*1.6 && heavy.speed>6,'the launch planes sooner than the loaded workboat');
+  const low=run(vessel('tern'),5,full,20),high=run(vessel('tern'),5,full,120);
+  check(Math.abs(low.pos[2]-high.pos[2])<1.1,'consistent travel across frame rates');
+  for (const type of Object.keys(BOATS)) {
+    const v=vessel(type);
+    run(v,1,{right:1}); check(v.facing===0,'rudder alone cannot pivot a stationary hull');
+    run(v,3,full);const speed=v.speed;
+    run(v,.5,{});check(v.speed>0 && v.speed<speed,'coasts under water resistance');
+    run(v,.7,{...full,right:1});
+    check(v.facing<0 && v.pos[0]<0 && v.drift>0 && v.bank>0,'a starboard turn banks inward but retains lateral momentum');
+    const a=motorState(v,null);
+    check(a.boat && [a.speed,a.load,a.wind,a.scrub].every(Number.isFinite),'marine sound inputs');
+    run(v,4,{brake:true}); check(v.speed===0,'waterjet braking reaches a full stop');
+    run(v,2,{fwd:-1});check(v.speed<0,'reverse thrust');
+    const reef=(x,z)=>z>45&&z<46 ? 0 : 4;
+    const stop=run(vessel(type,reef),14,full);
+    const bow=stop.pos[2]+.46*stop.T.L;
+    check(bow<=45 && bow>44 && stop.speed===0 && stop.bump>0,'a narrow reef stops the bow');
+    run(stop,1,{fwd:-1});check(stop.speed<0,'can back away from a shoal');
+    check(sound(v.T,0,0,0,x=>Math.abs(x)>1?0:20)<v.T.draft,'the hull sides also need clearance');
+    const bob=vessel(type);
+    bob.floatOn((x,z)=>.2+.05*x-.03*z,.5);
+    check(Math.abs(bob.pos[1]-.2)<.001 && bob.pitch<0 && bob.roll>0,'wave samples tilt and lift the hull');
+    check(bob.exitSpot()[1]<-1 && !bob.exitSpot(()=>false),'swim exit respects blocked space');
+    const bank=vessel(type,(x,z)=>x>BOATS[type].W/2+.4?-.45:4);
+    check(bank.exitSpot()[1]>.4,'a walkable bank takes priority');
+  }
+  const p=Object.assign(realPlanet(seedFromHex('00c0ffee00b0a7e5'),HOMEWORLD),{frontier:GEOGRAPHY_VERSION});
+  const db={deltas:new Map(),patchDelta(k,b){this.deltas.set(k,structuredClone(b));}};
+  const m=new Moorings(p,db), start=[-6240,-.3,-1487];m.update(start);
+  const b=m.alongside(start);
+  if(check(b?.type==='tern','an accessible launch on the surveyed coastline')) {
+    const boat=run(m.board(b),3,full);check(boat.speed>8,'the real bay is navigable');
+    m.keep(boat.mooring());
+    const restored=new Moorings(p,db);restored.update(boat.pos);
+    check(!restored.alongside(start) && restored.alongside(boat.exitSpot())?.id===b.id,'the mooring moves with the vessel');
+    check(restored.near.filter(q=>q.id===b.id).length===1,'no duplicated vessel on reload');
+  }
+};
+
 suites.swim = async () => {
   const { surfaceAt, surfaceHeight } = await import('../js/gen/surface.js'), { CollisionWorld } = await import('../js/player/collision.js'), { Controller } = await import('../js/player/controller.js'), { riversNear } = await import('../js/gen/rivers.js');
   const p = makePlanet(uni(1), HOMEWORLD), s = getSettlement(p, 0, 0), W = new CollisionWorld(p, s, () => false); W.flora = false;
