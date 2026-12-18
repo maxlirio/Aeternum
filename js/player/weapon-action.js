@@ -1,6 +1,7 @@
 import { MathUtils } from 'three';
 import { ARMS_BY_MODEL } from '../gen/weapons.js';
 
+export const TRIGGER_TRAVEL = 0.004;
 const sized = new WeakMap();
 const actions = new WeakMap();
 
@@ -78,7 +79,7 @@ export function fittedModel(gun) {
     } else if (slide && /^(slide$|slide_serrations_|ejection_port$|front_sight_|rear_sight_)/.test(name))
       travel = 0.032;
     else if (/^charging_(handle|knob)$/.test(name)) travel = 0.034;
-    else if (name === 'trigger') travel = 0.004;
+    else if (name === 'trigger') travel = TRIGGER_TRAVEL;
     if (travel) parts.push({ mesh, origin: mesh.position.z, travel, slow });
   });
   gun.userData.pump = pump;
@@ -99,6 +100,7 @@ export function cycleAction(gun, age, period, inspect) {
   const rack = inspect ?? smooth(p, 0.23, 0.53) * (1 - smooth(p, 0.58, 0.95));
   for (const part of action.parts) {
     const amount = inspect != null && part.mesh.name === 'trigger' ? 0 : part.slow ? rack : bolt;
+    if (part.mesh.name === 'trigger') gun.userData.squeeze = amount;
     part.mesh.position.z = part.origin - part.travel * amount;
   }
   return rack * action.pump;

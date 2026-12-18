@@ -165,8 +165,12 @@ export function weaponClearance(root) {
       n(1, -0.5, 1),
       right,
     ];
+    // A raised pistol can be above the face even when its horizontal
+    // projection overlaps the brow. Test along its actual barrel too.
+    const bore = !gun.userData.meta.two && new V(0, 0, 1).applyQuaternion(frame);
+    if (bore) cheeks.push(bore);
     // At full aim slide along the cheek without pulling the sight down.
-    separate(head, cheeks, n(1, -0.22 + 0.196 * sightFit, 0.17), 0.011);
+    separate(head, cheeks, bore || n(1, -0.22 + 0.196 * sightFit, 0.17), 0.011);
     separate(
       body,
       [
@@ -186,7 +190,7 @@ export function weaponClearance(root) {
     );
     // A stock pitching down moves back toward the chin as the suit pushes
     // it forward. Recheck against the final receiver, including its optic.
-    separate(head, cheeks, n(1, -0.08, 0.07), 0.011);
+    separate(head, cheeks, bore || n(1, -0.08, 0.07), 0.011);
   }
 
   // The carry fixture sits on the back of the worn pack. Use its rearmost

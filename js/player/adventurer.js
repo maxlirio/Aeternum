@@ -174,7 +174,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       action.time=key==='fire'?Math.min(.35-firing,action.getClip().duration):key==='aim'?(action.time+dt*(motion?.tempo ?? 1))%action.getClip().duration:riflePhase*action.getClip().duration;
     }
   }
-  const aimA = { mid: upperOf('pistol_aim'), up: upperOf('pistol_aim_up'), down: upperOf('pistol_aim_down') };
+  const pistolAim = upperOf('pistol_aim');
   const socket = by.socket_hand_r || by.hand_r, held = new THREE.Group(); socket.add(held);
   // the stored grips of what's held (r: the hand it's in, l: the other on it), and putting them on: a hand that holds a thing one-handed is turned so the
   // thing points as the stance means it to (the stances were made for a thing lying square in the hand; a stored grip lies it as a hand really holds it)
@@ -411,7 +411,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       if (id && this.planet && W && id !== 'fists') { const gun = armObject(this.planet, id), adv = gun.userData.meta?.adv; held.add(gun);
         if (W.ranged && !W.launcher) { plume=muzzlePlume(W.energy); held.add(plume); }
         // a make with stored grips lies in the hand as its grip has it; one without, by its grip point in the middle of the palm
-        if (adv) { stored.r = gripOf(adv, 'r'); stored.l = gripOf(supportPattern(adv), 'l') || (ranged&&!long ? gripOf('l_caldera_rocket','l'):null); if (stored.r) { gun.position.fromArray(stored.r.p); gun.quaternion.fromArray(stored.r.q); } else gun.position.fromArray(gun.userData.meta.grip).multiplyScalar(-1); } }
+        if (adv) { stored.r = gripOf(adv, 'r'); stored.l = gripOf(supportPattern(adv), 'l'); if (stored.r) { gun.position.fromArray(stored.r.p); gun.quaternion.fromArray(stored.r.q); } else gun.position.fromArray(gun.userData.meta.grip).multiplyScalar(-1); } }
     },
     // k 0..1 how far the gun's up; pitch the camera's (+ looking down)
     aimGun(k, pitch) { gunTarget = motion ? motion.lift(k) : k; gunPitch = pitch; },
@@ -501,8 +501,9 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       stepTakes(dt);
       { const f = fullK(); if (f > 0) for (const G of gaits) G.a.weight *= 1 - f; for (const A of Object.values(dirGaits)) if (A) A.weight *= 1 - f; for (const A of [act.rifle_aim, act.rifle_fire, aimIdle]) if (A) A.weight *= 1 - f; }
       rifleMotion(dt,speed,pose);
-      if (aimA.mid) { const w = ranged && !long && !pose ? gunUp * 5 * (1-fullK()) : 0, up = Math.max(0, Math.min(1, -gunPitch / 0.55)), down = Math.max(0, Math.min(1, gunPitch / 0.55));
-        aimA.mid.weight = w * (1 - up - down); if (aimA.up) aimA.up.weight = w * up; if (aimA.down) aimA.down.weight = w * down; }
+      // Use the level take for the stance. The high and low takes already
+      // bend the entire torso and would apply the aim pitch a second time.
+      if (pistolAim) pistolAim.weight = ranged && !long && !pose ? gunUp * 5 * (1-fullK()) : 0;
       if (oneShot && !oneShot.isRunning()) { oneShot.stop(); oneShot = null; }
       mixer.update(dt);
       for (const [bone, q] of sampledPose) q.copy(bone.quaternion);
@@ -520,7 +521,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       if (crouchK > 0.01 && !pose && !climb && grounded && !busy) crouchLegs(crouchK);
       // Follow steep sights with the chest and neck so the shoulders share
       // the reach. Ease across the horizon and yield to authored actions.
-      const slope = ranged && long && !pose && !prone && !climb
+      const slope = ranged && !pose && !prone && !climb
         ? THREE.MathUtils.clamp(gunPitch, -.82, .82) * THREE.MathUtils.smoothstep(gunUp, .1, 1) : 0;
       sightLean = THREE.MathUtils.damp(sightLean, slope, 14, dt);
       let sightFit=0;
@@ -538,11 +539,18 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
             // the retargeted clips, keeping the original clavicle lengths.
             const ready=THREE.MathUtils.smoothstep(gunUp,0,1);
             // Bring the eye toward the sights, keeping the neck mobile.
-            // Yield on steep slopes and during full-body reactions.
-            if (!ARMS[heldId]?.launcher) {
+            // A pistol has no stock, so the chest can stay square.
+            if (!long) {
+              sightFit = ready * freedom;
+              posture(by.spine_02, .17*sightFit + .13*tilt, .095*sightFit, 0);
+              // The level take tips the chin up. Tuck it back toward the
+              // sight line and follow the lowered slide during inspection.
+              posture(by.neck_01, .14*sightFit + .1*tilt, -.095*sightFit, -.05*sightFit);
+              posture(by.head, .04*sightFit + (.072 + (presentation?.lookDown || 0))*freedom, .06*sightFit, 0);
+            } else if (!ARMS[heldId]?.launcher) {
               sightFit = ready*freedom*(1-THREE.MathUtils.smoothstep(Math.abs(gunPitch),.12,.62));
-              posture(by.neck_01, (long ? 0.17 : .085)*sightFit, 0, (long ? 0.16 : 0)*sightFit);
-              posture(by.head, (long ? 0.055 : .06)*sightFit, 0, 0);
+              posture(by.neck_01, 0.17*sightFit, 0, 0.16*sightFit);
+              posture(by.head, 0.055*sightFit, 0, 0);
             }
             const load=recoil.load*freedom;
             const breath=(motion?.breath ?? .003*Math.sin(motionTime*2.8))*freedom;
@@ -561,7 +569,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
         }
       }
       const drawing = takes.some(T => T.upper && T.id === 'rifle_draw' && !T.out);
-      const fitted=ranged && stored.r && stored.l && !pose && !climb;
+      const fitted=ranged && stored.r && (!long || stored.l) && !pose && !climb;
       if (!fitted && long && !pose && !climb && !busy && !drawing) sideCarry();      // (at your side; shoulderGun brings it up from there)
       if (!fitted && stored.r && !pose && !climb && ranged && !long && !busy) squareHand();
       // carried: moving, or in the air, with nothing else being done with it (a blow, a reload, the gun up to the eye)

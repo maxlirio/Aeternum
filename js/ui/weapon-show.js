@@ -69,9 +69,10 @@ function action(type, t, beats) {
   switch (type) {
     case 'sidearm':
       pose.aim = 0.57 * lift + 0.43 * level;
-      pose.pitch = -0.33 * inspect + 0.055 * level;
-      pose.bank = -0.62 * inspect + 0.08 * snap;
-      pose.turn = 0.21 * inspect;
+      pose.pitch = -0.19 * inspect + 0.055 * level;
+      pose.bank = -0.48 * inspect + 0.08 * snap;
+      pose.turn = 0.13 * inspect;
+      pose.lookDown = 0.26 * inspect;
       pose.cycle = travel;
       break;
     case 'pump':

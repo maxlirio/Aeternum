@@ -1,4 +1,6 @@
 // Run against a local game server with Playwright and Chrome installed.
+// Pass the server URL and "player-sidearms" to exercise the alternate
+// player rig on the same pistol shots and slopes.
 // Sample the visible left glove in the frame of every gun part. Per-part
 // boxes are deliberately conservative near bevels and hollow trigger guards.
 // This complements weapon-contact.mjs, which excludes both hands.
@@ -14,13 +16,15 @@ try {
     }),
   );
   await page.goto(new URL('/grip-check', process.argv[2] || 'http://127.0.0.1:8517').href);
-  const result = await page.evaluate(async () => {
+  const result = await page.evaluate(async (playerSidearms) => {
     const T = await import('three');
     const { loadAdventurer } = await import('/js/player/adventurer.js');
     const { lookOf } = await import('/js/game/outfits.js');
     const { ARMS } = await import('/js/gen/weapons.js');
     const { SUPPORT } = await import('/js/player/support-grip.js');
-    const actor = await loadAdventurer('./assets/soldier.glb', lookOf('trooper'));
+    const actor = playerSidearms
+      ? await loadAdventurer('./assets/adventurer.glb')
+      : await loadAdventurer('./assets/soldier.glb', lookOf('trooper'));
     actor.planet = {};
     const points = [],
       tmp = new T.Matrix4(),
@@ -37,10 +41,17 @@ try {
     if (!points.length) throw Error('No visible hand vertices');
     const models = new Set(
       Object.values(ARMS)
-        .filter((w) => w.ranged)
+        .filter((w) => w.ranged && (!playerSidearms || !w.two))
         .map((w) => w.adv),
     );
     const failures = [];
+    const hand = actor.object.getObjectByName('hand_l');
+    const eye = actor.object.getObjectByName('eye_r');
+    const finger = actor.object.getObjectByName('index_03_r');
+    const mm = (n) => Math.round(n * 10000) / 10;
+    let sidearms = 0,
+      sightError = 0,
+      wristDrift = 0;
     let frames = 0,
       deepest = 0;
     for (const id of models) {
@@ -57,7 +68,8 @@ try {
         }
       });
       if (!parts.length) throw Error('Empty gun for ' + id);
-      function sample(pose) {
+      let support, indexed;
+      function sample(pose, aimed = false) {
         actor.object.updateMatrixWorld(true);
         inverse.copy(gun.matrixWorld).invert();
         const glove = new T.Box3(),
@@ -82,7 +94,42 @@ try {
           }
         }
         const muzzle = gun.userData.meta.tip[2] - glove.max.z;
-        const mm = (n) => Math.round(n * 10000) / 10;
+        // On a sidearm the two gloves share a single grip. Test in
+        // gun space so world movement and the slide stroke cancel out.
+        if (!ARMS[id].two) {
+          const point = (bone) => bone.getWorldPosition(new T.Vector3()).applyMatrix4(inverse);
+          const supportAt = point(hand);
+          support ??= supportAt;
+          const drift = supportAt.distanceTo(support);
+          wristDrift = Math.max(wristDrift, drift);
+          if (!(drift < 0.002)) failures.push({ id, pose, wristDriftMm: mm(drift) });
+          const tip = point(finger);
+          indexed ??= tip;
+          if (aimed) {
+            const { x, y, z } = point(eye);
+            const error = Math.hypot(x, y - (gun.userData.sightHeight ?? 0.073));
+            sightError = Math.max(sightError, error);
+            if (!(error < 0.006 && z < -0.27)) failures.push({ id, pose, sightErrorMm: mm(error), eyeZ: z });
+            // Use the pad, not just the knuckle. A long backstrap
+            // puts the crease several millimetres farther from the trigger.
+            const pad = finger.localToWorld(new T.Vector3(0, 0.012, 0)).applyMatrix4(inverse);
+            const trigger = gun.getObjectByName('trigger');
+            const face = trigger.geometry.boundingBox
+              .clone()
+              .applyMatrix4(tmp.multiplyMatrices(inverse, trigger.matrixWorld));
+            const offset = pad.z - face.max.z;
+            if (!(
+              tip.x > indexed.x + 0.009 &&
+              pad.x > face.min.x &&
+              Math.abs(pad.y - face.getCenter(new T.Vector3()).y) < 0.005 &&
+              offset > 0.003 &&
+              offset < 0.014
+            ))
+              failures.push({ id, pose, trigger: 'pad missed trigger', offsetMm: mm(offset) });
+          } else if (pose.startsWith('cycle') && !(tip.distanceTo(indexed) < 0.002)) {
+            failures.push({ id, pose, trigger: 'finger moved during inspection' });
+          }
+        }
         if (depth > 0.002 || (ARMS[id].two && muzzle < 0.018))
           failures.push({ id, pose, part, depthMm: mm(depth), muzzleMm: mm(muzzle) });
         deepest = Math.max(depth, deepest);
@@ -95,22 +142,39 @@ try {
       actor.aimGun(1, 0);
       for (let i = 0; i < 40; i++) {
         actor.update(1 / 60, 0, true);
-        if (i === 5 || i === 39) sample(i === 5 ? 'raise' : 'level');
+        if (i === 5 || i === 39) sample(i === 5 ? 'raise' : 'level', i === 39);
       }
       for (const cycle of [0.5, 1]) {
         actor.presentWeapon({ cycle });
         actor.update(1 / 60, 0, true);
         sample('cycle ' + cycle);
       }
+      if (!ARMS[id].two) {
+        sidearms++;
+        actor.presentWeapon(null);
+        for (const pitch of [-0.62, -0.87, 0.62, 0.87]) {
+          actor.aimGun(1, pitch);
+          for (let i = 0; i < 60; i++) actor.update(1 / 60, 0, true);
+          sample('pitch ' + pitch, true);
+        }
+        actor.fired();
+        for (let i = 0; i < 12; i++) {
+          actor.update(1 / 60, 0, true);
+          if (i === 1 || i === 5 || i === 11) sample('recoil ' + i);
+        }
+      }
     }
     return {
       models: models.size,
+      sidearms,
+      sightErrorMm: mm(sightError),
+      wristDriftMm: mm(wristDrift),
       frames,
       vertices: points.length,
       worstBoxDepthMm: Math.round(deepest * 10000) / 10,
       failures,
     };
-  });
+  }, process.argv[3] === 'player-sidearms');
   console.log(JSON.stringify(result));
   if (result.failures.length) process.exitCode = 1;
 } finally {
