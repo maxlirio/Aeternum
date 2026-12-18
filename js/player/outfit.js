@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { finishGarment } from './garment-finish.js';
+import { fitShoulders } from './shoulders.js';
 import { addLining } from './lining.js';
 import { zoneOf } from '../game/outfits.js';
 
@@ -50,6 +51,7 @@ export async function wear(root, look = {}) {
   // the dyes
   const zones = {};
   for (const [m] of (S.file ? S.on : S.base)) { m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
+    fitShoulders(m);
     finishGarment(m);
     if (m.isSkinnedMesh && !/^(Body|Cards|Eye|Caruncle)/.test(m.name)) {
       for (const q of [].concat(m.material)) q.side = THREE.DoubleSide;

@@ -1308,6 +1308,34 @@ suites.lineage = async () => {
   const n = (I, side) => I.men.filter(M => M.side === side).length; check(n(I3, 'theirs') > n(I0, 'theirs') && n(I3, 'ours') === n(I0, 'ours'), `their line thickens: ${n(I0, 'theirs')} → ${n(I3, 'theirs')}, ours ${n(I3, 'ours')}`);
 };
 
+suites.recoil = async () => {
+  const { recoilMotion } = await import('../js/game/weapon-feel.js');
+  const sample = (id,hz) => {
+    const response = recoilMotion();
+    response.fire(id);
+    const result=[];
+    for (let i=1; i<=hz; i++) {
+      response.step(1/hz);
+      if (i % (hz/15)===0) result.push([response.kick,response.load]);
+    }
+    return result;
+  };
+  for (const id of ['rifle','revolver','sg_morrow_pump','c_halden_m4x','repeater']) {
+    const low = sample(id,30), high = sample(id,120);
+    check(low.every((pair,i)=>pair.every((v,j)=>Math.abs(v-high[i][j])<1e-6)), id+' frame-independent recovery');
+    check(low[0][0] > low[0][1] && low.at(-1)[0] < .001 && low.at(-1)[1] < .003, id+' barrel and shoulder settle');
+  }
+  const r=recoilMotion();
+  r.fire('rifle');r.step(.06);
+  const start=r.kick;
+  r.fire('rifle');
+  check(start>0 && r.kick===start,'follow-up preserves recoil position');
+  for(let i=0;i<40;i++){r.step(.08);r.fire('rifle');}
+  check(r.kick>start && r.kick<.25 && r.load<.12,'sustained fire stays bounded');
+  r.reset();r.step(.01);
+  check(!r.kick && !r.load,'no stored impulse on switching');
+};
+
 suites.combatfeel = async () => {
   // the rules that make the fight on foot fair and readable (sim/infantry.js, its header says where each comes from)
   const { Infantry } = await import('../js/sim/infantry.js');

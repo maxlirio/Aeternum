@@ -74,15 +74,30 @@ export function weaponClearance(root) {
     head = [],
     body = [],
     axis = new V();
-  root.traverseVisible((o) => {
-    if (o.isSkinnedMesh)
-      for (const { i, high } of extremes(o)) {
-        const p = new V();
-        (high ? head : body).push(p);
-        samples.push({ o, i, p });
-      }
-  });
-  function clear(gun, model, frame, at, shoulder, front, right, up) {
+  // The wardrobe preview and an equipped character can change layers
+  // without replacing the rig. Never measure against a detached outfit.
+  let layers;
+  function refresh() {
+    const outfit = root.userData.outfit;
+    const next = outfit?.on || root;
+    if (layers === next) return;
+    layers = next;
+    samples.length = head.length = body.length = 0;
+    // First-person mode hides the actor as a whole. Still sample the
+    // equipped layers so switching back does not leave an empty cache.
+    for (const child of root.children)
+      child.traverseVisible((o) => {
+        if (!o.isSkinnedMesh) return;
+        for (const { i, high } of extremes(o)) {
+          const p = new V();
+          (high ? head : body).push(p);
+          samples.push({ o, i, p });
+        }
+      });
+  }
+  const gaps = new Float32Array(16);
+  function clear(gun, model, frame, at, shoulder, front, right, up, sightFit = 0) {
+    refresh();
     if (!samples.length) return;
     for (const { o, i, p } of samples) o.getVertexPosition(i, p).applyMatrix4(o.matrixWorld);
     const bounds = profile(gun, model),
@@ -90,31 +105,68 @@ export function weaponClearance(root) {
     // A positive separation on any plane proves clearance for that region.
     // Translate along the stock or away from the cheek, never through the head.
     function separate(region, normals, travel, pad) {
+      // Treat the stock, receiver and optic separately at the cheek.
+      // The clearance plane for a narrow stock need not clear the
+      // widest part of a scope mounted further forward.
+      const split = region === head;
+      if (split) gaps.fill(Infinity);
       let distance = Infinity;
+
       for (const normal of normals) {
         const dot = normal.dot(travel);
         if (dot < 0.025) continue;
         let limit = -Infinity;
         for (const point of region) limit = Math.max(limit, normal.dot(point));
-        if (region === body) limit = Math.max(limit, shoulder.dot(normal) + 0.135);
+        if (region === body)
+          limit = Math.max(limit, shoulder.dot(normal) + (root.userData.outfit ? 0.114 : 0.135));
         const { x, y, z } = axis.copy(normal).applyQuaternion(inverse);
         let base = Infinity;
         for (let i = 0; i < bounds.length; i += 2) {
           const lo = bounds[i],
             hi = bounds[i + 1];
-          base = Math.min(base, x * (x < 0 ? hi : lo)[0] + y * (y < 0 ? hi : lo)[1] + z * (z < 0 ? hi : lo)[2]);
+          const near = x * (x < 0 ? hi : lo)[0] + y * (y < 0 ? hi : lo)[1] + z * (z < 0 ? hi : lo)[2];
+          if (split) gaps[i / 2] = Math.min(gaps[i / 2], (limit + pad - near - normal.dot(at)) / dot);
+          else base = Math.min(base, near);
         }
-        distance = Math.min(distance, (limit + pad - base - normal.dot(at)) / dot);
+        if (split) continue;
+        const gap = (limit + pad - base - normal.dot(at)) / dot;
+        // Slide a long stock around the outside of the chest once it
+        // would force the trigger elbow straight in a twist or flinch.
+        const slope = region === body ? normal.dot(right) / dot : 0;
+        const forward = gap <= 0.085 ? gap : 0.085 + (gap - 0.085) / (1 + 0.68 * slope);
+        distance = Math.min(distance, forward);
       }
-      if (distance > 0 && Number.isFinite(distance)) at.addScaledVector(travel, distance);
+      if (split) {
+        distance = 0;
+        for (let i = 0; i < bounds.length / 2; i++) distance = Math.max(distance, gaps[i]);
+      }
+      if (distance > 0 && Number.isFinite(distance)) {
+        at.addScaledVector(travel, distance);
+        if (region === body && distance > 0.085) at.addScaledVector(right, (distance - 0.085) * 0.68);
+      }
     }
     const n = (r, u, f) =>
       right.clone().multiplyScalar(r).addScaledVector(up, u).addScaledVector(front, f).normalize();
     const lateral = new V(-1, 0, 0).applyQuaternion(frame);
     const low = new V(0, -1, 0).applyQuaternion(frame);
     const side = (k) => lateral.clone().lerp(low, k).normalize();
-    const cheeks = [lateral, side(0.23), side(0.48), side(0.72), low, n(0, -1, 1), front, n(0.5, 0, 1), right];
-    separate(head, cheeks, n(1, -0.22, 0.17), 0.012);
+    const cheeks = [
+      lateral,
+      side(0.23),
+      side(0.48),
+      side(0.72),
+      low,
+      n(0, -1, 1),
+      front,
+      n(0.5, 0, 1),
+      n(1, 0, 1),
+      n(2, 0, 1),
+      n(1, -1, 1),
+      n(1, -0.5, 1),
+      right,
+    ];
+    // At full aim slide along the cheek without pulling the sight down.
+    separate(head, cheeks, n(1, -0.22 + 0.196 * sightFit, 0.17), 0.011);
     separate(
       body,
       [
@@ -130,16 +182,17 @@ export function weaponClearance(root) {
         n(0.3, -0.3, 1),
       ],
       front,
-      0.008,
+      0.012,
     );
     // A stock pitching down moves back toward the chin as the suit pushes
     // it forward. Recheck against the final receiver, including its optic.
-    separate(head, cheeks, n(1, -0.08, 0.07), 0.012);
+    separate(head, cheeks, n(1, -0.08, 0.07), 0.011);
   }
 
   // The carry fixture sits on the back of the worn pack. Use its rearmost
   // surface and the facing side of the weapon, including the magazine.
   clear.sling = (gun, model, frame, at, back) => {
+    refresh();
     if (!samples.length) return;
     let limit = -Infinity;
     for (const { o, i, p } of samples) {

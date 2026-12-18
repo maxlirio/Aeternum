@@ -86,6 +86,65 @@ try {
         last = frame;
       }
     }
+    // Exercise the model parts as well as the joints. Run these after
+    // the gait sweep so its sequence of strides stays reproducible.
+    for (const [id, part] of [
+      ['pistol', 'slide'],
+      ['rifle', 'charging_handle'],
+      ['sg_morrow_pump', 'pump_handguard'],
+    ]) {
+      a.setHeld(id);
+      a.aimGun(1, 0);
+      for (let j = 0; j < 70; j++) a.update(1 / 30, 0, true);
+      const gun = a.heldObject();
+      for (let j = 0; j < 400 && !gun.userData.ready; j++) await new Promise((r) => setTimeout(r, 10));
+      a.update(1 / 60, 0, true);
+      const piece = gun.getObjectByName(part);
+      if (!piece) throw Error('Missing ' + part);
+      const start = piece.position.z;
+      const grip = () => gun.worldToLocal(bone('socket_hand_l').getWorldPosition(new T.Vector3())).z;
+      const rest = grip();
+      let travel = 0,
+        hand = 0;
+      a.fired();
+      for (let frame = 0; frame < 72; frame++) {
+        a.update(1 / 60, 0, true);
+        travel = Math.max(travel, start - piece.position.z);
+        hand = Math.max(hand, rest - grip());
+      }
+      if (travel < 0.02 || Math.abs(piece.position.z - start) > 1e-5 || (part === 'pump_handguard' && hand < 0.02))
+        failures.push({ id, part, travel, hand });
+    }
+    // Swap to an unhelmeted look while hidden in first person. The
+    // tightest stock fit must be the same once the actor is shown.
+    const { wear } = await import('/js/player/outfit.js');
+    const { lookOf } = await import('/js/game/outfits.js');
+    await wear(root, lookOf('officer'));
+    for (const id of ['m_caldera_longbow', 'pistol']) {
+      root.visible = false;
+      a.setHeld(id);
+      a.aimGun(1, 0);
+      // A rifle must finish stowing before the pistol replaces it.
+      for (let j = 0; j < 48; j++) a.update(1 / 30, 0, true);
+      const gun = a.heldObject();
+      if (gun.userData.meta.adv !== ARMS[id].adv) throw Error('Did not equip ' + id);
+      for (let j = 0; j < 400 && !gun.userData.ready; j++) await new Promise((r) => setTimeout(r, 10));
+      if (!gun.userData.ready) throw Error('Could not load ' + id);
+      for (let j = 0; j < 50; j++) a.update(1 / 60, 0, true);
+      const eye = () => gun.worldToLocal(bone('eye_r').getWorldPosition(new T.Vector3()));
+      const hidden = eye();
+      root.visible = true;
+      a.update(1 / 60, 0, true);
+      const shown = eye();
+      const height = gun.userData.sightHeight;
+      if (
+        !Number.isFinite(height) ||
+        Math.abs(shown.y - height) > 0.015 ||
+        shown.distanceTo(hidden) > 0.01 ||
+        (id === 'pistol' && Math.abs(shown.x) > 0.015)
+      )
+        failures.push({ id, hidden, shown, height });
+    }
     return { weapons: ids.length, samples, maxTurn, maxElbow, maxWrist, failures };
   });
   console.log(JSON.stringify(stats));

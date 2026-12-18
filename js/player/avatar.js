@@ -84,11 +84,32 @@ export function applyPose(rig, st) {
 
 // A long gun held in both hands, in the chest's frame along the line of fire (a: 0 at the ready, muzzle down across the body, 1 up into the shoulder):
 // the grip by the right hip rising to the shoulder, the hands put on it by reaching (two-bone IK). The gun's group is rig.gunSock.
-export function holdLong(rig, a) {
+export function holdLong(rig, a, model = null, kick = 0) {
   const G = rig.gunSock || (rig.gunSock = (() => { const g = new THREE.Group(); rig.torso.add(g); return g; })()); G.visible = true;
-  G.position.set(-0.11 + 0.03 * a, 0.2 + 0.2 * a, 0.2 + 0.04 * a); G.rotation.set(0.55 * (1 - a), 0.22 * a - 0.25 * (1 - a), 0); G.updateMatrix();
-  const grip = new THREE.Vector3(0, -0.02, 0).applyMatrix4(G.matrix), fore = new THREE.Vector3(0, -0.04, 0.36).applyMatrix4(G.matrix);
-  reach(rig.armR, grip, new THREE.Vector3(-1, -0.6, -0.4)); reach(rig.armL, fore, new THREE.Vector3(1, -1, -0.3));
+  G.rotation.set(.55 * (1-a) - kick, .22 * a - .25 * (1-a), .11 * kick, 'YXZ');
+  const grip = new THREE.Vector3(), fore = new THREE.Vector3();
+  if (model?.stock && model.grip2) {
+    // Instanced rifles have their origin at the trigger grip. Seat the
+    // butt first, then slide the support palm to a reachable point.
+    const offset = new THREE.Vector3().fromArray(model.grip);
+    G.position.set(-.166, .37 + .114*a, .133);
+    G.position.sub(grip.fromArray(model.stock).sub(offset).applyQuaternion(G.quaternion));
+    grip.copy(G.position);
+    fore.fromArray(model.grip2).sub(offset).applyQuaternion(G.quaternion).add(G.position);
+    const handguard = fore.clone().sub(grip);
+    const arm = grip.clone().sub(rig.armL.upper.position);
+    const along = arm.dot(handguard.normalize());
+    const available = Math.sqrt(Math.max(0, .606**2 - arm.lengthSq() + along**2)) - along;
+    fore.copy(grip).addScaledVector(handguard, THREE.MathUtils.clamp(available, .055,
+      new THREE.Vector3().fromArray(model.grip2).distanceTo(offset)));
+  } else {
+    G.position.set(-.11 + .03*a, .2 + .2*a, .2 + .04*a - kick*.15);
+    grip.set(0,-.02,0).applyQuaternion(G.quaternion).add(G.position);
+    fore.set(0,-.04,.331).applyQuaternion(G.quaternion).add(G.position);
+  }
+  G.updateMatrix();
+  reach(rig.armR, grip, new THREE.Vector3(-.65, -1, -.38));
+  reach(rig.armL, fore, new THREE.Vector3(.55, -1, -.24));
 }
 // an arm (render/avatar.js limb: upper at the shoulder, bone down its -y; lower at the elbow) put so its hand is at T, its elbow bent toward `pole`; all in the arm's parent's frame
 const _d = new THREE.Vector3(), _u = new THREE.Vector3(), _ax = new THREE.Vector3(), _e = new THREE.Vector3(), _q = new THREE.Quaternion(), DOWN = new THREE.Vector3(0, -1, 0), L1 = 0.31, L2 = 0.335;

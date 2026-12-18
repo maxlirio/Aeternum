@@ -43,11 +43,8 @@ export class FieldSection{
         a.object.traverse(node=>{if(node.isMesh)node.frustumCulled=true;});
         a.object.visible=false;
         this.group.add(a.object);
-        const light=new THREE.Mesh(new THREE.IcosahedronGeometry(.058),new THREE.MeshBasicMaterial({color:ARMS[m.weapon].energy?0x72ebff:0xffea9c}));
-        light.visible=false;this.group.add(light);
-        if(this.contact)a.setContact(this.contact);
         const feet=['foot_l','foot_r','pelvis'].map(name=>a.object.getObjectByName(name)).filter(Boolean);
-        this.slots.set(m.id,{a,light,actor:a.object,feet,floor:0,plant:bootContact(a.object,true),fired:-10,stab:-10,hit:-10});
+        this.slots.set(m.id,{a,actor:a.object,feet,floor:0,plant:bootContact(a.object,true),fired:-10,stab:-10,hit:-10});
         for(let j=0;j<9;j++)a.update(.06,0,true);
       }finally{this.loading.delete(m.id);}
     };
@@ -73,7 +70,7 @@ export class FieldSection{
         if(m.weapon && this.equip && !this.loading.has(m.id))this.equip(m).catch(error=>console.warn('Replacement soldier',error));
         continue;
       }
-      const {a,light}=s,arm=ARMS[m.weapon];
+      const {a}=s,arm=ARMS[m.weapon];
       a.object.visible=true;
       a.object.position.set(...this.toRender(...m.pos));
       a.object.rotation.set(0,m.facing,0);
@@ -83,7 +80,7 @@ export class FieldSection{
           ladderPose(ladder,Math.min(ladderTop(ladder),m.pos[1]),1,null,1.28*m.walk.dir);
         a.update(dt,0,false,{moving:true});
         a.climb(pose,this.toRender);
-        s.wasClimbing=true;s.floor=-10000;light.visible=false;
+        s.wasClimbing=true;s.floor=-10000;
         continue;
       }
       if(s.wasClimbing){
@@ -123,8 +120,6 @@ export class FieldSection{
           s.restLift=a.object.position.y-y;
         }else a.object.position.y+=s.restLift||0;
       }
-      light.visible=m.hp>0 && I.t-s.fired<.06;
-      if(light.visible){const p=a.muzzle();if(p)light.position.copy(p);else light.visible=false;}
       if(!m.hp && m.dead>1.5 && a.heldObject())a.heldObject().visible=false;
     }
     this.shadows(this.slots);
@@ -136,10 +131,9 @@ export class FieldSection{
     for(const slot of this.slots.values())this.release(slot);
     this.slots.clear();
   }
-  release({a,light}){
+  release({a}){
       clearDamage(a.object);
-      a.object.removeFromParent();light.removeFromParent();
+      a.object.removeFromParent();
       for(const [node] of a.object.userData.outfit?.on||[])for(const mat of [].concat(node.material))mat.dispose();
-      light.geometry.dispose();light.material.dispose();
   }
 }

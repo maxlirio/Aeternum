@@ -6,6 +6,8 @@ import { lib, poseCrowd } from '../player/mixamo.js';
 import { buildRig, applyPose, holdLong } from '../player/avatar.js';
 import { armParts, advParts } from './weapons.js';
 import { townSurface } from './materials.js';
+import { ARMS_BY_MODEL } from '../gen/weapons.js';
+import { recoilMotion } from '../game/weapon-feel.js';
 import {soldierMotion} from '../player/soldier-motion.js';
 import {FieldSection} from './field-section.js';
 
@@ -126,7 +128,7 @@ export class InfantryView {
       const M = I.men[i], L = SIDES[M.side], h = hashId(M.id);
       rig.root.position.set(...this.toRender(...M.pos)); rig.root.rotation.set(0, M.facing, 0); rig.root.scale.setScalar(0.95 + (h % 10) / 100);
       // how fast and which way he's going (for the recorded sprint and the backward walk)
-      const ok = soldierPose(rig, M, dt, I.t);
+      const ok = soldierPose(rig, M, dt, I.t, this.gunMake[M.side]);
       if (M.hp <= 0 && !ok) { const lying = M.dead >= FALL; rig.root.rotation.set(0, M.fall + Math.PI, 0); rig.root.rotateX(-Math.PI / 2 * (lying ? 1 : rig.fallTilt || 0)); }      // (no recorded fall: he faced the one who shot him, and goes over backwards)
       rig.root.updateMatrixWorld(true);
       for (const im of this.meshes) { const part = rig.parts[this.meshes.indexOf(im)]; im.setMatrixAt(i, part.mesh.matrixWorld); im.setColorAt(i, this.col.setHex(im.userData.kind === 'skin' ? SKIN[h % SKIN.length] : L[im.userData.kind])); }
@@ -162,11 +164,11 @@ function gunInHands(rig) {      // the gun from the right hand toward the left (
 // The lightweight rig is reused for every soldier, including boarding crews.
 // Keep individual timings on the soldier and never on the shared skeleton.
 const rhythms = new WeakMap();
-export function soldierPose(rig, M, dt, now = 0) {
+export function soldierPose(rig, M, dt, now = 0, modelId = null) {
   let mv = rhythms.get(M);
   const [x, , z] = M.pos;
   if (!mv) {
-    mv = { x, z, v: 0, back: 0, distance: 0, motion: soldierMotion(M.id) };
+    mv = { x, z, v: 0, back: 0, distance: 0, motion: soldierMotion(M.id), recoil: recoilMotion() };
     rhythms.set(M, mv);
   }
   // Integrate travel once. Multiplying the speed by the entire battle clock
@@ -179,7 +181,13 @@ export function soldierPose(rig, M, dt, now = 0) {
     if (M.moving) mv.distance += speed * dt;
   }
   mv.x = x; mv.z = z;
-  const motion = mv.motion;
+  const { motion, recoil } = mv;
+  if (M.firedT != null && M.firedT !== mv.lastFire && now - M.firedT < .15) {
+    recoil.fire(modelId || 'carbine', motion);
+    mv.lastFire = M.firedT;
+  }
+  recoil.step(dt);
+  const model = ARMS_BY_MODEL[modelId];
   const ph = Math.PI * 2 * (motion.step + mv.distance / 1.8);
   function stride(id) {
     const clip = lib.by.get(id);
@@ -195,7 +203,7 @@ export function soldierPose(rig, M, dt, now = 0) {
   const hitA = motion.hitSide(Math.round((M.hitTime ?? 0) * 1000));
   function settle() {
     const k = 1 - aim;
-    rig.torso.rotation.x += motion.lean * k;
+    rig.torso.rotation.x += motion.lean * k - recoil.load * .7;
     rig.torso.rotation.z += motion.roll * k;
     rig.torso.rotation.y += motion.look * .17;
   }
@@ -218,8 +226,8 @@ export function soldierPose(rig, M, dt, now = 0) {
           : take('rifle_aim', now * motion.tempo + motion.rest * 3.1);
       }
       if (placed) {
-        if (hands) gunInHands(rig); else holdLong(rig, ready);
-        if (M.flinch > 0) { const k = Math.min(1, M.flinch / 0.28); poseCrowd(rig, hitA ? 'hit_a' : 'hit_b', (1 - k) * .6 * motion.hitRate + .3, 0.6 * k); if (!hands) holdLong(rig, ready); }
+        if (hands) gunInHands(rig); else holdLong(rig, ready, model, recoil.kick);
+        if (M.flinch > 0) { const k = Math.min(1, M.flinch / 0.28); poseCrowd(rig, hitA ? 'hit_a' : 'hit_b', (1 - k) * .6 * motion.hitRate + .3, 0.6 * k); if (!hands) holdLong(rig, ready, model, recoil.kick); }
         if (!hands && !M.prone && !(now - M.throwT < 1.1)) settle();
         return true; }
     }
@@ -239,8 +247,8 @@ export function soldierPose(rig, M, dt, now = 0) {
   // ducked behind the wall: down on his heels, back bent, the gun held up and over it
   const d = M.duck || 0;
   if (d > 0.01) { rig.hips.position.y = 0.95 - 0.47 * d; rig.legL.upper.rotation.x = -1.35 * d; rig.legR.upper.rotation.x = -0.9 * d; rig.legL.lower.rotation.x = 2.0 * d; rig.legR.lower.rotation.x = 1.6 * d; }
-  holdLong(rig, a);
-  rig.torso.rotation.y = -0.22 * a; rig.torso.rotation.x = 0.06 + (M.moving ? 0.12 : 0.04 * a) + 0.35 * d;
+  holdLong(rig, a, model, recoil.kick);
+  rig.torso.rotation.y = -0.22 * a; rig.torso.rotation.x = 0.06 + (M.moving ? 0.12 : 0.04 * a) + 0.35 * d - recoil.load * .7;
   settle();
   // hit: thrown back a little at the shoulders
   if (M.flinch > 0) { const k = Math.min(1, M.flinch / 0.28); rig.torso.rotation.x -= 0.45 * k; rig.torso.rotation.z = (hitA ? .2 : -.2) * k; }
