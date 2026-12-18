@@ -1,3 +1,6 @@
+import { opticLimits } from './gen/weapon-options.js';
+import { FireControl, links } from './sim/special-rounds.js';
+import { RoundTrails } from './render/round-trails.js';
 import { avoidSteps, metroFor, metroTrip } from './gen/metro.js';
 import { TownLife } from './render/town-life.js';
 import { streetLighting } from './render/street-lighting.js';
@@ -1876,7 +1879,8 @@ async function start(fresh) {
   let crouched = false, crouchK = 0, rockets = 0, tankV = null, zoomBy = {}, breath = 1, gasp = 0, holding = false, swayT = 0, sway = [0, 0];
   let SHIELD = 60; const baseFov = camera.fov;      // (SHIELD: what your armour's cell holds, game/service.js; set when you kit up)
   const scoped = () => aimK > 0.5 && (!!tankV || heldRanged() && !flight && !ride && ctrl.mode === 'walk');
-  const zoomRange = () => tankV ? [2, 8, 3.5] : (W => [Math.max(1.5, (W?.zoom || 2) / 2), (W?.zoom || 2) * 1.5, W?.zoom || 2])(WEAPONS[player.weapon]);
+  const fireControl = new FireControl(), trails = new RoundTrails(scene,toRender);
+  const zoomRange = () => tankV ? [2, 8, 3.5] : opticLimits(WEAPONS[player.weapon]);
   const zoomNow = () => { const k = tankV ? 'tank' : player.weapon, [, , d] = zoomRange(); return zoomBy[k] ?? d; };
   cam.onWheel = dy => { if (!scoped()) return false; const k = tankV ? 'tank' : player.weapon, [lo, hi] = zoomRange(); zoomBy[k] = Math.max(lo, Math.min(hi, zoomNow() * (dy > 0 ? 1 / 1.25 : 1.25))); return true; };
   const heldRanged = () => { const id = player.weapon && inventoryOf(player).some(x => x.id === player.weapon) ? player.weapon : null; return !!(id && WEAPONS[id]?.ranged); };
@@ -1886,11 +1890,16 @@ async function start(fresh) {
   const kit = () => { const F = fitted(kitOf(store.meta, player.inventory)); SHIELD = F.shield; shield = SHIELD; nades = F.nades; rockets = F.rockets; };
   const arm = () => { const F = fitted(kitOf(store.meta, player.inventory)); for (const id of F.weapons) if (!inventoryOf(player).some(q => q.id === id)) giveItem(player, id); if (F.hand) player.weapon = F.hand; store.touchPlayer(); kit(); return F; };
   // the carbine's underslung launcher: an anti-armour round where you're looking
-  function fireLauncher(what = 'rocket') {      // (what: sim/armor.js LAUNCH — a shoulder launcher's own round, or the underslung one's rocket)
+  function fireLauncher(what = 'rocket', weapon = null) {      // (what: sim/armor.js LAUNCH — a shoulder launcher's own round, or the underslung one's rocket)
     if (rockets <= 0) { sound.blip(260); return; }
     const o = camera.position.clone(), dir = new THREE.Vector3(); camera.getWorldDirection(dir); const wo = [o.x + origin[0], o.y + origin[1], o.z + origin[2]];
     const from = [ctrl.pos[0] + Math.sin(cam.yaw) * 0.7, ctrl.pos[1] + 1.42, ctrl.pos[2] + Math.cos(cam.yaw) * 0.7], to = [wo[0] + dir.x * 400, wo[1] + dir.y * 400, wo[2] + dir.z * 400];
-    rockets--; armor.launch(what, from, to, 'ours', 'player', scoped() ? 0.0015 : 0.008); sound.rocket(from); lastFired = performance.now() / 1000;
+    rockets--;
+    for (const lateral of weapon?.effect?.type === 'salvo' ? [-1,0,1] : [0]) {
+      const goal = [to[0]+lateral*8*dir.z,to[1]+Math.abs(lateral)*1.6,to[2]-lateral*8*dir.x];
+      armor.launch(what,from,goal,'ours','player',scoped()?.0015:.008,weapon?.round);
+    }
+    sound.rocket(from); lastFired = performance.now() / 1000;
     cam.pitch = Math.max(-0.9, cam.pitch - 0.035); fx.shake = Math.max(fx.shake, 0.25); for (let i = 0; i < 6; i++) fx.smoke([ctrl.pos[0] - Math.sin(cam.yaw) * (0.8 + i * 0.3), ctrl.pos[1] + 1.3, ctrl.pos[2] - Math.cos(cam.yaw) * (0.8 + i * 0.3)], 0.6, [0, 0], 0.5, 0.35);
   }
   // a tank of your own side: climb in (E beside it), and out again
@@ -2005,6 +2014,43 @@ async function start(fresh) {
     const distance = Math.hypot(pos[0] - ctrl.pos[0], pos[1] - ctrl.pos[1], pos[2] - ctrl.pos[2]);
     if (!reducedMotion.matches && distance < 8) cameraImpulse = Math.max(cameraImpulse, strength * (1 - distance / 8));
   }
+  function specialHits(w,id,damage,first,point,axis,remaining,board){
+    if(!w.effect?.count || (!board&&!infantry.F))return;
+    const clear=board?(a,b)=>!board.blocked(board.toLocal(a),board.toLocal(b)):
+      (a,b)=>infantry.blockAt(a,b)==null;
+    for(const hit of links(w,first,point,axis,remaining,board?.men||infantry.men,clear)){
+      const {from,to,m,scale}=hit;
+      const dmg=Math.round(damage*scale);
+      const impulse=[to[0]-from[0],to[2]-from[2]];
+      const length=Math.hypot(...impulse)||1;
+      const direction=impulse.map(v=>v/length);
+      if(!board)infantry.hooks.impact(m,{from,to},id,dmg);
+      const killed=board?board.hurt(m,dmg,direction,'body'):infantry.hurt(m,dmg,'player',direction,null,'body');
+      trails.show(w.effect.type,from,to,false,true);
+      fx.sparks(to,5,2);
+      if(killed)chud.hit(true);
+    }
+  }
+
+  // Poll at instrument rate. An intervening wall wins over a distant target.
+  let scanAt=-Infinity,reading=null,measuredWith=null;
+  function measure(w){
+    const now=performance.now();
+    if(w===measuredWith && now<scanAt)return reading;
+    measuredWith=w;
+    scanAt=now+115;
+    const o=fromRender(...camera.position.toArray()),axis=camera.getWorldDirection(new THREE.Vector3()).toArray();
+    let d=world.rayHard(o,axis,w.reach,.22,1.2)??w.reach;
+    if(infantry.F){
+      d=infantry.coverOnRay(o,axis,d)?.along??d;
+      d=armor.onRay(o,axis,d)?.along??d;
+      d=infantry.onRay(o,axis,d)?.along??d;
+    }
+    d=strikeView?.board?.onRay(o,axis,d)?.along??d;
+    reading=d>=w.reach?'> '+w.reach+' m':Math.round(d)+' m';
+    return reading;
+  }
+
   function attack() {
     if (paused || ctrl.mode !== 'walk' || ride || flight) return;
     const id = player.weapon && inventoryOf(player).some(x => x.id === player.weapon) ? player.weapon : 'fists', W = gunPost ? EMPLACED : WEAPONS[id];
@@ -2012,8 +2058,8 @@ async function start(fresh) {
     if (W.ranged && W.two && !tankV && gunK < 0.8) { wantShot = true; return; } wantShot = false;
     const now = performance.now() / 1000; if (now - lastAttack < W.every) return; lastAttack = now;
     const t = clock.now(); if (W.ranged) { lastShotAt = t; scare(ctrl.pos, t); fauna?.scare(ctrl.pos[0], ctrl.pos[2], W.reach); }
-    if (W.launcher && !gunPost) { fireLauncher(W.launcher); avatar.fired?.(); return; }      // (a shoulder launcher: its round flies and bursts, sim/armor.js; nothing is hit by pulling the trigger)
-    let target = null, hitPoint = null;
+    if (W.launcher && !gunPost) { fireLauncher(W.launcher,W); avatar.fired?.(); return; }      // (a shoulder launcher: its round flies and bursts, sim/armor.js; nothing is hit by pulling the trigger)
+    let target = null, hitPoint = null, round = null;
     // a long gun with an enemy close enough to touch, and you not sighting: the bayonet, not a shot (the recorded take)
     if (W.ranged && W.two && !aimHeld && infantry.F) { const fx = Math.sin(ctrl.facing), fz = Math.cos(ctrl.facing);
       const M = infantry.men.find(M => M.hp > 0 && M.side === 'theirs' && Math.hypot(M.pos[0] - ctrl.pos[0], M.pos[2] - ctrl.pos[2]) < 2.2 && ((M.pos[0] - ctrl.pos[0]) * fx + (M.pos[2] - ctrl.pos[2]) * fz) > 0.4);
@@ -2033,6 +2079,7 @@ async function start(fresh) {
         const touch=strike=>{
           if(!victim.hp||dying||paused||!clearShot(ctrl.pos,victim.pos)||infantry.near(ctrl.pos,victim.pos)>W.reach+.35)return false;
           if(strike)infantry.hooks.impact(victim,strike,id,W.dmg);
+          if(W.effect?.type==='arc')specialHits(W,id,W.dmg,victim,[victim.pos[0],victim.pos[1]+1,victim.pos[2]],null,0,null);
           const kill=infantry.hurt(victim,W.dmg,'player',[Math.sin(ctrl.facing),Math.cos(ctrl.facing)]);
           chud.hit(kill);sound.contact(victim.pos,1,kill,id);return true;
         };
@@ -2061,7 +2108,8 @@ async function start(fresh) {
     } else {
       // a shot along the line of sight (camera centre), with a little spread; walls stop it
       const o = camera.position.clone(), dir = new THREE.Vector3(); camera.getWorldDirection(dir);
-      const spr = (scoped() ? W.spread * 0.08 * (ctrl.speed > 0.6 ? 4 : 1) + bloom * 0.45 : W.spread * (1 - 0.65 * aimK) * (ctrl.speed > 2.5 ? 1.6 : 1) + bloom) * (crouched && ctrl.speed < 0.6 ? 0.7 : 1); dir.x += (Math.random() - 0.5) * spr * 2; dir.y += (Math.random() - 0.5) * spr * 2; dir.normalize();
+      round=fireControl.fire(W,now);
+      const spr = round.focus ? 0 : (scoped() ? W.spread * 0.08 * (ctrl.speed > 0.6 ? 4 : 1) + bloom * 0.45 : W.spread * (1 - 0.65 * aimK) * (ctrl.speed > 2.5 ? 1.6 : 1) + bloom) * (crouched && ctrl.speed < 0.6 ? 0.7 : 1); dir.x += (Math.random() - 0.5) * spr * 2; dir.y += (Math.random() - 0.5) * spr * 2; dir.normalize();
       const wo = [o.x + origin[0], o.y + origin[1], o.z + origin[2]];
       // what's in the way stops it: the land, walls, cars, stones, trees, rocks (CollisionWorld.hardAt)
       let wall = world.rayHard(wo, [dir.x, dir.y, dir.z], W.reach, 0.15, 1.2) ?? W.reach;
@@ -2078,26 +2126,74 @@ async function start(fresh) {
           if (off < (lying ? 0.45 : 0.3) * (W.wide || 1)) { best = along; target = a; }
         }
       }
-      { const list = []; for (const v of vehicles) { if (ride?.v.id === v.id) continue; const D = wrecks.get(v.id); list.push({ id: v.id, v, T: typeOf(v), pos: D ? D.pos : v.pos }); }
-        for (const D of wrecks.list.values()) if (!D.ride && D.kind !== 'ship' && !vehicles.some(v => v.id === D.id)) list.push({ id: D.id, D, T: D, pos: D.pos });
-        const q = shotVehicles(wo, [dir.x, dir.y, dir.z], best, W, list);
-        if (q) { best = q.along; const D = q.D || crashRec(q.id, q.v, q.T), hp = [wo[0] + dir.x * best, wo[1] + dir.y * best, wo[2] + dir.z * best]; wrecks.shot(D, W.dmg, toLocal(D, ...hp), dirLocal(D, dir.x, dir.y, dir.z)); fx.sparks(hp, 8, 4); target = null; } }
-      const hull = infantry.F && armor.onRay(wo, [dir.x, dir.y, dir.z], best);      // (armour: a rifle round only sparks off it)
-      if (hull) { best = hull.along; const hp = [wo[0] + dir.x * best, wo[1] + dir.y * best, wo[2] + dir.z * best]; armor.damage(hull.V, W.dmg * (hull.V.kind === 'tank' ? 0.02 : 0.08), 'player', [dir.x, dir.y, dir.z]); fx.sparks(hp, 7, 4); sound.clink(hp); target = null; }
-      const wallHit = infantry.F && infantry.coverOnRay(wo, [dir.x, dir.y, dir.z], best);      // (sandbags stop it)
-      if (wallHit) { best = wallHit.along; fx.dust([wo[0] + dir.x * best, wo[1] + dir.y * best, wo[2] + dir.z * best], 6, [0.62, 0.56, 0.44]); }
-      // (a round that goes a little wide of one of theirs still finds him: less so through a sight, least with a long rifle, and not past where the gun's any good)
-      const man = infantry.F && infantry.onRay(wo, [dir.x, dir.y, dir.z], best, W.emplaced ? 0 : (W.zoom >= 8 ? 0.001 : W.every < 0.3 ? 0.0035 : 0.0025) * (scoped() ? 0.5 : 1), W.reach * 0.8);
-      if (man) { best = man.along; target = null; if (man.M.hp > 0) { infantry.hooks.impact(man.M,{from:wo,to:wo.map((v,i)=>v+dir.getComponent(i)*best)},id,W.dmg); const kill = infantry.hurt(man.M, W.dmg * (man.head ? 1.8 : 1), 'player', [dir.x, dir.z], null, man.part); chud.hit(kill, man.head); sound.hit(kill); if (man.head) sound.head(); }  }
-      if (infantry.F) infantry.heard(wo, [dir.x, dir.y, dir.z], best);
-      { const B = strikeView?.board, gm = B && B.onRay(wo, [dir.x, dir.y, dir.z], best, W.emplaced ? 0 : (W.zoom >= 8 ? 0.001 : W.every < 0.3 ? 0.0035 : 0.0025) * (scoped() ? 0.5 : 1), W.reach * 0.8);      // (a marine aboard the dreadnought: sim/boarding.js)
-        if (gm) { best = gm.along; target = null; const kill = B.hurt(gm.M, W.dmg * (gm.head ? 1.8 : 1), [dir.x, dir.z], gm.part); chud.hit(kill, gm.head); sound.hit(kill); if (gm.head) sound.head();  }
-        if (B) B.heard(wo); }
-      const shot = fauna?.onRay(wo, [dir.x, dir.y, dir.z], best);
-      if (shot) { best = shot.along; target = null; fauna.hurt(shot.A, W.dmg); }
-      hitPoint = [wo[0] + dir.x * best, wo[1] + dir.y * best, wo[2] + dir.z * best];
-      const g = tracer.geometry.attributes.position, hp = toRender(...hitPoint), hand = toRender(ctrl.pos[0] + Math.sin(ctrl.facing) * 0.5, ctrl.pos[1] + 1.35, ctrl.pos[2] + Math.cos(ctrl.facing) * 0.5);
-      g.setXYZ(0, ...hand); g.setXYZ(1, ...hp); g.needsUpdate = true; tracer.material.opacity = 0.9;
+      // Resolve occlusion before applying damage. Cover, a parked vehicle
+      // and a nearer combatant can each intercept the same line of fire.
+      const axis=dir.toArray(), board=strikeView?.board;
+      const list=[];
+      for (const v of vehicles) {
+        if (ride?.v.id===v.id)continue;
+        const D=wrecks.get(v.id);
+        list.push({id:v.id,v,T:typeOf(v),pos:D?D.pos:v.pos});
+      }
+      for (const D of wrecks.list.values()) if (!D.ride && D.kind!=='ship' && !vehicles.some(v=>v.id===D.id))
+        list.push({id:D.id,D,T:D,pos:D.pos});
+      const vehicle=shotVehicles(wo,axis,best,W,list);
+      if(vehicle)best=vehicle.along;
+      const hull=infantry.F && armor.onRay(wo,axis,best);
+      if(hull)best=hull.along;
+      const sandbags=infantry.F && infantry.coverOnRay(wo,axis,best);
+      if(sandbags)best=sandbags.along;
+      const limit=best;
+      const assist=W.emplaced?0:(W.zoom>=8?.001:W.every<.3?.0035:.0025)*(scoped()?.5:1);
+      const man=infantry.F && infantry.onRay(wo,axis,best,assist,W.reach*.8);
+      if(man)best=man.along;
+      const marine=board && board.onRay(wo,axis,best,assist,W.reach*.8);
+      if(marine)best=marine.along;
+      const beast=fauna?.onRay(wo,axis,best);
+      if(beast)best=beast.along;
+      hitPoint=wo.map((v,i)=>v+axis[i]*best);
+      if(infantry.F)infantry.heard(wo,axis,best);
+      if(board)board.heard(wo);
+      const hit=marine||man;
+      if(beast){
+        target=null;
+        fauna.hurt(beast.A,round.damage);
+      }else if(hit){
+        target=null;
+        const {M,head,part}=hit;
+        if(M.hp>0){
+          if(!marine)infantry.hooks.impact(M,{from:wo,to:hitPoint},id,round.damage);
+          const dmg=round.damage*(head?1.8:1);
+          const kill=marine?board.hurt(M,dmg,[dir.x,dir.z],part):infantry.hurt(M,dmg,'player',[dir.x,dir.z],null,part);
+          chud.hit(kill,head);sound.hit(kill);if(head)sound.head();
+          specialHits(W,id,round.damage,M,hitPoint,axis,limit-best,marine?board:null);
+        }
+      }else if(sandbags){
+        target=null;fx.dust(hitPoint,6,[.62,.56,.44]);
+      }else if(hull){
+        target=null;
+        armor.damage(hull.V,round.damage*(hull.V.kind==='tank'?.02:.08),'player',axis);
+        fx.sparks(hitPoint,7,4);sound.clink(hitPoint);
+      }else if(vehicle){
+        target=null;
+        const D=vehicle.D||crashRec(vehicle.id,vehicle.v,vehicle.T);
+        wrecks.shot(D,round.damage,toLocal(D,...hitPoint),dirLocal(D,...axis));
+        fx.sparks(hitPoint,8,4);
+      }
+      const solid=best<W.reach;
+      if(W.effect?.type==='plasma' && solid && !hit && !target && !beast){
+        // Burst on the near face so the obstacle itself still blocks splash.
+        specialHits(W,id,round.damage,null,hitPoint.map((v,i)=>v-axis[i]*.24),axis,0,board);
+      }
+      const g=tracer.geometry.attributes.position,hp=toRender(...hitPoint);
+      const muzzle=!gunPost && avatar.muzzle?.();
+      const hand=muzzle?muzzle.toArray():toRender(ctrl.pos[0]+Math.sin(ctrl.facing)*.5,ctrl.pos[1]+1.35,ctrl.pos[2]+Math.cos(ctrl.facing)*.5);
+      if(W.effect||W.energy){
+        trails.show(W.effect?.type,fromRender(...hand),hitPoint,round.boost,false,solid?W.effect?.radius:0);
+        if(solid&&W.effect?.type==='plasma')fx.sparks(hitPoint,14,3);
+      }else{
+        g.setXYZ(0,...hand);g.setXYZ(1,...hp);g.needsUpdate=true;tracer.material.opacity=.9;
+      }
       flash.position.set(...hand); flash.intensity = 25;
       // the kick: the muzzle climbs (less with it to your eye), and the next shots wander further until you let it settle
       { const kick = (0.008 + Math.random() * 0.006) * (1 - 0.35 * aimK) * (crouched || proned ? 0.75 : 1); cam.pitch = Math.max(-0.9, cam.pitch - kick); recoilDebt += kick; } cam.yaw += (Math.random() - 0.5) * 0.005; bloom = Math.min(W.spread * 2.5, bloom + W.spread * 0.4);
@@ -2113,13 +2209,13 @@ async function start(fresh) {
       }
       return;
     }
-    strikeResident(target, id, t);
+    strikeResident(target, id, t, round?.boost ? round.damage : null);
   }
-  function strikeResident(target, id, t) {
+  function strikeResident(target, id, t, damage = null) {
     const p = target.person, here = world.locate(...ctrl.pos);
     const seen = residents.witnesses(t, ctrl.pos, here?.b?.key || null, here?.k ?? null).filter(w => w.id !== p.id && !bodies.some(b => b.id === w.id));
     if (!downAt.has(p.id)) downAt.set(p.id, { pos: target.pos.slice(), facing: target.facing });
-    const res = strike(ctx, p, id, t, seen);
+    const res = strike(ctx, p, id, t, seen, damage);
     if (res.incident) lodgeIncident(ctx, res.incident);
     const cop = seen.find(w => isOfficer(pop.byId.get(w.id)));
     if (cop && !pursuit) startPursuit(pop.byId.get(cop.id), res.killed ? `you killed ${p.name}` : `you attacked ${p.name}`);
@@ -3262,6 +3358,7 @@ async function start(fresh) {
       };
       jumpQueued = false; slideQueued = false;
       { const now = performance.now() / 1000, armed = heldRanged() && !flight && !ride && ctrl.mode === 'walk' && !tankV;
+        fireControl.update(armed ? WEAPONS[player.weapon] : null,dt,aimHeld && scoped() && ctrl.speed < .35,now);
         if (armed && (trigger || wantShot)) attack();
         // the sight: right button held, the gun comes up and your eye goes to it (the view closes in over the shoulder, then you're
         // looking through it); the mouse moves you less the more it's zoomed; it wanders with your breathing, more moving or tired,
@@ -3271,7 +3368,7 @@ async function start(fresh) {
         cam.sens = sc ? Math.pow(1 / Z, 0.9) : 1;
         holding = sc && !tankV && input.run && breath > 0 && gasp <= 0; if (holding) { breath -= dt / 4.5; if (breath <= 0) { breath = 0; gasp = 2.2; } } else { breath = Math.min(1, breath + dt / 3.5); gasp = Math.max(0, gasp - dt); }
         if (sc) input.run = false;
-        swayT += dt; { const A = sc && !tankV ? (0.0011 + (ctrl.speed > 0.6 ? 0.0045 : 0) + (player.fatigue || 0) * 0.002 + (now - hurtT < 1 ? 0.004 : 0)) * (holding ? 0.12 : gasp > 0 ? 2.4 : 1) : tankV && sc ? 0.0003 + Math.abs(tankV.speed) * 0.0006 : 0;
+        swayT += dt; { const A = sc && !tankV ? (WEAPONS[player.weapon]?.stability ?? 1) * (0.0011 + (ctrl.speed > 0.6 ? 0.0045 : 0) + (player.fatigue || 0) * 0.002 + (now - hurtT < 1 ? 0.004 : 0)) * (holding ? 0.12 : gasp > 0 ? 2.4 : 1) : tankV && sc ? 0.0003 + Math.abs(tankV.speed) * 0.0006 : 0;
           sway = [(Math.sin(swayT * 1.3) + 0.6 * Math.sin(swayT * 0.37 + 1)) * A, (0.5 * Math.sin(swayT * 2.6) + 0.4 * Math.sin(swayT * 0.53)) * A + (holding ? 0 : Math.sin(swayT * 1.9) * A * 0.4)]; }
         // crouched: down behind whatever's in front of you; to fire, you come up just far enough to see over it
         if (ctrl.mode !== 'walk' || flight || ride || tankV) { crouched = false; proned = false; }
@@ -3561,6 +3658,7 @@ async function start(fresh) {
     }
     for (let i = bodies.length - 1; i >= 0; i--) if (bodies[i].until < t) bodies.splice(i, 1);
     agents = agents.filter(a => !bodies.some(b => b.id === a.id) && !mayhem?.holds(a.id)).concat(bodies.map(b => ({ id: b.id, person: b.person, age: b.person.age, pos: b.pos.slice(), facing: b.facing, pose: 'lie', moving: false, activity: 'dead', clip: { id: DEATHS[hashStr(1, String(b.id)) % 3], t: t - (diedAt.get(b.id) ?? diedAt.set(b.id, t).get(b.id)) } })));
+    trails.update(dt);
     tracer.material.opacity = Math.max(0, tracer.material.opacity - dt * 9); flash.intensity = Math.max(0, flash.intensity - dt * 400);
     if (pursuit) {
       const ev = paused ? null : pursuit.update(t, dt, { pos: ctrl.pos, speed: ctrl.speed }, world, s);
@@ -3792,6 +3890,7 @@ async function start(fresh) {
       if (battle && infantry.F) battleTick(dt, side, near); else battle = null;
       if ((!infantry.assault || infantry.assault.campaign) && infantry.F && (!battle || battle.over) && !groundRun?.endAt) { const R = battleRec(infantry.F); if (R && clock.now() >= R.battle.t && R.battle.n !== battleN) { battleStart(infantry.F); if (near) ui.toast(`<b>They're coming again.</b> A new battle for the ${esc(infantry.F.b.name)} line.`, 'bad', 8000); } }      // (the lull's over: the next battle for the same ground begins)
       infantry.step(dt, near ? you : null); if(!infantry.assault || infantry.assault.campaign) armor.step(dt, near ? you : null);
+      else if (armor.rounds.length) armor.stepRounds(dt,near?you:null);
       if (infantryView.group.visible !== near) { infantryView.group.visible = near; if (infantryView.line) infantryView.line.visible = near; if (armorView.group) armorView.group.visible = near; }
       if (near) { if (infantryView.line) infantryView.line.visible = true; infantryView.update(infantry, dt, t); armorView.hide = tankV && (inside || scoped()) ? tankV.id : null; armorView.update(armor, dt, ctrl.pos); }
       if (tankV && (tankV.dead || !infantry.F)) { const V = tankV; leaveTank(); if (V.dead) { hurtPlayer(35, 'your tank brewing up'); chud.log(`Your ${V.T.name} is knocked out: you bail out`, 'bad'); } }
@@ -3997,7 +4096,9 @@ async function start(fresh) {
       const sc = scoped(); let pip = null;
       if (tankV) { const b = armor.pivot(tankV), g = armor.gunDir(tankV), ap = tankV.aimPt, dd = ap ? Math.max(20, Math.hypot(ap[0] - b[0], ap[1] - b[1], ap[2] - b[2])) : 300, v = new THREE.Vector3(...toRender(b[0] + g[0] * dd, b[1] + g[1] * dd, b[2] + g[2] * dd)).project(camera); if (v.z < 1) pip = { x: (v.x + 1) / 2 * innerWidth, y: (1 - v.y) / 2 * innerHeight }; }
       chud.draw({ on: !paused && (line || armed || !!tankV), armed: (armed || !!tankV) && (document.pointerLockElement === renderer.domElement || params.has('auto')), spread: sc ? (W?.spread || 0.02) * 0.08 + bloom * 0.45 : (W?.spread || 0.02) * (1 - 0.65 * aimK) * (ctrl.speed > 2.5 ? 1.6 : 1) + bloom, fov: camera.fov * Math.PI / 180, aiming: aimK > 0.5, hp: player.hp, shield: line ? shield : 0, shieldMax: line ? SHIELD : 0, nades: line && !tankV ? nades : 0, rockets: line && !tankV ? rockets : 0, obj: line ? infantry.obj : null, barks,
-        scope: aimK > 0.25 && (armed || tankV) ? { k: Math.max(0, Math.min(1, (aimK - 0.25) / 0.6)), tank: !!tankV, zoom: zoomNow(), breath, holding, gasp: gasp > 0 } : null,
+        scope: aimK > 0.25 && (armed || tankV) ? { k: Math.max(0, Math.min(1, (aimK - 0.25) / 0.6)), tank: !!tankV, zoom: zoomNow(), breath, holding, gasp: gasp > 0,
+          distance: sc && !tankV && W?.rangefinder ? measure(W) : null,
+          effect: tankV ? null : W?.effect, charge: fireControl.charge, burst: fireControl.count } : null,
         tank: tankV ? { hp: tankV.hp, maxHp: tankV.maxHp, reload: Math.max(0, Math.min(1, 1 - tankV.reload / tankV.T.reload)), pip, speed: tankV.speed, name: tankV.T.name } : null }, dt); }
     if (cameraImpulse > 0.001 && !paused && !shot) {
       camera.translateZ(0.071 * cameraImpulse);

@@ -32,7 +32,28 @@ export class CombatHud {
       g.lineWidth = 1.2; for (let i = 1; i <= 4; i++) { const y = cy + i * r * 0.06, w = r * (0.045 - i * 0.006); g.beginPath(); g.moveTo(cx - w, y); g.lineTo(cx + w, y); g.stroke(); }
       for (let i = 1; i <= 3; i++) for (const s of [-1, 1]) { g.beginPath(); g.moveTo(cx + s * i * r * 0.07, cy - 4); g.lineTo(cx + s * i * r * 0.07, cy + 4); g.stroke(); }
       g.fillStyle = 'rgba(230,40,30,0.9)'; g.beginPath(); g.arc(cx, cy, 1.8, 0, 7); g.fill();
-      g.font = '500 11px system-ui, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillStyle = 'rgba(220,220,210,0.55)'; g.fillText(`${S.zoom.toFixed(1)}×`, cx + r * 0.72, cy + r * 0.72);
+      g.font = '500 11px system-ui, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillStyle = 'rgba(220,220,210,0.55)'; if(!S.distance) g.fillText(S.zoom.toFixed(1)+'×', cx + r * 0.72, cy + r * 0.72);
+      if (S.distance) {
+        g.save();
+        const accent = S.effect?.type === 'plasma' ? '#ffb37d' : '#8cf1db';
+        g.font = 'bold 13px ui-monospace, monospace'; g.textAlign='center';
+        g.fillStyle='rgba(5,15,22,.75)';g.fillRect(cx-68,cy-r*.76,136,25);
+        g.fillStyle=accent;g.fillText(S.zoom.toFixed(1)+'×   '+S.distance,cx,cy-r*.76+13);
+        if (S.effect) {
+          const y = cy+r*.58;
+          g.fillStyle='rgba(5,15,22,.74)';g.fillRect(cx-71,y-13,142,28);
+          g.fillStyle=accent;
+          g.fillText(S.effect.label.toUpperCase(),cx,y);
+          if(S.effect.type==='focus'){
+            g.fillStyle='#213636';g.fillRect(cx-71,y+12,142,4);
+            g.fillStyle=S.charge>=1?'#fff2ba':accent;g.fillRect(cx-71,y+12,142*S.charge,4);
+          }
+          if(S.effect.type==='surge')for(let i=0;i<3;i++){
+            g.fillStyle=i<S.burst?accent:'#455457';g.fillRect(cx-48+i*33,y+12,30,4);
+          }
+        }
+        g.restore();
+      }
       // your breath, while you hold it
       if (S.holding || S.breath < 1) { g.fillStyle = S.gasp ? 'rgba(240,90,60,0.7)' : 'rgba(220,220,210,0.45)'; g.fillRect(cx - 40, cy + r * 0.8, 80 * S.breath, 3); }
     } else {

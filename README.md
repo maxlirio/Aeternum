@@ -22,6 +22,25 @@ The app is buildless: plain ES modules plus three.js r165 from a CDN. No install
 hold F to force a lock · J work / civic office (job board, pay fines) · C your background · Esc menu (leave, backup, restore, world log) · F3 stats ·
 Shift+T skip one hour (developer).
 
+### Outfits and weapon abilities
+
+Helmeted suits have a flexible neck seal. The torso lining and shoulder inserts move with the skeleton. Cloth, visors and plates use different surface finishes, and plates still show impact wear.
+
+The armoury shows a weapon’s ability, damage, effective range and zoom before purchase. Watch for special models on town shelves when shops restock each week. Take the item to the counter to buy it. Owned models keep their existing inventory IDs.
+
+Hold the right mouse button to aim and scroll to change magnification. Upgraded optics show distance. Higher grades within a weapon family improve damage, accuracy and stability.
+
+| Ability | Example | What to try |
+| --- | --- | --- |
+| Arc relay | Voss arc caster | Hit a group of exposed opponents. Each jump does less damage. |
+| Plasma bloom | Grell plasma rifle | Aim beside a group. The impact bursts outward and damage falls off with distance. |
+| Rail lance | Sidra rail carbine | Line up targets. Each penetration costs power, and solid cover stops the beam. |
+| Focus cell | Caldera longbow | Hold aim while stationary for 0.85 seconds. A full bar gives one precise shot with 50% extra damage. |
+| Overdrive | Field repeater | Sustain a burst. Every third round gets a 55% damage bonus. |
+| Micro salvo | Voss micro pod | Fire three smaller rockets for one round of launcher ammunition. The card shows hull damage per rocket. |
+
+Run `node tools/test.mjs weaponoptions items` for purchase, ability, cover and projectile checks.
+
 ### Daily life and the metro
 
 In new universes the terrain around a settlement influences its industry, workshop signs and jobs. Offshore settlements support port trades. Distant towns follow their own local solar time for resident routines and paid shifts. Existing saves retain their original industry assignments and shift clocks.

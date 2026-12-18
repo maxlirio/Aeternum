@@ -1,6 +1,6 @@
 import * as T from 'three';
 import {kitTint} from './city.js';
-import {ARMS_BY_MODEL} from '../gen/weapons.js';
+import {ARMS, ARMS_BY_MODEL} from '../gen/weapons.js';
 import {armObject} from './weapons.js';
 import {ITEMS,buyPrice,restockPeriod} from '../gen/items.js';
 import {usablesOf,contents,shopOpen,checkout} from '../sim/processes/use.js';
@@ -87,7 +87,7 @@ export function shopFloor({root,world,planet,store,b2w,ui,replaced,lib,lost}){
       const [dx,,dz]=b2w(b,center[0]+fx,p.y,center[1]+fz);
       const origin=b2w(b,center[0],p.y,center[1]),yaw=Math.atan2(dx-origin[0],dz-origin[2]);
       const items=contents(store,planet,b,u,now),unique=[...new Set(items.map(x=>x.id))];
-      const gun=unique.find(id=>['rifle','pistol','revolver','shotgun','carbine'].includes(id))||unique.find(id=>ITEMS[id].cat==='weapon');
+      const gun=unique.find(id=>ARMS[id]?.effect && ARMS[id].adv===id) || unique.find(id=>['rifle','pistol','revolver','shotgun','carbine'].includes(id))||unique.find(id=>ITEMS[id].cat==='weapon');
       const sorted=[gun,unique.includes('replacement')?'replacement':null,...unique.filter(id=>id!==gun&&id!=='replacement')];
       let col=0;
       for(const id of sorted){
@@ -136,7 +136,10 @@ export function shopFloor({root,world,planet,store,b2w,ui,replaced,lib,lost}){
       active=true;
       if(!selected)return 'Shelf empty'+summary;
       cursor.setFromObject(selected.item);cursor.visible=true;
-      return '<kbd>E</kbd> Pick up '+ITEMS[selected.id].name+' · '+buyPrice(selected.id)+' cr'+summary;
+      const gun = ARMS[selected.id];
+      const detail = gun ? ' · ' + (gun.effect ? gun.effect.label + ' · ' : '') + (gun.effect?.type==='salvo'?'3 × ':'') + gun.dmg + (gun.launcher ? ' hull dmg' : ' dmg') +
+        (gun.ranged ? ' · ' + gun.zoom + '×' : '') : '';
+      return '<kbd>E</kbd> Pick up '+ITEMS[selected.id].name+' · '+buyPrice(selected.id)+' cr'+detail+summary;
     }
     if(cart.length&&!ua)return 'Take basket to the counter'+summary;
   }

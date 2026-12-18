@@ -107,6 +107,10 @@ export function containerOf(b, room, pr) {
   return null;
 }
 
+// A weekly dealer special. Roll after the regular goods to keep existing
+// shelf stock and earlier inventory slots stable for the same save.
+const specials = Object.keys(ARMS).filter(id => ARMS[id].effect && ARMS[id].adv === id);
+
 // Generated contents of one container for one period. Pure.
 export function generatedContents(planet, b, propIndex, pool, period) {
   const rng = new Rng(derive(planet.universeSeed, 'stock', [hashStr(3, b.key), propIndex, period]));
@@ -115,6 +119,7 @@ export function generatedContents(planet, b, propIndex, pool, period) {
   if(pool==='shop'){
     if(!out.some(q=>ITEMS[q.id].cat==='weapon'))out.push({id:'pistol',n:1});
     out.push({id:'replacement',n:2});
+    if(rng.next() < .32)out.push({id:specials[rng.int(0, specials.length - 1)], n:1});
   }
   return out;
 }

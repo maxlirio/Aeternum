@@ -492,6 +492,95 @@ suites.encounters = async () => {
   check(!ongoing && full.time >= full.dur && cast.every(agent => agent.duel.weight === 0), 'ends with both actors blended back to idle');
 };
 
+suites.weaponoptions = async () => {
+  const { ARMS: W } = await import('../js/gen/weapons.js');
+  const { opticLimits, weaponCard } = await import('../js/gen/weapon-options.js');
+  const { kitOf, buy, fit, fitted, CATALOGUE } = await import('../js/game/service.js');
+  const { FireControl, links } = await import('../js/sim/special-rounds.js');
+  const { Armor, LAUNCH } = await import('../js/sim/armor.js');
+  const special = Object.values(W).filter(w => w.effect);
+  check(new Set(special.map(w => w.effect.type)).size === 6, 'all six effects are sold');
+  for (const [id, w] of Object.entries(W)) {
+    check(w.dmg > 0 && !/NaN|undefined/.test(weaponCard(w)), id + ' valid stats');
+    if (w.ranged) {
+      const [lo, hi, start] = opticLimits(w);
+      check(lo <= start && start <= hi && w.spread >= 0 && w.stability > 0, id + ' optic and handling');
+    }
+    if (w.effect) check(CATALOGUE[id]?.say.includes(w.effect.label), id + ' purchase disclosure');
+  }
+  const id = 'm_caldera_longbow', long = W[id], basic = W.m_ilmari_arctic;
+  check(long.value > basic.value && long.dmg > basic.dmg && long.zoom > basic.zoom &&
+    long.spread < basic.spread && long.stability < basic.stability, 'marksman upgrades');
+  const kit = kitOf({}), purse = { credits: long.value };
+  check(buy(kit, purse, id).ok && !purse.credits && fit(kit, 'primary', id) && fitted(kit).hand === id, 'paid and fitted');
+  const f = new FireControl();
+  f.update(long, .8, true, 1);
+  check(!f.fire(long, 1).boost && !f.charge, 'partial focus expires on firing');
+  f.update(long, .9, true, 2);
+  f.update(long, .1, false, 2.1);
+  check(!f.charge, 'movement cancels charge');
+  f.update(long, .86, true, 3);
+  check(f.fire(long, 3).damage === Math.round(1.5 * long.dmg) && !f.charge, 'full charge consumed once');
+  f.update(long, 1, true, 4);
+  check(!f.fire(W.rifle, 4).boost, 'no stored charge on switching');
+  const rep = W.repeater;
+  check([5, 5.1, 5.2, 5.3, 5.4, 6].map(t => +f.fire(rep, t).boost).join('') === '001000', 'burst cadence and timeout');
+  f.update(W.rifle, .02, false, 6.01);
+  check(!f.count, 'switch resets burst');
+
+  const foe = (x,z) => ({ pos:[x,0,z], hp:100, side:'theirs' });
+  const first = foe(0,0), a = foe(0,2), b = foe(0,4), c = foe(0,6);
+  const all = [first, { ...foe(0,.6), hp:0 }, { ...foe(0,1), side:'ours' }, c, b, a];
+  const hit = (w, men=all, clear=()=>true, range=25, start=first) =>
+    links(w,start,[0,1.13,0],[0,0,1],range,men,clear);
+  const arc = W.e_voss_arc_caster, rail = W.h_sidra_rail_carbine, plasma = W.e_grell_plasma_rifle;
+  const chain = hit(arc);
+  check(chain.length === 2 && chain[0].m === a && chain[1].m === b && chain[1].from === chain[0].to &&
+    chain[0].scale > chain[1].scale, 'chains only between distinct living enemies, nearest first');
+  check(!hit(arc,[foe(0,8)]).length && !hit(arc,all,()=>false).length, 'range and cover');
+  check(!hit(arc,all,undefined,25,null).length && !hit(arc,all,undefined,25,all[2]).length, 'no relay from miss or ally');
+  check(hit(rail).length === 2 && hit(rail,all,undefined,3).length===1 &&
+    !hit(rail,[foe(.5,1),foe(0,-1),foe(0,62)],undefined,90).length, 'beam line and wall limit');
+  const splash = hit(plasma,[a,foe(1,0),b],undefined,0,null);
+  check(splash.length === 2 && splash[1].scale < splash[0].scale &&
+    !hit(plasma,all,()=>false).length, 'plasma falls off from surface and respects cover');
+  const armor = new Armor({}), pod = W.l_voss_micro_pod;
+  armor.launch(pod.launcher,[0,1,0],[0,1,30],'ours','player',0,pod.round);
+  const round = armor.rounds[0];
+  check(round.dmg === pod.dmg && round.R < LAUNCH.rocket.R && round.v[2] > LAUNCH.rocket.vel &&
+    round.dmg * 3 > LAUNCH.rocket.dmg, 'micro rocket stats match projectiles');
+  const { Infantry } = await import('../js/sim/infantry.js');
+  for (const hz of [24, 60, 144, 360]) {
+    const field = new Infantry({ ground: () => 0 });
+    field.men = [foe(0, 9.1)];
+    const sim = new Armor(field);
+    let contact;
+    sim.impact = (round, p, dir, hit) => { contact = hit; };
+    const fire = () => {
+      contact = null;
+      sim.launch('rocket', [0,1,0], [0,1,30], 'ours', 'player', 0, pod.round);
+      for (let k = 0; k < hz && sim.rounds.length; k++) sim.stepRounds(1/hz, null);
+      return contact;
+    };
+    check(fire()?.M === field.men[0], 'rocket intercept at ' + hz + ' Hz');
+    sim.hooks.hard = (p, dir, d) => p[2] <= 1.1 && p[2] + d >= 1.1 ? 1.1 - p[2] : null;
+    check(fire()?.wall, 'early wall at ' + hz + ' Hz');
+    sim.hooks.hard = null;
+    Object.assign(field, { F:{}, u:[0,1], v:[1,0], wallY:()=>0, cover:[{pos:[0,0,4.12],len:3,h:1.3}] });
+    check(fire()?.C === field.cover[0], 'sandbags intercept at ' + hz + ' Hz');
+  }
+  const { generatedContents } = await import('../js/gen/items.js');
+  const stock = week => generatedContents({ universeSeed:uni(7) }, {key:'specialist'}, 1, 'shop', week);
+  const sales = new Set();
+  for(let week=0;week<80;week++){
+    const items = stock(week);
+    check(JSON.stringify(items) === JSON.stringify(stock(week)), 'stable weekly stock');
+    for(const {id} of items) if (W[id]?.effect && W[id].adv === id) sales.add(id);
+  }
+  check(sales.size > 5, 'named weapon specials rotate in town shops');
+  console.log('  '+special.length+' weapons with special abilities');
+};
+
 suites.workday = async () => {
   const { getPopulation } = await import('../js/gen/population.js');
   const { dayIndex, dayPlan, whereAt } = await import('../js/gen/schedule.js');
@@ -1516,6 +1605,26 @@ suites.items = async () => {
   const tShut = (() => { for (let t = t0; ; t += 600) if (!U2.shopOpen(p, shelf.b, t)) return t; })();
   const S = setup(), stock = U2.contents(S.st, p, shelf.b, shelf.u, tOpen), cr = S.st.player.credits;
   const testShop=setup(),{kitOf,wearArmour,fitted}=await import('../js/game/service.js');
+  {
+    const { ARMS } = await import('../js/gen/weapons.js');
+    const { buyPrice } = await import('../js/gen/items.js');
+    const buyer = setup(), customer = buyer.st.player;
+    let special, time;
+    for (let day=0; day<140 && !special; day++) {
+      time = tOpen + day * p.dayLength;
+      if (U2.shopOpen(p,shelf.b,time)) special = U2.contents(buyer.st,p,shelf.b,shelf.u,time)
+        .find(({id}) => ARMS[id]?.effect && ARMS[id].adv === id);
+    }
+    if (check(special, 'rotating stock available to a shopper')) {
+      const {id} = special;
+      customer.credits = buyPrice(id);
+      const pay = () => U2.checkout(buyer.ctx,shelf.b,[{u:shelf.u,id}],time);
+      check(pay().ok && !customer.credits && customer.inventory.some(it=>it.id === id), 'special paid for and taken home');
+      check(kitOf(buyer.st.meta, customer.inventory).owned[id], 'counter purchase unlocks the same model in the armoury');
+      customer.credits = buyPrice(id);
+      check(!pay().ok && customer.credits === buyPrice(id), 'single display model sells out');
+    }
+  }
   const K=kitOf(testShop.st.meta);
   const start=fitted(K).shield;
   wearArmour(K,{kind:'graze'});

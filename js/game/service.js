@@ -2,6 +2,7 @@
 // armour, what you carry), choose where to go (a deployment on the war, or just a life in the world, with the same kit either way), and what
 // you do there pays: credits, to buy more with, and standing, which is what the world calls your name. Going down ends the deployment, not
 // you: you're carried out, and everything you own and have earned is still yours. Pure: no three.js, no store, no DOM.
+import { weaponCard } from '../gen/weapon-options.js';
 import { ARMS } from '../gen/weapons.js';
 import { WARDROBE, ISSUE_OUTFIT } from './outfits.js';
 
@@ -77,7 +78,7 @@ const CARRY = {
   bandolier: { name: 'Grenadier\'s bandolier', slot: 'carry', nades: 6, rockets: 3, value: 900, say: 'Six grenades, three rockets.' },
   satchel: { name: 'Breacher\'s satchel', slot: 'carry', nades: 4, rockets: 6, value: 1300, say: 'Four grenades, six rockets.' },
 };
-const say = A => A.launcher ? (A.launcher === 'rocket' ? 'A shoulder launcher: rockets, flat and fast, that break armour.' : 'A shoulder launcher: grenade rounds, lobbed, that burst wide.') + ' Carries five rounds of its own.' : A.ranged ? `${A.dmg} a round, ${Math.round(60 / A.every)} a minute, good to ${A.reach} m${A.energy ? ', energy' : ''}${A.scope || A.optic ? ', sighted' : ''}.` : `${A.dmg} a blow, reach ${A.reach} m${A.stun ? ', stuns' : ''}${A.two ? ', two hands' : ''}.`;
+const say = weaponCard;
 export const CATALOGUE = {
   ...Object.fromEntries(Object.entries(ARMS).map(([id, A]) => [id, { name: A.name, slot: slotOf(A), value: A.value, weapon: true, say: say(A) }])),
   ...ARMOUR, ...CARRY, ...WARDROBE,      // (the looks and the dyes: game/outfits.js)

@@ -65,7 +65,7 @@ export class Armor {
     const lo = [-V.T.W / 2, 0.35, -V.T.L / 2], hi = [V.T.W / 2, V.dead && V.kind === 'tank' ? 1.6 : V.T.H, V.T.L / 2]; let t0 = 0, t1 = best;
     for (let i = 0; i < 3; i++) { if (Math.abs(D[i]) < 1e-9) { if (O[i] < lo[i] || O[i] > hi[i]) return null; continue; }
       let a = (lo[i] - O[i]) / D[i], b = (hi[i] - O[i]) / D[i]; if (a > b) [a, b] = [b, a]; t0 = Math.max(t0, a); t1 = Math.min(t1, b); if (t0 > t1) return null; }
-    return t0 > 0.05 ? t0 : null;
+    return t0 > 0 ? t0 : null;
   }
   // between a and b, is there a hull (a wreck or a live one) in the way? (cover for the men)
   blocks(a, b) { const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], L = Math.hypot(dx, dy, dz) || 1; return !!this.onRay(a, [dx / L, dy / L, dz / L], L - 0.4); }
@@ -344,8 +344,11 @@ export class Armor {
     this.events.push({ type: 'launch', p: from.slice(), by });
   }
   // a round out of a shoulder launcher (LAUNCH[what]), from `from` toward `to`; err: how far it may wander
-  launch(what, from, to, side, by, err = 0) {
-    const S = LAUNCH[what] || ROCKET, dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2], L = Math.hypot(dx, dy, dz) || 1, j = () => (Math.random() - 0.5) * 2 * err;
+  launch(what, from, to, side, by, err = 0, round = null) {
+    const base = LAUNCH[what] || ROCKET;
+    const S = !round ? base : { ...base, dmg: Math.round(base.dmg * round.power), he: base.he * round.power,
+      vel: base.vel * round.velocity, R: base.R * round.radius };
+    const dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2], L = Math.hypot(dx, dy, dz) || 1, j = () => (Math.random() - 0.5) * 2 * err;
     const dir = [dx / L + j(), dy / L + j() * 0.5 + (S.kind === 'grenade' ? 0.06 : 0), dz / L + j()], l = Math.hypot(...dir);
     this.rounds.push({ p: from.slice(), v: dir.map(x => x / l * S.vel), side, by, from: null, ...S, age: 0 });
     this.events.push({ type: 'launch', p: from.slice(), by });
@@ -360,11 +363,13 @@ export class Armor {
       R.age += dt; if (R.kind !== 'rocket') R.v[1] -= G * dt; else if (R.age > 0.25) R.v[1] -= G * 0.25 * dt;
       const sp = Math.hypot(...R.v), dir = R.v.map(x => x / sp), len = sp * dt, o = R.p; let best = len, hit = null;
       const v = this.onRay(o, dir, best, R.age < 0.2 ? R.from : null, R.by === 'player' ? null : R.side); if (v) { best = v.along; hit = { V: v.V }; }
-      const w = I.coverOnRay(o, dir, best); if (w) { best = w.along; hit = { C: w.C }; }
-      const m = I.onRay(o, dir, best); if (m && m.M.hp > 0) { best = m.along; hit = { M: m.M }; }
+      // These rays begin at last frame's projectile position. A muzzle
+      // clearance on each segment would skip short steps through a target.
+      const w = I.coverOnRay(o, dir, best, 0); if (w) { best = w.along; hit = { C: w.C }; }
+      const m = I.onRay(o, dir, best, 0, Infinity, 0); if (m && m.M.hp > 0) { best = m.along; hit = { M: m.M }; }
       if (you?.alive && !you.tank && R.side !== you.side) { const px = you.pos[0] - o[0], py = you.pos[1] + 1 - 0.45 * (you.low || 0) - o[1], pz = you.pos[2] - o[2], al = px * dir[0] + py * dir[1] + pz * dir[2]; if (al > 0 && al < best && Math.hypot(px - dir[0] * al, py - dir[1] * al, pz - dir[2] * al) < 0.45) { best = al; hit = { you: true }; } }
       for (let k = 1; k <= 4; k++) { const d = best * k / 4, x = o[0] + dir[0] * d, z = o[2] + dir[2] * d; if (I.ground(x, z) > o[1] + dir[1] * d) { best = d; hit = { ground: true }; break; } }
-      if (R.age > 0.04) { const w2 = this.hooks.hard?.(o, dir, best); if (w2 != null && w2 < best) { best = w2; hit = { wall: true }; } }      // (a wall, a roof, a tree, a rock: whatever's built or standing stops it)
+      if (!R.from || R.age > 0.04) { const w2 = this.hooks.hard?.(o, dir, best); if (w2 != null && w2 < best) { best = w2; hit = { wall: true }; } }      // (a wall, a roof, a tree, a rock: whatever's built or standing stops it)
       const p = [o[0] + dir[0] * best, o[1] + dir[1] * best, o[2] + dir[2] * best];
       if (hit) { this.impact(R, p, dir, hit, you); continue; }
       R.p = p; if (R.age < 4) keep.push(R);

@@ -2,6 +2,7 @@
 // gunsmiths and bladesmiths work to their own habit, so a pistol here isn't the pistol on the next world. A design is pure
 // numbers; render/weapons.js builds the model. All models share one convention, so any hand can hold them:
 //   the origin is the centre of the palm, +z points out along the barrel or blade, +y is up. `off` is where a second hand goes.
+import { calibrate } from './weapon-options.js';
 import { Rng } from '../core/prng.js';
 import { derive, hashStr } from '../core/hash.js';
 import { cultureOf } from './culture.js';
@@ -30,7 +31,7 @@ export const ARMS = {
 // quicker, or surer), and its price from how good that makes it. `adv`: the model it's drawn from (assets/weapons/<adv>.glb).
 const ISSUE_MODEL = { knife: 'b_combat_knife', machete: 'b_machete', hatchet: 'a_hand_axe', arcblade: 'b_energy_shortsword', maul: 'k_breaker_hammer', baton: 'k_shock_baton', spear: 'q_electro_spear',
   pistol: 'p_varga_k9', revolver: 'r_morrow_6', pulsepistol: 'e_grell_plasma_pistol', carbine: 'e_sidra_beam_carbine', rifle: 'rf_varga_line', marksman: 'm_caldera_longbow', shotgun: 'sg_morrow_pump', repeater: 'h_halden_saw' };
-for (const [k, m] of Object.entries(ISSUE_MODEL)) ARMS[k].adv = m;
+for (const [k, m] of Object.entries(ISSUE_MODEL)) { ARMS[k].adv = m; calibrate(k, ARMS[k], ARMS[k].value / .89); }
 const BASE = {      // by family (and hands): [dmg, reach, every, kg, value, form, extra]
   pistol: [44, 60, 0.34, 1.0, 620, 'pistol', { ranged: true, spread: 0.012 }], revolver: [72, 70, 0.7, 1.4, 840, 'revolver', { ranged: true, spread: 0.009 }],
   smg1: [26, 55, 0.07, 1.6, 980, 'pistol', { ranged: true, spread: 0.03 }], smg: [30, 85, 0.075, 2.6, 1350, 'long', { ranged: true, spread: 0.028, two: true }],
@@ -50,6 +51,7 @@ for (const w of ARMS_DATA) {
   ARMS[w.id] = { name: w.name, dmg: Math.round(dmg * kd), reach: extra.ranged ? Math.round(reach * kr / 5) * 5 : +(reach * (0.94 + 0.12 * c)).toFixed(2), every: +(every * ke).toFixed(3), kg: +(kg * (0.9 + 0.2 * h(74))).toFixed(1),
     ...(w.family === 'launcher' ? { launcher: /rocket|missile/i.test(w.name) ? 'rocket' : 'grenade' } : {}),
     value: Math.max(40, Math.round(value * Math.pow(q, 2.2) / 10) * 10), form, ...extra, ...(extra.spread ? { spread: +(extra.spread * (1.15 - 0.3 * c)).toFixed(4) } : {}), ...(glow ? { glow: true } : {}), ...(glow && extra.ranged ? { energy: true } : {}), adv: w.id, family: w.family };
+  calibrate(w.id, ARMS[w.id], value);
 }
 export const advOf = id => ARMS[id]?.adv || null;
 export const ARMS_BY_MODEL = Object.fromEntries(ARMS_DATA.map(w => [w.id, w]));

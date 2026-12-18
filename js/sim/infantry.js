@@ -420,16 +420,16 @@ export class Infantry {
   holed(bkey, p, r) { this.losMemo?.clear(); this.navV?.forget(); for (const P of this.posts || []) if (P.b === bkey && !P.dead && Math.hypot(P.pos[0] - p[0], P.pos[1] - p[1], P.pos[2] - p[2]) < r) { P.dead = true; for (const M of this.men) if (M.hp > 0 && (M.post === P || M.walk?.P === P)) { M.post = null; M.walk = null; M.climb = false; this.hurt(M, 400, 'shell', null, 'blast'); } } }
   // a sandbag wall across the ray from o along dir (unit) before `best`: → { along, C }, else null. Each wall runs along the line
   // (the s direction) at its a, 0.8 m high: a ray low enough meets it, one over the top goes on.
-  coverOnRay(o, dir, best) {
+  coverOnRay(o, dir, best, minDistance = 0.4) {
     if (!this.F) return null; const [ux, uz] = this.u, [vx, vz] = this.v, dn = dir[0] * ux + dir[2] * uz; if (Math.abs(dn) < 1e-3) return null; let hit = null;
-    for (const C of this.cover) { if (C.down || C.wreck) continue; const t = ((C.pos[0] - o[0]) * ux + (C.pos[2] - o[2]) * uz) / dn; if (t < 0.4 || t > best) continue;
+    for (const C of this.cover) { if (C.down || C.wreck) continue; const t = ((C.pos[0] - o[0]) * ux + (C.pos[2] - o[2]) * uz) / dn; if (t < minDistance || t > best) continue;
       const qx = o[0] + dir[0] * t, qz = o[2] + dir[2] * t, w = (qx - C.pos[0]) * vx + (qz - C.pos[2]) * vz; if (Math.abs(w) > C.len / 2) continue;
       const y = o[1] + dir[1] * t, g = this.wallY(C, w); if (y < g + (C.h || 0.8) && y > g - 0.4) { best = t; hit = { along: t, C }; } }
     return hit;
   }
   // how far from a toward b the first thing in the way is (sandbags, armour, and whatever the world has that's solid: hooks.hard), or null if it's clear
   blockAt(a, b) { const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], L = Math.hypot(dx, dy, dz) || 1, d = [dx / L, dy / L, dz / L]; let best = null;
-    const c = this.coverOnRay(a, d, L - 0.3); if (c) best = c.along;
+    const c = this.coverOnRay(a, d, L - 0.3, 0); if (c) best = c.along;
     const h = this.armor?.onRay(a, d, (best ?? L) - 0.4); if (h) best = h.along;
     const w = this.hooks.hard?.(a, d, (best ?? L) - 0.35); if (w != null) best = w;
     return best; }
@@ -499,11 +499,11 @@ export class Infantry {
   // his head and shoulders over it.
   // mag: how far wide of one of theirs (radians of it, so it's more room the further he is, to 0.32 m; a third of that for the head) a round of yours still
   // finds him, out to `far` m (the aim help every shooter gives: Witchfire's is written up, The Astronauts 2019). A true hit on anybody comes first.
-  onRay(o, dir, best, mag = 0, far = Infinity) {
+  onRay(o, dir, best, mag = 0, far = Infinity, minDistance = 0.5) {
     let hit = null, near = null;
     for (const M of this.men) { const lying = M.hp <= 0, ducked = M.duck > 0.5, pts = lying ? [[0.2, 0.34, 'body']] : M.prone ? [[0.3, 0.38, 'body']] : ducked ? [[0.75, 0.3, 'body'], [1.05, 0.2, 'head']] : [[0.5, 0.34, 'leg'], [1.0, 0.34, 'body'], [1.5, 0.2, 'head']];
       for (const [hy, r, part] of pts) { const px = M.pos[0] - o[0], py = M.pos[1] + hy - o[1], pz = M.pos[2] - o[2], along = px * dir[0] + py * dir[1] + pz * dir[2];
-        if (along < 0.5 || along > best) continue; const off = Math.hypot(px - dir[0] * along, py - dir[1] * along, pz - dir[2] * along);
+        if (along < minDistance || along > best) continue; const off = Math.hypot(px - dir[0] * along, py - dir[1] * along, pz - dir[2] * along);
         if (off < r) { best = along; hit = { along, M, head: part === 'head', part }; }
         else if (mag && !lying && M.side === 'theirs' && along < far && off < r + Math.min(0.32, along * mag) * (part === 'head' ? 0.33 : 1) && (!near || along < near.along)) near = { along, M, head: part === 'head', part, mag: true }; } }
     return hit || (near && near.along <= best ? near : null);
