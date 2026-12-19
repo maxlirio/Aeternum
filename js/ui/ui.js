@@ -66,51 +66,15 @@ export class UI {
         if (b.dataset.fit !== undefined) { await A.fit(tab, b.dataset.fit || null); return draw(); }
         const a = b.dataset.a; if (!a) return;
         if (a === 'new' && hasSave && !confirm('Erase this character, their universe, everything they own and everything that happened?')) return;
+        if (a === 'area' && b.dataset.k === 'war' && A.plan) {
+          p.inert = true;
+          const pick = await A.plan();
+          p.inert = false;
+          if (!pick) { b.focus(); return; }
+          wardrobe.dispose(); res({ a, area:'war', pick }); return;
+        }
         wardrobe.dispose(); res(a === 'area' ? { a, area: b.dataset.k } : { a });
       });
-    });
-  }
-  // the war table: the zones of the war (each a front, a town under threat, the skies over home), and how you go in. → { zone, kind } or null (not today)
-  warTable({ nation, world, zones, home, caps = [], last = null, recruit, life }) {
-    const e = esc; let sel = zones.find(z => z.hot) || zones[0], kind = null;
-    const pts = [home, ...zones, ...caps], x0 = Math.min(...pts.map(p => p.x)), x1 = Math.max(...pts.map(p => p.x)), z0 = Math.min(...pts.map(p => p.z)), z1 = Math.max(...pts.map(p => p.z));
-    const span = Math.max(x1 - x0, z1 - z0, 4000) * 1.5, mx = (x0 + x1) / 2, mz = (z0 + z1) / 2, X = x => 150 + (x - mx) / span * 300, Y = z => 110 - (z - mz) / span * 300;      // (north up)
-    const tone = z => z.hot ? '#ff6a4a' : z.hold == null ? '#9fb4c8' : z.hold >= 60 ? '#7fd08a' : z.hold >= 40 ? '#e8c35a' : '#ff8a5a';
-    return new Promise(res => {
-      const draw = () => {
-        if (!sel.kinds.find(k => k.key === kind && k.ok)) kind = sel.kinds.find(k => k.ok)?.key || null;
-        const map = `<svg viewBox="0 0 300 220" class="warmap"><rect width="300" height="220" rx="6"/>
-          ${caps.map(c => `<g class="cap"><circle cx="${X(c.x).toFixed(1)}" cy="${Y(c.z).toFixed(1)}" r="3"/><text x="${X(c.x).toFixed(1)}" y="${(Y(c.z) - 6).toFixed(1)}">${e(c.name)}</text></g>`).join('')}
-          ${zones.filter(z => z.cap).map(z => `<line x1="${X(home.x).toFixed(1)}" y1="${Y(home.z).toFixed(1)}" x2="${X(z.x).toFixed(1)}" y2="${Y(z.z).toFixed(1)}" class="ours"/><line x1="${X(z.x).toFixed(1)}" y1="${Y(z.z).toFixed(1)}" x2="${X(z.cap.x).toFixed(1)}" y2="${Y(z.cap.z).toFixed(1)}" class="theirs"/>`).join('')}
-          <g class="home"><rect x="${(X(home.x) - 3.5).toFixed(1)}" y="${(Y(home.z) - 3.5).toFixed(1)}" width="7" height="7"/><text x="${X(home.x).toFixed(1)}" y="${(Y(home.z) + 14).toFixed(1)}">${e(home.name)}</text></g>
-          ${zones.filter(z => z.id !== 'home').map(z => `<g class="zone${z === sel ? ' sel' : ''}" data-z="${e(z.id)}"><circle cx="${X(z.x).toFixed(1)}" cy="${Y(z.z).toFixed(1)}" r="${z === sel ? 8 : 6}" fill="${tone(z)}"/></g>`).join('')}</svg>`;
-        const list = zones.map(z => `<button data-z="${e(z.id)}" class="zone${z === sel ? ' sel' : ''}${z.hot ? ' hot' : ''}"><b>${e(z.name)}</b><small>${e(z.sub)}</small>${z.hold != null ? `<i><b style="width:${Math.round(z.hold)}%;background:${tone(z)}"></b></i>` : ''}</button>`).join('');
-        const kinds = sel.kinds.map(k => `<button data-k="${k.key}" class="kind${k.key === kind ? ' sel' : ''}" ${k.ok ? '' : 'disabled'}><b>${e(k.name)}</b><small>${e(k.ok ? k.say : k.why)}</small></button>`).join('');
-        p.querySelector('.card').innerHTML = `<div class="war"><p class="fine">${e(world)} · ${e(nation)}</p><h2>The war</h2><p class="fine">${recruit ? 'Deploy as ' + e(recruit) : 'New soldier on each deployment'} · Your fitted loadout</p>${last ? `<p class="lede warlast">${last}</p>` : ''}
-          <div class="warcols"><div>${map}<div class="zones">${list}</div></div>
-          <div><h3>${e(sel.name)}</h3>${sel.hold != null ? `<div class="standing"><b style="color:${tone(sel)}">${Math.round(sel.hold)}% ours</b> <span>${e(sel.holdSay)}${sel.level ? ` · thrown back ${sel.level === 1 ? 'once' : sel.level + ' times'}` : ''}</span><i><b style="width:${Math.round(sel.hold)}%;background:${tone(sel)}"></b></i></div>` : ''}
-            <p class="lede">${e(sel.say)}</p><h3>How you go in</h3>${kinds}
-            <button data-a="go" class="primary" ${kind ? '' : 'disabled'}>Deploy</button><button data-a="no" class="ghost">Return to LIFE${life ? " · " + e(life) : ""}</button></div></div></div>`;
-      };
-      const p = this.panel('', 'title wide family wartable'); draw();
-      p.addEventListener('click', ev => {
-        const zq = ev.target.closest('[data-z]'), kq = ev.target.closest('button[data-k]'), a = ev.target.closest('button[data-a]');
-        if (zq) { sel = zones.find(z => z.id === zq.dataset.z) || sel; draw(); }
-        else if (kq && !kq.disabled) { kind = kq.dataset.k; draw(); }
-        else if (a && !a.disabled) res(a.dataset.a === 'go' ? { zone: sel, kind } : null);
-      });
-    });
-  }
-  // after a run: what it was, what it paid, and what your name's worth now
-  debrief({ title, sub, parts = [], total = 0, pay = 0, record, before, after, alive = true, again = 'Again' }) {
-    const e = esc;
-    return new Promise(res => {
-      const p = this.panel(`<p class="fine">${e(sub || '')}</p><h2>${e(title)}</h2>
-        <ul class="deeds tally">${parts.map(([l, n]) => `<li>${e(l)} <span>+${n}</span></li>`).join('')}<li class="sum"><b>Standing</b> <span>+${total}</span></li>${pay ? `<li class="sum"><b>Pay</b> <span>+${pay} cr</span></li>` : ''}</ul>
-        ${after ? `<div class="standing"><b>${e(after.name)}</b> <span>${record.renown} standing${after.next ? ` · ${after.toNext} to ${e(after.next.name)}` : ''}</span><i><b style="width:${Math.round(after.frac * 100)}%"></b></i>${before && after.i > before.i ? `<small class="rose">Your name is ${e(after.name.toLowerCase())} now. ${e(after.say)}</small>` : ''}</div>` : ''}
-        ${alive ? `<button data-a="again" class="primary">${e(again)}</button><button data-a="stay">Return to LIFE</button>` : ''}
-        <button data-a="family">Back to the armoury</button>`, 'title debrief');
-      p.addEventListener('click', ev => { const a = ev.target.closest('button')?.dataset.a; if (a) res(a); });
     });
   }
   // you went down and were carried out: what happened, what it paid all the same, and that everything's still yours
@@ -126,6 +90,7 @@ export class UI {
     });
   }
   loading(text, frac) {
+    if (this.insertion) { this.insertion.progress(text, frac*.91); return; }
     if (this.hush) return;      // (coming out of FTL: the tunnel's showing, not a progress bar)
     if (!this.current?.classList.contains('loading')) this.panel(`<p class="ltext"></p><div class="progress"><b></b></div>`, 'loading');
     $('.ltext', this.current).textContent = text;
@@ -157,7 +122,13 @@ export class UI {
     if (g.cityAt && !located?.b) { $('.place', this.hud).textContent = g.cityAt.label; $('.where .sub', this.hud).textContent = `${g.cityAt.city} · ${planet.name}`; }
     $('.time', this.hud).textContent = formatHour(h);
     $('.clock .sub', this.hud).textContent = `Day ${dayNumber(planet, t)} · ${(planet.dayLength / 3600).toFixed(1)} h day${g.weather ? ' · ' + g.weather.label : ''}`;
-    $('.who', this.hud).textContent = `${player.deployment ? "WAR · " : ""}${player.name}, ${player.age}`;
+    const duty = !!player.deployment;
+    this.hud.classList.toggle('on-duty',duty);
+    if (duty && g.mission) {
+      $('.place', this.hud).textContent = g.mission;
+      $('.where .sub', this.hud).textContent = planet.name + ' · Airspace';
+    }
+    $('.who', this.hud).textContent = duty ? player.name : `${player.name}, ${player.age}`;
     $('.fatigue', this.hud).style.width = Math.round(player.fatigue * 100) + '%';
     const hb = $('.health', this.hud); hb.style.width = Math.round(player.hp ?? 100) + '%'; hb.style.background = (player.hp ?? 100) < 35 ? '#e0675a' : '';
     $('.fitness', this.hud).style.width = Math.round(player.fitness * 100) + '%';
@@ -167,9 +138,10 @@ export class UI {
     lw.innerHTML = player.custody ? `<b class="late">In custody</b> until ${formatHour(solarHour(planet, player.custody.until))}`
       : player.warrant ? `<b class="late">Wanted</b> — ${esc(player.warrant.reason)}` : owed ? `Owes ${owed} cr in fines` : '';
     const armed = player.weapon && (player.inventory || []).some(x => x.id === player.weapon), wp = player.waypoint, here = g.pos || player.pos;
-    $('.way', this.hud).textContent = [armed ? `In hand: ${ITEMS[player.weapon].name}` : '', wp ? `→ ${wp.label} · ${Math.round(Math.hypot(wp.x - here[0], wp.z - here[2]))} m` : ''].filter(Boolean).join(' · ');
+    $('.way', this.hud).textContent = [duty && g.flying ? 'Flying ' + g.flying : armed ? `In hand: ${ITEMS[player.weapon].name}` : '', wp ? `→ ${wp.label} · ${Math.round(Math.hypot(wp.x - here[0], wp.z - here[2]))} m` : ''].filter(Boolean).join(' · ');
     const jb = $('.job', this.hud), pj = player.job, sh = player.shift;
-    if (!pj) jb.textContent = 'Unemployed';
+    if (duty) jb.textContent = player.footDuty ? 'Infantry' : g.flying ? 'Fighter pilot' : 'Active duty';
+    else if (!pj) jb.textContent = 'Unemployed';
     else if (sh && t >= sh.t0 && t < sh.t1) jb.innerHTML = `${esc(titleOf(pj))} · <b class="${g.atWork ? 'on' : 'late'}">${g.atWork ? 'on shift' : 'shift started — not at work'}</b> until ${formatHour(solarHour(planet, sh.t1))}`;
     else if (sh) jb.textContent = `${titleOf(pj)} · next shift ${sh.t0 - t < planet.dayLength ? formatHour(solarHour(planet, sh.t0)) : 'day ' + dayNumber(planet, sh.t0) + ' ' + formatHour(solarHour(planet, sh.t0))}`;
   }
@@ -185,16 +157,21 @@ export class UI {
     setTimeout(() => t.classList.add('out'), ms); setTimeout(() => t.remove(), ms + 600);
   }
 
-  menu({ war = null, orbit = null } = {}) {
+  menu({ war = null, orbit = null, duty = false, armoury = false } = {}) {
     return new Promise(res => {
-      const p = this.panel(`<h2>Paused</h2><p class="fine">Time does not stop — the universe keeps going.</p>
+      const p = this.panel(`${duty ? `<div class="op-status">On deployment · ${esc(duty.role)}</div>
+        <h2>${esc(duty.place)}</h2><div class="op-pilot">${esc(duty.name)}<b>${esc(duty.unit)}</b></div>` :
+        '<h2>Paused</h2><p class="fine">The universe keeps going while you are away.</p>'}
         <button data-a="resume" class="primary">Resume</button>
         ${orbit ? `<button data-a="orbit">${esc(orbit)}</button>` : ''}
+        ${duty ? '<div class="op-leave"><p>Withdrawing ends this run and banks your rewards.</p>' : ''}
         ${war ? `<button data-a="war">${esc(war)}</button>` : ''}
-        <button data-a="leave">Leave the game…</button>
+        ${armoury ? `<button data-a="armoury">Armoury</button>` : ''}
+        ${duty ? '<button data-a="report">End deployment &amp; review</button></div>' : '<button data-a="leave">Leave the game…</button>'}
+        <details class="controls"><summary>Save &amp; world log</summary>
         <button data-a="backup">Download backup</button>
         <button data-a="restore">Restore from backup…</button>
-        <button data-a="log">World log</button>
+        <button data-a="log">World log</button></details>
         <details class="controls"><summary>Controls</summary><p>Mouse look · WASD move · Shift run · Space jump, grab a wall, vault · E use, talk, take, get in or on · I inventory · L light · J work · C you<br><br>
 <b>Local orbit</b> · O for the town shuttle or orbital cruise above 5 km. WASD to walk on deck, mouse or arrows to look, E at a counter, O for departures.<br><br>
 <b>Body</b>: Z or Ctrl crouch (at a full run: slide) · X lie down, X again to get up (or move off)<br>
@@ -202,7 +179,14 @@ export class UI {
 <b>Field kit</b> · 4 grapple to an exposed floor or roof edge within 34 m, tap 4 or Space to release · 5 throw smoke to break sightlines · 6 plant a timed charge on the exterior wall in your sights within 16 m. Stand clear. The kit recharges automatically.<br>
 <b>Trackpad</b>: two-finger tap puts the gun up and leaves it up, then click to fire; or V to aim and R to fire<br><br>
 On a wall: WASD climb · Shift faster · Space leap · Q let go<br>Vehicles and tanks: V driver view · W/S throttle · A/D steer · E exit<br><b>Boats</b> · E board or leave · WASD throttle and steer · Shift full power · Space stop · V helm view<br>At the water’s edge or swimming, B launches a Tern 8 and Shift+B launches a Cormorant 12.<br>Tank sight: right click or Alt · Space machine gun<br>Hover vehicles: Shift boost · Space/Q up and down when airborne<br>Flying: W/S thrust · mouse stick · A/D rudder · Space/Q lift · B brakes · X assist · V view · hold click guns · F missile · G flares</p></details>`, 'menu');
-      p.addEventListener('click', e => { const a = e.target.dataset.a; if (a) res(a); });
+      const done = action => { window.removeEventListener('keydown',escape,true); res(action); };
+      const escape = e => {
+        if (e.key !== 'Escape' || e.repeat) return;
+        e.stopImmediatePropagation(); done('resume');
+      };
+      window.addEventListener('keydown',escape,true);
+      p.addEventListener('click', e => { const a = e.target.closest('button')?.dataset.a; if (a) done(a); });
+      p.querySelector('[data-a=resume]').focus();
     });
   }
   leave(player) {

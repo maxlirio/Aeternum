@@ -42,7 +42,7 @@ function picOf(adv) {
     const { R, S, cam } = studio, lo = W.lo, hi = W.hi, cz = (lo[2] + hi[2]) / 2, cy = (lo[1] + hi[1]) / 2, half = Math.max((hi[2] - lo[2]) / 2 * 1.06, (hi[1] - lo[1]) / 2 * 1.06 * 400 / 170);
     cam.left = -half; cam.right = half; cam.top = half * 170 / 400; cam.bottom = -half * 170 / 400; cam.updateProjectionMatrix(); cam.position.set(-6, cy + 0.6, cz - 1.1); cam.lookAt(0, cy, cz);
     S.add(scene); R.render(S, cam); S.remove(scene); return R.domElement.toDataURL('image/webp', 0.9);
-  }).catch(e => { console.warn('picture', adv, e); return null; });
+  }).catch(e => { pics.delete(adv); console.warn('picture', adv, e); return null; });
   pics.set(adv, p); return p;
 }
 
@@ -237,7 +237,7 @@ export function armoury(A) {
       <h1>Armoury</h1><div class="callsign" title="${tier?.next ? e(tier.toNext+' standing to '+tier.next.name):''}"><b>${hasSave ? e(record.name) : 'New recruit'}</b>${tier ? e(tier.name)+' · '+record.renown : 'Issue kit'}</div>
       ${hasSave ? `<div class="purse">${cr.toLocaleString()} CR</div>` : ''}`;
     $('.rail').innerHTML = A.slots.map(([k, label]) => { const it = K.loadout[k] ? A.itemsOf(k).find(q => q.id === K.loadout[k]) : null; return `<button data-tab="${k}" aria-pressed="${k===tab}" class="${k === tab ? 'sel' : ''}">${slotIcon(k)}<span><small>${e(label)}</small><b>${it ? e(it.name) : 'Empty'}</b></span></button>`; }).join('');
-    $('.go').innerHTML = areas.filter(a => a.ready).map(a => `<button data-a="area" ${avatar ? '' : 'disabled'} data-k="${a.key}" class="${a.key === 'war' ? 'primary' : ''}"><span><b>${e(a.name)}</b><small>${e(a.key === 'war' ? 'New soldier · Same loadout' : hasSave ? 'Resume ' + A.member.name : 'Begin your life')}</small></span>↗</button>`).join('') + `<div class="foot">${hasSave ? `<button data-a="new" class="ghost">Start over</button>` : ''}<button data-a="restore" class="ghost">Restore…</button></div>`;
+    $('.go').innerHTML = areas.filter(a => a.ready).map(a => `<button data-a="area" ${avatar ? '' : 'disabled'} data-k="${a.key}" class="${a.key === 'war' ? 'primary' : ''}"><span><b>${e(a.key === 'war' ? 'Deploy' : a.name)}</b><small>${e(a.key === 'war' ? 'WAR · Choose area and role' : hasSave ? 'Resume ' + A.member.name : 'Begin your life')}</small></span>↗</button>`).join('') + `<div class="foot">${hasSave ? `<button data-a="new" class="ghost">Start over</button>` : ''}<button data-a="restore" class="ghost">Restore…</button></div>`;
     const label = A.slots.find(s => s[0] === tab)[1];
     $('.stand-tools').innerHTML = (isWeapon(tab) && moveOf(inHand)
       ? '<button data-show><svg viewBox="0 0 18 18" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M4 2l11 7-11 7z"/></svg>Show off</button>' : '')+
@@ -259,7 +259,14 @@ export function armoury(A) {
     draw();
   };
   return new Promise(res => {
-    const done = r => { show.stop(); dead = true; cancelAnimationFrame(raf); sizeObserver.disconnect(); wardrobe.view = null; try { studio?.R.dispose(); studio?.R.forceContextLoss?.(); } catch { } studio = null; pics.clear(); queue = Promise.resolve();
+    const done = r => {
+      show.stop(); dead = true; cancelAnimationFrame(raf); sizeObserver.disconnect(); wardrobe.view = null;
+      // Keep the small WebP thumbnails for the next visit, but release the
+      // offscreen GPU context once the last requested card has been drawn.
+      queue.then(() => {
+        try { studio?.R.dispose(); studio?.R.forceContextLoss?.(); } catch { }
+        studio = null;
+      });
       removeEventListener('keydown', escape);
       if (rehearse) { delete window.render_game_to_text; delete window.advanceTime; }
       try { R.dispose(); R.forceContextLoss?.(); } catch { } root.remove(); res(r); };
@@ -294,6 +301,20 @@ export function armoury(A) {
       }
       const a = b.dataset.a; if (!a) return;
       if (a === 'new' && A.hasSave && !confirm('Erase this character, their universe, everything they own and everything that happened?')) return;
+      if (a === 'area' && b.dataset.k === 'war' && A.plan) {
+        show.stop();
+        root.inert = pending = true;
+        try {
+          const pick = await A.plan();
+          if (pick) return done({ a, area:'war', pick });
+        } catch (err) {
+          console.error('Deployment map',err);
+          note = 'Unable to open the deployment map.';
+          draw();
+        } finally { root.inert = pending = false; }
+        b.focus();
+        return;
+      }
       done(a === 'area' ? { a, area: b.dataset.k } : { a });
     });
     canvas.addEventListener('pointerdown', ev => { show.stop(); drag = ev.clientX; canvas.setPointerCapture(ev.pointerId); }); canvas.addEventListener('pointerup', () => { drag = null; }); canvas.addEventListener('pointercancel', () => { drag = null; });
@@ -319,12 +340,13 @@ export function armoury(A) {
       if (dead) return;
       raf=requestAnimationFrame(frame);
       const now=performance.now(),dt=Math.min(.05,(now-last)/1000); last=now;
+      if (root.inert) return;
       if (watching) { if (!rehearse) renderBout(dt); return; }
       if (!rehearse) standFrame(dt);
     };
     fitSize();draw();frame();
     const K0 = A.kit(), W0 = worn(K0);
-    loadAdventurer(A.body, W0).then(a => { if (dead) return; avatar = a; a.planet = { universeSeed: [0, 0], seed: 0 }; a.object.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } }); S.add(a.object); $('.wait')?.remove(); showTab(); if(rehearse) standFrame(1/60); })
+    loadAdventurer(A.body, W0).then(a => { if (dead) return; avatar = a; a.planet = { universeSeed: [0, 0], seed: 0 }; a.object.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } }); S.add(a.object); $('.wait')?.remove(); showTab(); standFrame(1/60); A.onReady?.(); })
       .catch(err => { console.warn('armoury', err); $('.wait').textContent = 'The armoury is shut: the plain list instead'; done({ a: 'fallback' }); });
   });
 }

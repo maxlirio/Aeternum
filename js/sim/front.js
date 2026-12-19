@@ -17,6 +17,12 @@ export function frontPoint(planet, a, b, w = 0) {
 let fit = null; export function setFrontFit(fn) { fit = fn; memo = new WeakMap(); }
 let memo = new WeakMap();
 let town = null; export function setFrontTown(fn) { town = fn; memo = new WeakMap(); }
+// Survey results cross a worker boundary as coordinates. Restore the local
+// nation references, which battle and campaign checks compare by identity.
+export function cacheFront(planet, a, b, point) {
+  if (!memo.has(planet)) memo.set(planet, new Map());
+  memo.get(planet).set(a.id + ':' + b.id, { ...point, a, b });
+}
 function frontOfPair(planet, a, b) {
   let M = memo.get(planet); if (!M) memo.set(planet, M = new Map()); const k = a.id + ':' + b.id; let F = M.get(k); if (F) return F;
   F = frontPoint(planet, a, b);

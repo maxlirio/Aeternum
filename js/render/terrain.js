@@ -398,6 +398,11 @@ export class TerrainStreamer {
     this.parent.add(mesh);
     return mesh;
   }
+  pendingWithin(radius) {
+    if (this.queue.some(job => job.dist <= radius)) return true;
+    for (const job of this.inflight?.values() || []) if (job.dist <= radius && this.desired.has(job.k)) return true;
+    return false;
+  }
   get pending() { return this.queue.length + (this.inflight?.size || 0) + this.dirty.size; }
   get count() { return this.tiles.size; }
   replaceTile(tile, data) {

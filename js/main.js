@@ -33,17 +33,17 @@ import { marketOf, priceAt, holdSize, goodName, manifest as freightManifest } fr
 import { orbitalNetwork, interests, streetInterest } from './gen/orbit.js';
 import { Quays } from './render/quays.js';
 import { portServices, distanceTo, routeTo, berth } from './game/port-call.js';
-import { townSociety, nationsOf, relationOf } from './gen/society.js';
+import { townSociety, nationsOf } from './gen/society.js';
 import { piles, pileBoxes, pileTris } from './render/ruin.js';
 import { impactAt, fractureOf, alreadyOpen, throughCut, looseSpan, oldScars } from './gen/fracture.js';
 import { structureOf as partsOf, cellOf as partCell } from './gen/structure.js';
 import { TownNav } from './sim/townnav.js';
-import { PlanetWar, enemyOf as warEnemyOf, beamAt, burnAt, shipAt, shipPoint, ruinFloor, ruinKeep, FIRE as PW_FIRE, DONE as PW_DONE, GONE as PW_GONE, ARRIVE as PW_ARRIVE, AWAY as PW_AWAY, MODEL as PW_MODEL, LANCE as PW_LANCE, BEAM_R, HANG, VENTS, VENT_HP, VENT_R, GUNS as PW_GUNS } from './sim/planetwar.js';
+import { PlanetWar, beamAt, burnAt, shipAt, shipPoint, ruinFloor, ruinKeep, FIRE as PW_FIRE, DONE as PW_DONE, GONE as PW_GONE, ARRIVE as PW_ARRIVE, AWAY as PW_AWAY, MODEL as PW_MODEL, LANCE as PW_LANCE, BEAM_R, HANG, VENTS, VENT_HP, VENT_R, GUNS as PW_GUNS } from './sim/planetwar.js';
 import { Boarding, FUSE } from './sim/boarding.js';
 import { BoardingView } from './render/boarding.js';
 import { hulkPush, hulkDecks, restPose, bedsOf } from './gen/hulk.js';
 import { gangsOf } from './gen/gangs.js';
-import { FrontBattle, frontsOf, setFrontFit, setFrontTown, RANKS } from './sim/front.js';
+import { FrontBattle, frontsOf, RANKS } from './sim/front.js';
 import { Infantry } from './sim/infantry.js';
 import { BattlePlan } from './sim/battleplan.js';
 import { InfantryView } from './render/infantry.js';
@@ -66,10 +66,13 @@ import { starChart, jumpOf, addressOf } from './gen/stars.js';
 import { buildingPlan } from './gen/building.js';
 import { newCharacter } from './gen/character.js';
 import { MemorialView } from './render/memorials.js';
+import { theatre } from './game/theatre.js';
+import { deployment, report, holdPanel, reveal } from './ui/deployment.js';
+import { wear } from './player/outfit.js';
 import { deploySoldier, payService } from './game/deployment.js';
 import { recordOf, tierOf, addDeed, AREAS, skyRenown, groundRenown, payOf, kitOf, buy as buyKit, fit as fitKit, fitted, itemsOf, SLOTS, CATALOGUE } from './game/service.js';
 import { SkySortie, WAVES as SKY_WAVES } from './game/sky.js';
-import { campaignOf, frontOf, pressure, gainOf, apply as warApply, wavesFor, strikeEvery, holdSay, KINDS as GO_KINDS, battleNow, decide as battleDecide, battleSay } from './game/campaign.js';
+import { campaignOf, frontOf, pressure, gainOf, apply as warApply, wavesFor, strikeEvery, battleSay, battleNow, decide as battleDecide } from './game/campaign.js';
 import { loadMixamo, infoOf as clipInfo } from './player/mixamo.js';
 import { fate, hpCap, warStage, pressOf } from './sim/lineage.js';
 import { occupation } from './gen/population.js';
@@ -225,27 +228,105 @@ window.ORBIS = { store, ready: false };
 let AREA = null;      // (where you're going: game/service.js AREAS; null, a life, as it's always been)
 window.__started = true;      // (the code all loaded and linked: from here on, failures have their own handling)
 
-boot().catch(e => { console.error(e); ui.panel(`<h2>Something broke</h2><pre>${String(e.stack || e)}</pre><p>Your save is safe. <button onclick="location.reload()">Reload</button></p>`); document.title = 'ERROR ' + e.message; });
+boot().catch(e => { ui.insertion?.close(); console.error(e); ui.panel(`<h2>Something broke</h2><pre>${String(e.stack || e)}</pre><p>Your save is safe. <button onclick="location.reload()">Reload</button></p>`); document.title = 'ERROR ' + e.message; });
+
+let initialDeployment = null;
+let recent = null;
+const fighterOf = tier => ['interceptor', 'interceptor', 'striker', 'striker', 'warden', 'warden'][tier.i];
+function loadout(meta, inventory) {
+  const tier = tierOf(meta.record?.renown || 0);
+  const gear = fitted(kitOf(meta, inventory)).weapons.map(id => CATALOGUE[id]?.name || id);
+  return { gear: gear.join(' · ') || 'Unarmed', fighter: fighterOf(tier) };
+}
+
+async function openArmoury(plan) {
+  const P = store.savedPlayer, hasSave = !!P, rec = hasSave ? recordOf(store.meta, P.name) : null, K = () => kitOf(hasSave ? store.meta : (boot.blank ??= {}), P?.inventory);
+  const saveKit = async () => { if (!hasSave) return; store.dirty.meta = true; store.touchPlayer(); try { await store.flush(); } catch (e) { console.warn('saving the armoury', e); } };
+  const door = ({ plan, onReady:reveal, hasSave, record: rec, tier: rec ? tierOf(rec.renown) : null, areas: AREAS, slots: SLOTS, itemsOf, kit: K, credits: () => P?.credits ?? 0,
+    member: P ? { name: P.name, age: P.age, where: `${P.birthplaceName || ''}${P.planetName ? ', ' + P.planetName : ''}` } : null,
+    buy: async id => { const q = buyKit(K(), P, id); if (q.ok) await saveKit(); return q; }, fit: async (slot, id) => { if (fitKit(K(), slot, id)) await saveKit(); },
+    dye: async (look, zone, id) => { if (setDye(K(), look, zone, id)) await saveKit(); }, body: './assets/soldier.glb' });
+  // the armoury (ui/armoury.js): the room you stand in, what you own on its rack, what there is as cards with a picture of each; the plain list if it can't be opened (?door=list asks for that)
+  let r = null; if (params.get('door') !== 'list') try { r = await (await import('./ui/armoury.js')).armoury(door); } catch (e) { console.warn('armoury', e); document.querySelector('.arm')?.remove(); }
+  if (!r || r.a === 'fallback') { reveal(); r = await ui.frontDoor(door); }
+  ui.closePanel();
+  return r;
+}
+
+function universeHex() {
+  const fixed = params.get('seed') || (params.get('auto') === 'line' ? '00c0ffee00b0a7e5' : null);
+  if (fixed) return seedHex(seedFromHex(fixed.padStart(16,'0').slice(0,16)));
+  const words = crypto.getRandomValues(new Uint32Array(2));
+  return seedHex(makeSeed(words[0], words[1]));
+}
+
+// Survey while browsing equipment. Choosing LIFE or backing out never enlists
+// a soldier or writes a provisional campaign to the save.
+function prepareBoard() {
+  const hex = store.player ? store.meta.universe : universeHex();
+  const seed = seedFromHex(hex), frontier = store.player ? store.meta.frontier || false : CIVIC_VERSION;
+  let worker, surveyed = false, board, result, pending;
+  const stop = () => { worker?.terminate(); worker = null; };
+  const ready = new Promise(resolve => {
+    const finish = data => {
+      stop(); result = data; surveyed = true;
+      if (result && board) board.adopt(result);
+      resolve();
+    };
+    try {
+      worker = new Worker(new URL('./game/survey-worker.js',import.meta.url),{type:'module'});
+      worker.onmessage = e => finish(e.data);
+      worker.onerror = e => { console.warn('Using local survey', e.message); finish(null); };
+      worker.postMessage({ seed, frontier, parts:WORLD.parts, field:params.has('fieldwar'), town:params.get('fronttown') });
+    } catch { finish(null); }
+  });
+  async function plan() {
+    if (!board) {
+      const planet = makePlanet(seed,WORLD);
+      planet.frontier = frontier;
+      setTownCulture(cultureOf(planet).key);
+      board = theatre(planet, getSettlement(planet,0,0), params);
+      if (result) board.adopt(result);
+      const now = store.player ? store.meta.gameTime + Math.max(0, Date.now()-store.meta.realTime)/1000 : EPOCH;
+      const campaign = structuredClone(store.meta?.campaign?.[String(planet.seed)] || { fronts:{} });
+      const events = [];
+      const incoming = [...store.deltas.keys()].filter(key=>key.startsWith('hulk/')).length >= 6
+        ? null : board.incoming(now,q=>store.getDelta('razed/'+q.key));
+      const list = surveying => board.areas(campaign, now, incoming, null, (enemy,r)=>events.push([enemy,r]),surveying);
+      const initial = list(!surveyed);
+      const complete = surveyed ? Promise.resolve(initial) : ready.then(()=>list(false));
+      pending = { initial, complete, events, campaign, incoming };
+      complete.then(value=>{ pending.initial=value; });
+    }
+    if (!pending.initial.nat) { alert('No active deployments on this world.'); return null; }
+    return deployment({ planet:board.planet, home:board.home, nation:pending.initial.nat.name,
+      initial:pending.initial.zones, update:surveyed ? null : pending.complete.then(q=>q.zones),
+      kit:loadout(store.meta || boot.blank, store.player?.inventory), backLabel:'Armoury' });
+  }
+  return { hex, plan, stop, get board(){return board;}, get pending(){return pending;} };
+}
 
 async function boot() {
   const has = await store.open();
   let choice = params.get('auto') || null;
+  if (params.has('restartLife')) {
+    choice = 'new';
+    params.delete('restartLife');
+    history.replaceState(null, '', location.pathname + (params.size ? '?' + params : ''));
+  }
   if (params.has('resumeLife')) {
     choice = 'continue';
     params.delete('resumeLife');
     history.replaceState(null, '', location.pathname + (params.size ? '?' + params : ''));
   }
   if (!choice) {      // the front door (game/service.js): who you are, your armoury and what you're fitted out with, where you go next
-    const P = store.player, hasSave = has && !!P, rec = hasSave ? recordOf(store.meta, P.name) : null, K = () => kitOf(hasSave ? store.meta : (boot.blank ??= {}), P?.inventory);
-    const saveKit = async () => { if (!hasSave) return; store.dirty.meta = true; store.touchPlayer(); try { await store.flush(); } catch (e) { console.warn('saving the armoury', e); } };
-    const door = ({ hasSave, record: rec, tier: rec ? tierOf(rec.renown) : null, areas: AREAS, slots: SLOTS, itemsOf, kit: K, credits: () => P?.credits ?? 0,
-      member: P ? { name: P.name, age: P.age, where: `${P.birthplaceName || ''}${P.planetName ? ', ' + P.planetName : ''}` } : null,
-      buy: async id => { const q = buyKit(K(), P, id); if (q.ok) await saveKit(); return q; }, fit: async (slot, id) => { if (fitKit(K(), slot, id)) await saveKit(); },
-      dye: async (look, zone, id) => { if (setDye(K(), look, zone, id)) await saveKit(); }, body: './assets/soldier.glb' });
-    // the armoury (ui/armoury.js): the room you stand in, what you own on its rack, what there is as cards with a picture of each; the plain list if it can't be opened (?door=list asks for that)
-    let r = null; if (params.get('door') !== 'list') try { r = await (await import('./ui/armoury.js')).armoury(door); } catch (e) { console.warn('armoury', e); document.querySelector('.arm')?.remove(); }
-    if (!r || r.a === 'fallback') r = await ui.frontDoor(door);
-    if (r.a === 'area') { AREA = r.area; choice = hasSave ? 'continue' : 'new'; } else choice = r.a;
+    const index = prepareBoard();
+    const r = await openArmoury(index.plan);
+    if (r.pick) {
+      initialDeployment = { board:index.board, pending:index.pending, hex:index.hex, pick:r.pick };
+      ui.insertion = r.pick;
+    } else index.stop();
+    if (r.a === 'area') { AREA = r.area; choice = store.player ? 'continue' : 'new'; } else choice = r.a;
   }
   if (choice === 'restore') return restoreFlow();
   if (choice !== 'new' && has && !store.player && store.meta?.heir) return start({ fresh: true });      // (a save from when a death was the end, left at one: someone new, in the same universe)
@@ -267,9 +348,7 @@ function ftlHandoff() {
 }
 function ftlClear() { for (const S of ['sessionStorage', 'localStorage']) { try { window[S].removeItem('orbis-ftl'); } catch { } } if (location.hash.startsWith('#ftl=')) history.replaceState(null, '', location.pathname + location.search); }
 function newUniverse() {
-  const fixed = params.get('seed') || (params.get('auto') === 'line' ? '00c0ffee00b0a7e5' : null);
-  const words = fixed ? null : crypto.getRandomValues(new Uint32Array(2));
-  const hex = fixed ? seedHex(seedFromHex(fixed.padStart(16, '0').slice(0, 16))) : seedHex(makeSeed(words[0], words[1]));
+  const hex = initialDeployment?.hex || universeHex();
   store.create(hex, EPOCH, Date.now());
   if (boot.blank?.kit) store.meta.kit = structuredClone(boot.blank.kit);
   store.meta.frontier = CIVIC_VERSION;
@@ -314,11 +393,13 @@ async function start(fresh) {
     libP.then(lib => { if (ftl && lib && !ftl.shipG.children.length) ftlShipIn(new ShipView(lib), H); });
     let lp = performance.now(); const pump = now => { if (ftlPumpOff || !ftl) return; ftl.render(Math.min(0.05, (now - lp) / 1000)); lp = now; requestAnimationFrame(pump); }; requestAnimationFrame(pump); }     // (while the world's being built: the frame loop takes over when it starts)
   const U = seedFromHex(store.meta.universe);
-  const planet = makePlanet(U, WORLD);
+  const planet = initialDeployment?.board.planet || makePlanet(U, WORLD);
   planet.frontier = store.meta.frontier || false;
   setTownCulture(cultureOf(planet).key);      // (this world's people face their towns their own way)
   // s, pop, polity, ctx and the like below are the town you're in. homeS and homeCtx stay where you started.
-  let s = getSettlement(planet, 0, 0); const homeS = s;
+  let s = initialDeployment?.board.home || getSettlement(planet, 0, 0); const homeS = s;
+  const board = initialDeployment?.board || theatre(planet, homeS, params);
+  const { onLand } = board;
   const sched = new Scheduler(store); registerDoorJobs(sched); registerLawJobs(sched); registerWorkJobs(sched); registerLifeJobs(sched); registerUseJobs(sched);
   ui.loading('Counting the townsfolk…', 0.01); await tick();
   // the town as it stands now: generated residents with their lives since laid over them
@@ -460,9 +541,9 @@ async function start(fresh) {
   const ledgeView = new LedgeView(); root.add(ledgeView.group);
   // you: the ADVENTURER body once it has loaded (the placeholder until then, or for good with ?body=placeholder)
   // what you have on (game/outfits.js): the look you've fitted and its dyes; ?look=<id>&dyes=zone:hex,… puts one on for a test
-  const LOOK = (() => { const q = params.get('look'); if (q && hasLook(q)) return { ...worn({ owned: { ['outfit_' + q]: 1 }, loadout: { outfit: 'outfit_' + q } }), dyes: Object.fromEntries((params.get('dyes') || '').split(',').filter(Boolean).map(s => { const [k, v] = s.split(':'); return [k, '#' + v]; })) };
+  let LOOK = (() => { const q = params.get('look'); if (q && hasLook(q)) return { ...worn({ owned: { ['outfit_' + q]: 1 }, loadout: { outfit: 'outfit_' + q } }), dyes: Object.fromEntries((params.get('dyes') || '').split(',').filter(Boolean).map(s => { const [k, v] = s.split(':'); return [k, '#' + v]; })) };
     try { return worn(kitOf(store.meta, store.player?.inventory)); } catch (e) { console.warn('outfit', e); return worn(null); } })();
-  if (params.get('body') !== 'placeholder') loadAdventurer(params.get('body') === 'bare' ? './assets/adventurer.glb' : './assets/soldier.glb', params.get('body') === 'bare' ? null : LOOK).then(A => { const old = avatar; A.planet = planet; A.lib = propLib; A.setWorld(probe, fromRender, toRender); A.setContact?.(bodyContact); A.object.position.copy(old.object.position); A.object.quaternion.copy(old.object.quaternion); A.object.visible = old.object.visible; scene.remove(old.object); scene.add(A.object); avatar = A; const K=kitOf(store.meta);for(const mark of K.condition?.[K.loadout.armour]?.marks||[])if(mark.outfit===K.loadout.outfit)attachDamage(A.object,mark); window.__body = 'adventurer'; }).catch(e => console.warn('body', e));
+  const bodyReady = params.get('body') === 'placeholder' ? null : loadAdventurer(params.get('body') === 'bare' ? './assets/adventurer.glb' : './assets/soldier.glb', params.get('body') === 'bare' ? null : LOOK).then(A => { const old = avatar; A.planet = planet; A.lib = propLib; A.setWorld(probe, fromRender, toRender); A.setContact?.(bodyContact); A.object.position.copy(old.object.position); A.object.quaternion.copy(old.object.quaternion); A.object.visible = old.object.visible; scene.remove(old.object); scene.add(A.object); avatar = A; const K=kitOf(store.meta);for(const mark of K.condition?.[K.loadout.armour]?.marks||[])if(mark.outfit===K.loadout.outfit)attachDamage(A.object,mark); window.__body = 'adventurer'; }).catch(e => console.warn('body', e));
   let inSpace = false, geoAtX = 0, geoAtZ = 0;
   const world = new CollisionWorld(planet, s, (b, id) => { const q = world.townOf(b), T = q === homeS ? homeTown : towns.full.get(q.key); return !!T?.doorView && T.doorView.isPassable(T.doorIndex.get(b.key + '#' + id)); });   // (a town not built yet keeps its doors shut)
   const b2w = (b, ...at) => buildingToWorld(world.townOf(b), b, ...at);
@@ -541,14 +622,15 @@ async function start(fresh) {
   };
   homeCtx.onServe = function (t) { if (this.s === s) startPursuit(nearestOfficerOnDuty(t), player.warrant?.reason || 'a warrant'); };     // (the law where the warrant was issued: it can only send someone if you're there)
 
-  // warm up the terrain around the player before revealing the world
-  for (let i = 0; terrain.pending || i === 0; i++) {
+  // WAR streams at the insertion point below, never at a spare recruit's house.
+  const direct = !!initialDeployment || params.get('auto') === 'line';
+  if (!direct) for (let i = 0; terrain.pending || i === 0; i++) {
     if (!cloudW) { if (arriving) { const A = arrivalAt(); terrain.update(A[0], A[2], 40, A[1] - altRef); } else terrain.update(player.pos[0], player.pos[2], 40); }
     ui.loading('Streaming terrain…', 0.7 + 0.3 * Math.min(1, i / 40));
     await tick();
     if (i > 400) break;
   }
-  if (!params.has('syncterrain')) terrain.useWorkers();     // (from here the ground is built off the frame: flying fast, it keeps up without stalling)
+  if (!direct && !params.has('syncterrain')) terrain.useWorkers();     // (from here the ground is built off the frame: flying fast, it keeps up without stalling)
 
   // ---- processes
   const near = () => { // NEAR tier, 1 Hz
@@ -635,6 +717,7 @@ async function start(fresh) {
   }
   let bootHold = null;      // (set once the world's up: below)
   let dying = false;      // (dead: sim/lineage.js, dieFlow; nothing more is saved over the death)
+  let browsing = false, exiting = false, routeAfterRun = null;
   let paused = false, jumping = false, forceHold = 0, jumpQueued = false, slideQueued = false, lastSave = performance.now();
   addEventListener('keydown', e => {
     if (paused) return;
@@ -705,6 +788,7 @@ async function start(fresh) {
   document.addEventListener('pointerlockchange', () => { if (!document.pointerLockElement && !paused && window.ORBIS.ready && !params.has('cam')) openMenu(); });
 
   const save = async () => {
+    if (browsing) return store.flush();
     if (dying) return;
     if (store.deployment) {
       // Do not park an issued craft or write a front-line spawn over LIFE.
@@ -1472,13 +1556,6 @@ async function start(fresh) {
       ui.toast(take ? `${esc(G.name)} close round you and go through your pockets: <b>${take} cr</b> gone.` : `${esc(G.name)} close round you, find nothing worth taking, and shove you on your way.`, 'bad', 8000); hurtPlayer(take ? 6 : 12, G.name); }
   }
   // ---- soldiering (sim/front.js): enlisted with your town's nation, flown to the front in an issued fighter
-  const onLand = F => { const x = F.x - Math.sin(F.dir) * 150, z = F.z - Math.cos(F.dir) * 150; return !cloudW && landY(x, z) > planet.seaLevel + 0.5 && landY(F.x, F.z) > planet.seaLevel + 1; };
-  // (and level enough to be a battlefield: no more than a gentle roll across the 400 m of it and both sides' ground behind, not a mountainside or a ravine)
-  const levelAt = F => { const ux = Math.sin(F.dir), uz = Math.cos(F.dir); let lo = 1e9, hi = -1e9, steep = 0; for (let s = -200; s <= 200; s += 50) { let prev = null; for (let a = -125; a <= 125; a += 25) { const y = landY(F.x + ux * a - uz * s, F.z + uz * a + ux * s); if (y <= planet.seaLevel + 0.3) return false; lo = Math.min(lo, y); hi = Math.max(hi, y); if (prev != null) steep = Math.max(steep, Math.abs(y - prev) / 25); prev = y; } } return hi - lo < 34 && steep < 0.3; };
-  // a town within reach of that stretch of border is where the fighting is: in its streets (the megacity and anything in the sea aside)
-  setFrontTown((P, F) => { if (P !== planet || cloudW || params.has('fieldwar')) return null; if (params.get('fronttown') === 'home') return { x: homeS.cx, z: homeS.cz, key: homeS.key, name: homeS.name };      // (a test: the war's in your own town)
-    let best = null, bd = 9000; try { for (const q of planetWar.h.townsNear(F.x, F.z, 9000)) { const d = Math.hypot(q.cx - F.x, q.cz - F.z); if (d < bd && q.buildings?.length > 6 && landY(q.cx, q.cz) > planet.seaLevel + 1) { bd = d; best = q; } } } catch { } return best && { x: best.cx, z: best.cz, key: best.key, name: best.name }; });
-  setFrontFit((P, F) => P === planet && onLand(F) && levelAt(F));      // (sim/front.js: a front over water is found further along the border, on land)
   // ?auto=line: enlisted and on the line at once; a world whose nation has no war on land hands on to the next world
   function lineStart() {
     const nat = townSociety(planet, s)?.nation, F = nat && frontsOf(planet, nat).find(onLand);
@@ -1486,7 +1563,7 @@ async function start(fresh) {
     if (player.soldier?.nation !== nat.id) player.soldier = { nation: nat.id, rank: 0, kills: 0, since: clock.now() }; store.touchPlayer(); deployFlow(true, params.get('assault')==='mixed'?10:72);      // (the next of a line keeps the rank the regiment gave them back)      // (set down just behind your own sandbags, the fight in front of you)
   }
   async function deployFlow(foot = false, back = 150, pick = null) {
-    const S = player.soldier, nat = townSociety(planet, s)?.nation; if (!S || !nat) return;
+    const S = player.soldier, nat = pick?.a || townSociety(planet, s)?.nation; if (!S || !nat) return;
     const Fs = frontsOf(planet, nat); if (!Fs.length) { ui.toast('Nowhere to send you: there\'s no fighting on our borders today.', 'warn'); return; }
     if (foot) {      // a transport sets you down at your side's rally point, behind the sandbags, with your fitted gear
       const F = pick || Fs.find(onLand) || Fs[0], ux = Math.sin(F.dir), uz = Math.cos(F.dir), x = F.x - ux * back, z = F.z - uz * back;
@@ -2097,16 +2174,19 @@ async function start(fresh) {
     const pay = deployed ? payOf(last) : 0; payService(store, pay);
     await new Promise(r => setTimeout(r, 3200));      // (a moment where you fell: long enough to see yourself go down)
     const tier = tierOf(rec.renown);
-    await ui.fallen({ name: P.name, cause: by || 'wounds', place: here.name, planet: planet.name, parts: last?.parts || [], total: last?.total || 0, pay, deployed, falls: rec.falls, standing: `${tier.name}, ${rec.renown} standing.` });
     if (store.deployment) {
-      // A fallen soldier ends this run. No hospital time, wounds, or
-      // recovery position are applied to the character back in LIFE.
+      ui.showHud(false);
       store.meta.gameTime = t; store.meta.realTime = Date.now();
-      store.dirty.meta = true; running = false;
+      store.dirty.meta = true;
       await store.flush();
-      location.reload();
-      return;
+      exiting = true;
+      const action = await report({ title:'Soldier lost', fallen:true, sub:P.name + ' · ' + (by || 'wounds'),
+        record:rec, after:tier, pay, parts:last?.parts, total:last?.total, repeat:recent && recent.id!=='dread' });
+      dying = false;
+      sortie = groundRun = run = null;
+      return afterAction(action);
     }
+    await ui.fallen({ name: P.name, cause: by || 'wounds', place: here.name, planet: planet.name, parts: last?.parts || [], total: last?.total || 0, pay, deployed, falls: rec.falls, standing: `${tier.name}, ${rec.renown} standing.` });
     // home, mended, some hours on; nothing you own is lost
     try { const hb = homeS.buildings.find(b => b.key === P.home), ds = hb ? doorstep(homeS, hb, buildingPlan(planet, homeS, hb)) : null; if (ds) { P.pos = ds.pos.slice(); P.facing = ds.facing; } } catch (e) { console.warn('home', e); }
     P.hp = 100; P.wounds = 0; P.fatigue = 0.2; P.footDuty = null; P.custody = null;
@@ -2871,11 +2951,8 @@ async function start(fresh) {
   infantry.armor = armor; world.field = infantry;      // (the works and the hulls are solid: player/collision.js)
   // ---- the war over the whole planet (sim/planetwar.js): dreadnoughts burning towns, whether you're there or not
   const planetWar = new PlanetWar({
-    townsNear: (x, z, r) => { const [rx, rz] = regionOf(x, z), k = Math.ceil(r / 3072), out = []; for (let a = -k; a <= k; a++) for (let b = -k; b <= k; b++) { const q = getSettlement(planet, rx + a, rz + b); if (q && Math.hypot(q.cx - x, q.cz - z) < r) out.push(q); } return out; },
+    ...board.hooks,
     farTown: p => { for (let k = 0; k < 6; k++) { const a = Math.random() * 6.283, d = 15000 + Math.random() * 45000, [rx, rz] = regionOf(p[0] + Math.sin(a) * d, p[2] + Math.cos(a) * d), q = getSettlement(planet, rx, rz); if (q) return q; } return null; },
-    nationOf: q => townSociety(planet, q)?.nation || null,
-    enemyOf: nat => warEnemyOf(nationsOf(planet), (a, b) => relationOf(planet, a, b), nat),
-    isHome: q => q === homeS || q.key === homeS.key, ground: landY,
     getDelta: k => store.getDelta(k), patchDelta: (k, v) => store.patchDelta(k, v), clearDelta: k => { const D = store.getDelta(k); if (D) store.patchDelta(k, Object.fromEntries(Object.keys(D).map(q => [q, undefined]))); },
   }, params.has('strike') ? { firstIn: +params.get('strike') || 5 } : params.has('slot') ? { firstIn: 1e12, newsIn: 1e12 } : {});      // (?strike=s: one in s seconds; the test runs, ?slot=, have none)
   const townBurnt = q => planetWar.ruined(q, clock.now());
@@ -3251,11 +3328,11 @@ async function start(fresh) {
     if (flight) { leaveWar(); flight = null; }
     if (raid) { for (const c of raid.raiders.concat(raid.defenders)) war.craft = war.craft.filter(x => x !== c); raid = null; }
     const T = Z?.T || [homeS.cx, homeS.h, homeS.cz], over = Z?.name || homeS.name, b = Z?.bearing ?? Math.random() * Math.PI * 2, tier = tierOf(recordOf(store.meta, store.savedPlayer.name).renown);
-    const model = ['interceptor', 'interceptor', 'striker', 'striker', 'warden', 'warden'][tier.i];      // (a better name gets a better fighter)
+    const model = fighterOf(tier);      // (a better name gets a better fighter)
     const x = T[0] - Math.sin(b) * 2200, z = T[2] - Math.cos(b) * 2200, y = Math.max(world.groundAt(x, z, 1e5).h, planet.seaLevel, T[1]) + 1100;
     const sh = { id: 'issued:sky:' + Math.floor(clock.now()), model, name: `${player.given}'s ${model}`, colour: 4 };
     flight = new Flight(world, planet, sh, [x, y, z], b); flight.onGround = false; flight.vtol = false; flight.vel = [Math.sin(b) * 150, 0, Math.cos(b) * 150]; flight.throttle = 0.75; flight.issued = { x: T[0], z: T[2], sky: true };
-    ctrl.mode = 'pilot'; ctrl.pos = [x, y + 2.4, z]; ctrl.vel = [0, 0, 0]; camDist = cam.dist; cam.dist = Math.max(22, flight.L.D * 1.6); cam.pitch = 0.25; cam.yaw = b; aimDir = null; aimSt = {}; joinWar();
+    ctrl.mode = 'pilot'; ctrl.pos = [x, y + 2.4, z]; ctrl.vel = [0, 0, 0]; camDist = cam.dist; cam.dist = cam.cur = Math.max(22, flight.L.D * 1.6); cam.pitch = 0.25; cam.yaw = b; aimDir = null; aimSt = {}; joinWar();
     sortie = new SkySortie(war, { town: T, bearing: b, waves: wavesFor(Z?.level || 0, SKY_WAVES) }); sortie.begin(myCraft);
     run = { area: 'sky', t0: clock.now(), town: over, enemyId: Z?.enemyId ?? null, line: !!Z?.T };
     ui.toast(Z?.T ? `<b>Over ${esc(over)}.</b> Their fighters are coming in from the ${compass(b)}, and gunships for our positions. You and two wingmen: keep them off the line.` : `<b>Sky battle over ${esc(over)}.</b> Raiders are coming in from the ${compass(b)}. You and two wingmen are all that's up: keep them off the town.`, 'bad', 10000);
@@ -3282,19 +3359,22 @@ async function start(fresh) {
     const html = `<b>${head.replace('The town is safe', run?.line ? 'The sky is ours' : 'The town is safe').replace('on the town', run?.line ? 'on the line' : 'on the town')}</b><small>${S.kills} shot down${S.strikes ? ` · ${run?.line ? 'the line' : 'the town'} hit ${S.strikes} time${S.strikes === 1 ? '' : 's'}` : ''}</small>`;
     if (html !== sortieSaid) { sortieHud.innerHTML = html; sortieSaid = html; } sortieHud.classList.remove('hidden');
   }
-  // the end of a run: told as a deed to the family; then what next
-  async function runDone({ area, what, R, pay = 0, title, sub, again, onAgain, home }) {
+  // Every exit, including direct withdrawal, settles the mission once.
+  async function runDone({ area, what, R, pay = 0, title, sub }) {
+    if (exiting || dying) return;
+    exiting = true;
+    pauseDuty();
+    const route = routeAfterRun;
+    routeAfterRun = null;
     const t = clock.now(), fam = recordOf(store.meta, store.savedPlayer.name), D = addDeed(store.meta, { t, who: player.name, area, what, renown: R.total }); store.dirty.meta = true; pay += payOf(R);      // (game/service.js: paid by what was done)
     if (pay) payService(store, pay);
     store.log({ t, type: 'deed', who: player.id, whoName: player.name, area, what, renown: R.total }); await save();
     if (dying) return;
     await threatPasses();
     const told = warSaid.join(' '); if (told) { warLast = told; warSaid = []; awayTally = {}; }
-    let pick = null; await modal(async () => { pick = await ui.debrief({ pay, record: fam, title, sub: sub + (told ? ` · ${told.replace(/<[^>]+>/g, '')}` : ''), parts: R.parts, total: R.total, before: D.before, after: D.after, alive: player.hp > 0, again }); });
-    if (pick === 'again') { if (again === WAR_AGAIN) home?.(); onAgain(); }
-    else if (pick === 'family') { running = false; location.reload(); }
-    else if (store.deployment) await resumeLife();
-    else if (home) home();
+    const action = route || await report({ pay, record:fam, title, sub, parts:R.parts, total:R.total,
+      before:D.before, after:D.after, repeat:recent && recent.id!=='dread' });
+    await afterAction(action);
   }
   function sortieEnd(end) {
     const S = sortie; if (!S || S.ending) return; S.ending = true;
@@ -3303,9 +3383,7 @@ async function start(fresh) {
     if (r.line) for (const q of R.parts) if (q[0] === 'the town kept safe') q[0] = 'the line kept from their gunships';
     const flying = flight?.issued?.sky; if (flying) { leaveWar(); flight = null; cam.dist = camDist; ctrl.mode = 'walk'; }      // (handed back)
     const of = st.waves, what = st.won ? `saw off all ${of} waves ${r.line ? '' : 'of raiders '}over ${r.town}${st.kills ? `, ${st.kills} shot down` : ''}` : `held off ${st.cleared} of ${of} waves over ${r.town}${st.kills ? `, ${st.kills} shot down` : ''}${end === 'ejected' ? ', then was shot down and bailed out' : end === 'crashed' ? ', then crashed' : ''}`;
-    runDone({ area: 'sky', what, R, pay: st.kills * 150 + st.cleared * 100, title: st.won ? (r.line ? 'The sky is ours' : 'The town is safe') : end === 'ejected' ? 'Shot down' : end === 'crashed' ? 'Down in the wreck' : 'Sortie over', sub: `${player.name} · sky battle over ${r.town}`, again: WAR_AGAIN, onAgain: warTable,
-      home: () => { if (!flying) return; const hq = homeTown.pop.buildingByKey.get(homeTown.polity.security), at = hq ? b2w(hq, hq.w / 2, 0, -2) : [homeS.cx, homeS.h, homeS.cz]; ctrl.pos = [at[0], homeS.h + 0.1, at[2]]; ctrl.vel = [0, 0, 0]; ui.toast('You hand the fighter back and a transport brings you home.', '', 6000); } });
-    if (flying) { const hq = homeTown.pop.buildingByKey.get(homeTown.polity.security), at = hq ? b2w(hq, hq.w / 2, 0, -2) : [homeS.cx, homeS.h, homeS.cz]; ctrl.pos = [at[0], homeS.h + 0.1, at[2]]; ctrl.vel = [0, 0, 0]; }
+    runDone({ area: 'sky', what, R, pay: st.kills * 150 + st.cleared * 100, title: st.won ? (r.line ? 'The sky is ours' : 'The town is safe') : end === 'ejected' ? 'Shot down' : end === 'crashed' ? 'Down in the wreck' : 'Sortie over', sub: `${player.name} · sky battle over ${r.town}` });
   }
   // ground battles: onto the line of your nation's war on land (sim/infantry.js, sim/front.js); over when you leave it
   function groundBegin(F0 = null) {
@@ -3318,7 +3396,7 @@ async function start(fresh) {
     const G = groundRun; if (!G) return; groundRun = null; const st = { kills: (player.soldier?.kills || 0) - G.kills0, taken: G.taken, won: !!G.won, lost: !!G.lost }, R = groundRenown(st);
     if (st.won) { R.parts.push(['all three objectives ours', 120]); R.total += 120; }
     warMove(G.enemyId, 'ground', st); player.footDuty = null; store.touchPlayer();
-    runDone({ area: 'ground', what: `${st.won ? 'took the whole line from' : st.lost ? 'was on the line when it broke, against' : 'fought on the line against'} ${G.front}${st.kills ? `: ${st.kills} of theirs put down` : ''}${st.taken ? `, ${st.taken} objective${st.taken === 1 ? '' : 's'} taken` : ''}`, R, title: st.won ? 'The line is ours' : st.lost ? 'The line is lost' : 'Off the line', sub: `${player.name} · the line against ${G.front}`, again: WAR_AGAIN, onAgain: warTable, home: goHome });
+    runDone({ area: 'ground', what: `${st.won ? 'took the whole line from' : st.lost ? 'was on the line when it broke, against' : 'fought on the line against'} ${G.front}${st.kills ? `: ${st.kills} of theirs put down` : ''}${st.taken ? `, ${st.taken} objective${st.taken === 1 ? '' : 's'} taken` : ''}`, R, title: st.won ? 'The line is ours' : st.lost ? 'The line is lost' : 'Off the line', sub: `${player.name} · the line against ${G.front}` });
   }
   // ---- the battle on the line as a battle (sim/battleplan.js): each side's turn to attack, its guns first; your side's orders said as they're given
   let battle = null, battleSaid = '', battleN = 0, battleSyncT = 0;
@@ -3443,7 +3521,6 @@ async function start(fresh) {
     if (html !== battleSaid) { sortieHud.innerHTML = html; battleSaid = html; } sortieHud.classList.remove('hidden'); sortieHud.classList.add('low');
   }
   // ---- the war as a campaign (game/campaign.js): its zones, how you go into one, and what a fight there does to the front
-  const WAR_AGAIN = 'Back to the war table';
   const warFrom = {}, awayToastT = {}; let awayTally = {}; let warSaid = [], warLast = '', threat = null, threatHold = 0;      // (threatHold: none offered before then — they don't come one on another's heels)
   const an = n => (/^[AEIOU]/i.test(n) ? 'An ' : 'A ') + n;
   const myNation = () => townSociety(planet, homeS)?.nation || null, camp = () => campaignOf(store.meta, String(planet.seed));
@@ -3473,20 +3550,13 @@ async function start(fresh) {
     else if (r.turn === 'lost') { planetWar.next = Math.min(planetWar.next, 40); ui.toast(`<b>The line against ${esc(E.name)} has broken.</b> Their dreadnoughts are coming through.`, 'bad', 12000); }
     return r;
   }
-  function goHome() {
-    if (flight || Math.hypot(ctrl.pos[0] - homeS.cx, ctrl.pos[2] - homeS.cz) < 3000) return;
-    const hq = homeTown.pop.buildingByKey.get(homeTown.polity.security), at = hq ? b2w(hq, hq.w / 2, 0, -2) : [homeS.cx, homeS.h, homeS.cz]; ctrl.mode = 'walk'; ctrl.pos = [at[0], homeS.h + 0.1, at[2]]; ctrl.vel = [0, 0, 0];
-    ui.toast(`A transport brings you back to ${esc(homeS.name)}.`, '', 6000);
-  }
   // a town of ours a dreadnought's making for (offered on the table; if you go elsewhere it may burn while you're gone)
   function threatNow() {
     const nat = myNation(); if (!nat) return null;
     const C = planetWar.cur; if (C && C.down == null && !C.far && natById(C.byId)) { const q = planetWar.h.townsNear(C.cx, C.cz, 200).find(t => t.key === C.key); if (q) return { town: q, enemy: natById(C.byId), live: true }; }
     if (hulks.length + hulksPending.length >= 6 || clock.now() < threatHold) return null;      // (the country round here is a graveyard of them already: they've stopped sending them this way)
     if (threat && !planetWar.razed(threat.town)) return threat;
-    const c = planetWar.h.townsNear(homeS.cx, homeS.cz, 12000).filter(q => !planetWar.h.isHome(q) && !planetWar.razed(q) && planetWar.h.nationOf(q) === nat && planetWar.h.enemyOf(nat)).sort((a, b) => Math.hypot(a.cx - homeS.cx, a.cz - homeS.cz) - Math.hypot(b.cx - homeS.cx, b.cz - homeS.cz));
-    if (!c.length || hashStr(Math.floor(clock.now() / 1200), 'threat:' + planet.seed) / 4294967296 > 0.7) return threat = null;
-    return threat = { town: c[Math.floor(hashStr(Math.floor(clock.now() / 1200) + 9, 'threat:' + planet.seed) / 4294967296 * Math.min(3, c.length))], enemy: planetWar.h.enemyOf(nat), live: false };
+    return threat = board.incoming(clock.now(), q=>planetWar.razed(q));
   }
   // one you were told of and left: as often as not it's burnt by the time you're back
   async function threatPasses() {
@@ -3495,36 +3565,82 @@ async function start(fresh) {
     store.patchDelta('razed/' + q.key, S); warMove(T.enemy.id, 'dread', { burnt: true }); warSaid.push(`${an(T.enemy.name)} dreadnought burned <b>${q.name}</b>.`); ruinsT = 0; rebuildBurnt(S).catch(err => console.error('ruins', err));
   }
   function warZones() {
-    const nat = myNation(), now = clock.now(), zones = [], caps = []; if (!nat) return { zones, caps, nat };
-    const T = threatNow();
-    if (T) zones.push({ id: 'dread', kind: 'dread', T, hot: true, name: `Dreadnought over ${T.town.name}`, sub: T.live ? 'Under attack now' : `${T.enemy.name} · inbound`, x: T.town.cx, z: T.town.cz, hold: null,
-      say: `${an(T.enemy.name)} dreadnought is ${T.live ? 'over' : 'making for'} ${T.town.name}, ${(Math.hypot(T.town.cx - homeS.cx, T.town.cz - homeS.cz) / 1000).toFixed(1)} km from home, to burn it to the ground. Shoot out the four heat vents along its flanks and it comes down. Do it before it fires and the town lives. Go elsewhere, and it may be gone when you're back.`,
-      kinds: [{ key: 'air', ...GO_KINDS.air, say: 'Issued a fighter. The town\'s own two go up with you; it has an escort, and guns.', ok: true }, { key: 'foot', ...GO_KINDS.foot, ok: false, why: 'Nothing a rifle can do to it.' }] });
-    for (const F of frontsOf(planet, nat)) { const St = frontOf(camp(), F.b.id, now), land = onLand(F), live = front.F && front.F.b === F.b; if (!live) { const { results } = battleNow(St, now); for (const q of results) warTold(F.b, q, true); } const Bt = St.battle; caps.push({ x: F.b.cx, z: F.b.cz, name: F.b.name });
-      zones.push({ id: 'front:' + F.b.id, kind: 'front', F, name: `The line against ${F.b.name}`, sub: `${F.state === 'war' ? 'War' : 'Border war'} · ${Math.round(St.hold)}% ours · ${holdSay(St.hold)}`, x: F.x, z: F.z, cap: { x: F.b.cx, z: F.b.cz }, hold: St.hold, holdSay: holdSay(St.hold), level: St.level,
-        say: `Where our land meets ${F.b.name}'s, ${Math.round(Math.hypot(F.x - homeS.cx, F.z - homeS.cz) / 1000)} km ${compass(Math.atan2(F.x - homeS.cx, F.z - homeS.cz))} of home. ${battleSay(Bt, now)}. It goes on whether you're there or not; each battle won or lost moves the line. Push it to the top and they're thrown back over the border.`,
-        kinds: [{ key: 'air', ...GO_KINDS.air, say: 'Issued a fighter and sent up into the air battle over the line: their fighters, and their gunships working over our men.', ok: true }, { key: 'foot', ...GO_KINDS.foot, say: 'Set down behind the sandbags with your squad and your fitted gear. Take and hold three objectives on the border.', ok: land, why: 'The line here is over water: nothing to fight for on foot.' }] }); }
+    const list = board.areas(camp(), clock.now(), threatNow(), front.F?.b, (enemy,r) => warTold(enemy,r,true));
     store.dirty.meta = true;
-    zones.push({ id: 'home', kind: 'home', name: `The skies over ${homeS.name}`, sub: 'Raiders', x: homeS.cx, z: homeS.cz, hold: null, say: `Raiders come for ${homeS.name} in waves, gunships among them. Nothing to do with the border: it's your own town, and it pays.`,
-      kinds: [{ key: 'air', ...GO_KINDS.air, say: 'Issued a fighter, with two wingmen: five waves over the town.', ok: true }, { key: 'foot', ...GO_KINDS.foot, ok: false, why: 'They never land.' }] });
-    return { zones, caps, nat };
+    return list;
   }
   function clearDuty() {
     if (tankV) leaveTank();
     if (flight) { leaveWar(); flight = null; }
-    if (infantry.F) { infantry.end(); battle = null; }
+    if (infantry.F) { battleSync(true); infantry.end(); }
+    battle = null; battleSaid = sortieSaid = '';
+    sortieHud.classList.add('hidden');
+    sortie = groundRun = run = null;
     ride = railTrip = railStep = gunPost = bootHold = null;
-    trigger = aimHeld = aimBtn = aimStick = proned = crouched = false;
-    ctrl.mode = 'walk'; ctrl.vel = [0,0,0]; ctrl.stun = 0;
-    cam.dist = cam.cur = 4.2;
+    fieldTools.detach(ctrl);
+    fieldTools.charge = fieldTools.can = null;
+    keys.clear();
+    trigger = wantShot = aimHeld = aimBtn = aimStick = proned = crouched = false;
+    jumpQueued = slideQueued = false;
+    aimK = gunK = bloom = forceHold = crouchK = proneK = 0;
+    ctrl.mode = 'walk'; ctrl.vel = [0,0,0]; ctrl.stun = ctrl.speed = 0;
+    ctrl.slide = ctrl.wall = ctrl.seat = null;
+    ctrl.grounded = ctrl.swimming = ctrl.climbing = false;
+    cam.dist = cam.cur = 4.2; cam.pitch = .22;
+    avatar.revive?.();
+    avatar.setHeld?.(null,true);
     clearDamage(avatar.object);
+    ui.toasts.replaceChildren();
+    document.querySelector('.op-entry')?.remove();
+  }
+  function standDown() {
+    clearDuty();
+    if (store.deployment) store.endDeployment();
+    player = store.player;
+    ctrl.pos = player.pos.slice(); ctrl.facing = cam.yaw = player.facing || 0;
+    kit();
+  }
+  function pauseDuty() {
+    paused = true;
+    keys.clear(); document.exitPointerLock?.();
+    ui.closePanel(); ui.showHud(false);
+    trigger = wantShot = false;
+  }
+  function playDuty() {
+    ui.closePanel(); ui.showHud(true);
+    paused = browsing = exiting = false;
+    requestAnimationFrame(reveal);
+    last = performance.now();
+  }
+  // Only a change of location needs new ground. Keep the old frame under
+  // the chart while the destination is built and the terrain workers catch up.
+  async function readyAtDestination(progress) {
+    const [x,y,z] = flight?.pos || ctrl.pos;
+    const q = settlementNear(planet,x,z);
+    if (q && q !== s && Math.hypot(q.cx-x,q.cz-z) < q.R+500) {
+      progress?.('Entering ' + q.name,.34);
+      enterTown(q === homeS ? homeTown : await towns.ensure(q));
+    }
+    if (!cloudW) {
+      const stop = performance.now()+4500;
+      let peak = 1;
+      do {
+        terrain.update(x,z,18,flight ? Math.max(0,y-altRef) : 0);
+        if (!terrain.pendingWithin(flight ? 2200 : 620)) break;
+        peak = Math.max(peak,terrain.pending);
+        progress?.('Streaming terrain',.48+.46*(1-terrain.pending/peak));
+        await new Promise(requestAnimationFrame);
+      } while (performance.now()<stop);
+    }
+    residents.refresh(clock.now(),ctrl.pos,null);
   }
   async function resumeLife() {
-    if (!store.deployment) return;
-    await save();
-    // Rebuild the save's original ship, vehicle or room using the same
-    // startup path as the LIFE button. A memory-only game stays in this tab.
-    if (params.get('store') !== 'mem') {
+    const returning = !!store.deployment;
+    if (returning) standDown();
+    // Ships and berths need the startup path that restores moving interiors.
+    // A walking character can return in the current renderer.
+    if (params.get('store') !== 'mem' && !flight && !ride && (player.piloting || player.berthed || player.aboard || player.helming)) {
+      await store.flush();
       running = false;
       const dest = new URL(location.href);
       dest.searchParams.delete('auto');
@@ -3532,40 +3648,112 @@ async function start(fresh) {
       location.replace(dest.href);
       return;
     }
-    clearDuty();
-    store.endDeployment();
-    player = store.player;
-    ctrl.pos = player.pos.slice(); ctrl.facing = cam.yaw = player.facing || 0;
-    kit();
-    residents.refresh(clock.now(),ctrl.pos,null);
+    for (const id of fitted(kitOf(store.meta,player.inventory)).weapons) {
+      if (!inventoryOf(player).some(q=>q.id===id)) giveItem(player,id);
+    }
+    store.touchPlayer();
+    if (returning || (!flight && !ride)) await readyAtDestination();
+    playDuty();
   }
   async function changeSoldier() {
     await save();
     clearDuty();
     player = enlist();
   }
-  async function warTable(prepared = false) {
-    if (sortie || groundRun || run || dying) return;
-    const { zones, caps, nat } = warZones();
-    if (!nat) {
-      ui.toast('No war is available here.', 'warn');
-      return resumeLife();
-    }
-    let pick = null;
-    await modal(async () => {
-      pick = await ui.warTable({ nation: nat.name, world: planet.name, zones, caps,
-        home: { x: homeS.cx, z: homeS.cz, name: homeS.name }, last: warLast,
-        recruit: prepared ? player.name : null, life: store.savedPlayer.name });
-      if (pick && !prepared) await changeSoldier();
-    });
-    if (!pick) return resumeLife();
+  async function mapChoice(backLabel) {
+    const { zones,nat } = warZones();
+    if (!nat) { ui.toast('No war is available here.', 'warn'); return null; }
+    return deployment({ planet,home:homeS,nation:nat.name,initial:zones,previous:recent,
+      kit:loadout(store.savedMeta,store.savedPlayer.inventory),backLabel,last:warLast });
+  }
+  async function insert(pick) {
+    pauseDuty();
+    if (exiting || browsing) {
+      clearDuty();
+      player = enlist();
+    } else await changeSoldier();
+    browsing = true;
+    pick.progress?.('Issuing equipment',.15);
+    if (pick.progress) await tick();
     startMission(pick);
+    await readyAtDestination(pick.progress);
+    playDuty();
+    showInsertion(pick);
+  }
+  async function returnArmoury() {
+    pauseDuty();
+    if (!exiting && !browsing) await save();
+    browsing = true;
+    if (store.deployment) standDown();
+    const answer = await openArmoury(()=>mapChoice('Armoury'));
+    if (answer.a === 'restore') {
+      if (!await restoreFlow(true)) return returnArmoury();
+      return;
+    }
+    if (answer.a === 'new') {
+      const dest = new URL(location.href);
+      dest.searchParams.delete('auto');
+      dest.searchParams.set('restartLife','1');
+      running = false;
+      location.replace(dest.href);
+      return;
+    }
+    await bodyReady;
+    if (avatar.rig && !params.has('look') && params.get('body') !== 'bare') {
+      const next = worn(kitOf(store.meta));
+      if (JSON.stringify(next) !== JSON.stringify(LOOK)) {
+        await wear(avatar.object,next);
+        LOOK = next;
+        helm.body = null;
+      }
+    }
+    if (answer.pick) return insert(answer.pick);
+    kit();
+    return resumeLife();
+  }
+  async function afterAction(action) {
+    if (action==='repeat' && recent) {
+      const zone = warZones().zones.find(z=>z.id===recent.id);
+      if (zone?.kinds.some(k=>k.ok && k.key===recent.kind)) return insert({zone,kind:recent.kind});
+      action='again';
+    }
+    if (action==='again') return warTable();
+    if (action==='family') return returnArmoury();
+    return resumeLife();
+  }
+  async function warTable() {
+    if (sortie || groundRun || run || dying) return;
+    const duty = !!store.deployment;
+    pauseDuty();
+    browsing = true;
+    const pick = await mapChoice(duty?'Armoury':'Back to LIFE');
+    if (pick) {
+      if (!duty) browsing = false;
+      return insert(pick);
+    }
+    if (duty) return returnArmoury();
+    playDuty();
+  }
+  function showInsertion(pick) {
+    ui.insertion = null;
+    pick.progress?.('Entering ' + pick.zone.name, 1);
+    // The renderer gets a frame before the map is removed, even on a slow GPU.
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      pick.close?.();
+      if (!store.deployment || browsing || exiting) return;
+      const entry = document.createElement('div');
+      entry.className = 'op-entry';
+      entry.innerHTML = `<small>${esc(player.name)} · ${pick.kind==='foot'?'Infantry':'Fighter'}</small><b>${esc(pick.zone.name)}</b>`;
+      document.body.append(entry);
+      setTimeout(()=>entry.remove(),4000);
+    }));
   }
   function startMission(pick) {
+    recent = { id:pick.zone.id, name:pick.zone.name, kind:pick.kind };
     bootHold = null;
     arm();
     store.dirty.meta = true;
-    ui.toast('Deployed as <b>' + esc(player.name) + '</b>', '', 5000);
+    if (!pick.close) ui.toast('Deployed as <b>' + esc(player.name) + '</b>', '', 5000);
     const Z = pick.zone; if (threat && Z.kind === 'dread') threat.taken = true;
     if (Z.kind === 'home') skyBegin();
     else if (Z.kind === 'dread') dreadBegin(Z.T);
@@ -3575,11 +3763,11 @@ async function start(fresh) {
   // a fighter issued for one job, in the air at (x, y, z) heading b
   function issueFighter(x, y, z, b, to) {
     if (flight) { leaveWar(); flight = null; }
-    const tier = tierOf(recordOf(store.meta, store.savedPlayer.name).renown), model = ['interceptor', 'interceptor', 'striker', 'striker', 'warden', 'warden'][tier.i];
+    const tier = tierOf(recordOf(store.meta, store.savedPlayer.name).renown), model = fighterOf(tier);
     if (issuedShip) { const b0 = placed.get(issuedShip.id); if (b0) { world.removeStructure(b0); placed.delete(issuedShip.id); } dropDelta(shipKey(issuedShip.id)); }
     const sh = issuedShip = { id: 'issued:sky:' + Math.floor(clock.now()), model, name: `${player.given}'s ${model}`, colour: 4, owner: 'you:' + player.id, ownerName: 'you', field: true };
     flight = new Flight(world, planet, sh, [x, y, z], b); flight.onGround = false; flight.vtol = false; flight.vel = [Math.sin(b) * 150, 0, Math.cos(b) * 150]; flight.throttle = 0.75; flight.issued = { x: to[0], z: to[1], sky: true };
-    ctrl.mode = 'pilot'; ctrl.pos = [x, y + 2.4, z]; ctrl.vel = [0, 0, 0]; camDist = cam.dist; cam.dist = Math.max(22, flight.L.D * 1.6); cam.pitch = 0.25; cam.yaw = b; aimDir = null; aimSt = {}; joinWar();
+    ctrl.mode = 'pilot'; ctrl.pos = [x, y + 2.4, z]; ctrl.vel = [0, 0, 0]; camDist = cam.dist; cam.dist = cam.cur = Math.max(22, flight.L.D * 1.6); cam.pitch = 0.25; cam.yaw = b; aimDir = null; aimSt = {}; joinWar();
   }
   // into the air battle over a front (sim/front.js): no waves laid on for you — what's up there is what the two sides have up, and you're one more of ours
   function airJoin(F) {
@@ -3603,7 +3791,7 @@ async function start(fresh) {
     const R = { parts, total: parts.reduce((n, p) => n + p[1], 0) }; warMove(r.enemyId, 'air', { kills: r.kills, strafed: r.strafed });
     if (flying) { const hq = homeTown.pop.buildingByKey.get(homeTown.polity.security), at = hq ? b2w(hq, hq.w / 2, 0, -2) : [homeS.cx, homeS.h, homeS.cz]; ctrl.pos = [at[0], homeS.h + 0.1, at[2]]; ctrl.vel = [0, 0, 0]; }
     runDone({ area: 'sky', what: `flew in the battle over the ${r.front} line${r.kills ? `: ${r.kills} shot down` : ''}${r.sky === 'ours' ? ', and the sky won' : r.sky === 'theirs' ? ', and the sky lost' : ''}${end === 'crashed' ? ', then went down' : ''}`, R, pay: r.kills * 150 + r.guns * 150 + r.strafed * 20,
-      title: r.sky === 'ours' ? 'The sky is ours' : r.sky === 'theirs' ? 'The sky is lost' : r.ground === 'ours' ? 'The battle is won' : r.ground === 'theirs' ? 'The battle is lost' : end === 'crashed' ? 'Shot down' : 'Back from the line', sub: `${player.name} · the air over the ${r.front} line`, again: WAR_AGAIN, onAgain: warTable });
+      title: r.sky === 'ours' ? 'The sky is ours' : r.sky === 'theirs' ? 'The sky is lost' : r.ground === 'ours' ? 'The battle is won' : r.ground === 'theirs' ? 'The battle is lost' : end === 'crashed' ? 'Shot down' : 'Back from the line', sub: `${player.name} · the air over the ${r.front} line` });
   }
   // against a dreadnought: up in a fighter a few kilometres off the town as it comes in
   function dreadBegin(T) {
@@ -3625,7 +3813,7 @@ async function start(fresh) {
     const R = { parts, total: parts.reduce((n, p) => n + p[1], 0) };
     const what = r.down ? `${r.mine ? 'brought down' : 'was up when the town\'s fighters brought down'} a ${r.enemy} dreadnought over ${r.town}${r.saved ? ', and saved the town' : ''}` : `went up against a ${r.enemy} dreadnought over ${r.town}${r.burnt ? ', and saw the town burn' : ''}${end === 'crashed' ? ', and was shot down' : ''}`;
     if (flying) { const hq = homeTown.pop.buildingByKey.get(homeTown.polity.security), at = hq ? b2w(hq, hq.w / 2, 0, -2) : [homeS.cx, homeS.h, homeS.cz]; ctrl.pos = [at[0], homeS.h + 0.1, at[2]]; ctrl.vel = [0, 0, 0]; }
-    runDone({ area: 'sky', what, R, pay: (r.down && r.mine ? 1500 : 0) + r.kills * 150, title: r.down ? (r.saved ? `${r.town} is saved` : 'The dreadnought is down') : r.burnt ? `${r.town} is gone` : end === 'crashed' ? 'Shot down' : 'It got away', sub: `${player.name} · the dreadnought over ${r.town}`, again: WAR_AGAIN, onAgain: warTable });
+    runDone({ area: 'sky', what, R, pay: (r.down && r.mine ? 1500 : 0) + r.kills * 150, title: r.down ? (r.saved ? `${r.town} is saved` : 'The dreadnought is down') : r.burnt ? `${r.town} is gone` : end === 'crashed' ? 'Shot down' : 'It got away', sub: `${player.name} · the dreadnought over ${r.town}` });
   }
   function joinWar() { leaveWar(); myCraft = war.spawn(flight.ship.model, 'player', flight.pos, flight.facing, 0, 'player', flight); }
   function leaveWar() { if (myCraft) war.craft = war.craft.filter(c => c !== myCraft); myCraft = null; }
@@ -3727,10 +3915,27 @@ async function start(fresh) {
     for (;;) {
       const orbit=network && !dying && !passage && !docking && !store.deployment && !flight?.issued && !ride && !tankV && !railTrip
         ? quays.deck?'Station departures':flight?'Local orbit · Flight computer':'Local orbit · Public shuttle' : null;
-      const a = await ui.menu({ orbit, war: dying || orbitalBusy() ? null : sortie || groundRun || run ? 'Pull out: back to the war table' : 'The war table' });
+      const duty = (sortie || groundRun || run) && {
+        place: recent?.name || run?.town || groundRun?.front || s.name, name:player.name,
+        role:groundRun?'Infantry':'Fighter pilot',
+        unit:flight?.ship.model || CATALOGUE[player.weapon]?.name || 'Unarmed'
+      };
+      const available = !dying && !orbitalBusy() && !docking && !passage && !jumping;
+      const a = await ui.menu({ orbit, duty, armoury: available,
+        war: available ? duty ? 'Change area' : 'Deployment map' : null });
       if (a === 'resume') break;
       if (a === 'orbit'){ui.closePanel();ui.showHud(true);paused=false;return orbitalBoard();}
-      if (a === 'war') { ui.closePanel(); ui.showHud(true); paused = false; if (sortie) sortieEnd('home'); else if (groundRun) groundEnd(); else if (run?.area === 'dread') dreadEnd(flight ? 'home' : 'down'); else if (run?.area === 'air') airEnd(flight ? 'home' : 'down'); else warTable(); return; }
+      if (a === 'war' || a === 'armoury' || a === 'report') {
+        holdPanel(ui.current,a);
+        ui.current = null;
+        if (!duty) return a==='armoury' ? returnArmoury() : warTable();
+        routeAfterRun = a==='armoury' ? 'family' : a==='war' ? 'again' : null;
+        if (sortie) sortieEnd('home');
+        else if (groundRun) groundEnd();
+        else if (run?.area === 'dread') dreadEnd(flight ? 'home' : 'down');
+        else if (run?.area === 'air') airEnd(flight ? 'home' : 'down');
+        return;
+      }
       if (a === 'backup') { await save(); download(`orbis-${store.meta.universe}-${new Date().toISOString().slice(0, 10)}.json`, store.exportJSON()); continue; }
       if (a === 'restore') { const ok = await restoreFlow(true); if (ok) return; continue; }
       if (a === 'log') { await ui.log(store.events, planet); continue; }
@@ -3782,19 +3987,31 @@ async function start(fresh) {
     const T = q === homeS ? homeTown : towns.full.get(q.key);
     if (T?.ready) { enterTown(T); ui.toast(`<b>${esc(s.name)}</b> · ${pop.people.length} people`, '', 5000); }
   } });
-  // Deployment can move the player many regions from their starting home.
-  // Stream that ground and reuse the saved-town handoff before showing the HUD.
-  if (params.get('auto') === 'line') {
-    lineStart();
-    if (!cloudW && player.footDuty) {
-      const [x,,z] = ctrl.pos;
+  // Resolve the selected front before generating any terrain tiles. The
+  // survey and world construction run concurrently for an early air launch.
+  if (initialDeployment) {
+    const { pick, pending } = initialDeployment;
+    pick.progress('Locating the front',.65);
+    await pending.complete;
+    store.meta.campaign ??= {};
+    store.meta.campaign[String(planet.seed)] = pending.campaign;
+    for (const [enemy,result] of pending.events) warTold(enemy,result,true);
+    threat = pending.incoming;
+    startMission(pick);
+    initialDeployment = null;
+  } else if (params.get('auto') === 'line') lineStart();
+  if (direct) {
+    if (!cloudW) {
+      const [x,y,z] = flight?.pos || ctrl.pos;
       for (let i=0; i<400; i++) {
-        terrain.update(x,z,40);
-        if (!terrain.pending) break;
-        ui.loading('Approaching the front…',.96);
+        terrain.update(x,z,40,flight ? Math.max(0,y-altRef) : 0);
+        // The visible battlefield comes first. Workers fill distant tiles as play starts.
+        if (ui.insertion ? !terrain.pendingWithin(flight ? 3800 : 1150) : !terrain.pending) break;
+        ui.loading('Streaming deployment area…', .70+.27*Math.min(1,i/40));
         await tick();
       }
     }
+    if (!params.has('syncterrain')) terrain.useWorkers();
   }
   { const [x, , z] = ctrl.pos, q = settlementNear(planet, x, z);     // a game saved in another town starts there
     if (q && q !== homeS && Math.hypot(q.cx - x, q.cz - z) < q.R + 500) { ui.loading(`Building ${q.name}…`, 0.97); enterTown(await towns.ensure(q)); } }
@@ -3862,6 +4079,7 @@ async function start(fresh) {
   function frame(now) {
     if (!running) return;
     requestAnimationFrame(safeFrame);
+    if (browsing || exiting || ui.current?.classList.contains('menu')) { last = now; return; }
     const dt = Math.min(0.05, (now - last) / 1000); last = now;
     if (previewStep >= 0 && !paused && crowd.cast.duels) findPreview();
     const t = clock.now();
@@ -4679,7 +4897,7 @@ async function start(fresh) {
     }
     ui.quiet = !flight && (t - lastShotAt < 12 || performance.now() / 1000 - lastAttack < 8 || !!mayhem?.officers.length || !!(pursuit && pursuit.state !== 'return'));
     const cp = cityPlace(cityView.city, ctrl.pos[0], ctrl.pos[2]);
-    ui.updateHud({ planet, s: (d => d > s.R + 3000 ? { ...s, name: `${Math.round(d / 1000).toLocaleString()} km from ${s.name}` } : s)(surfaceDistance(globeOf(planet), s.cx, s.cz, ctrl.pos[0], ctrl.pos[2])), player, t, located: loc, atWork, cell: holdingCell(planet, s, polity), weather: wx, pos: ctrl.pos, cityAt: cp && { label: cp.label, city: cityView.city.name } });
+    ui.updateHud({ planet, flying:flight?.ship.model, mission:store.deployment && flight ? recent?.name : null, s: (d => d > s.R + 3000 ? { ...s, name: `${Math.round(d / 1000).toLocaleString()} km from ${s.name}` } : s)(surfaceDistance(globeOf(planet), s.cx, s.cz, ctrl.pos[0], ctrl.pos[2])), player, t, located: loc, atWork, cell: holdingCell(planet, s, polity), weather: wx, pos: ctrl.pos, cityAt: cp && { label: cp.label, city: cityView.city.name } });
     if(orbitalBusy()){
       ui.hud.querySelector('.place').textContent=(quays.deck?.p||passage.port).name;
       ui.hud.querySelector('.where .sub').textContent=planet.name+' · '+(passage?'In transit':quays.deck.p.type);
@@ -4773,7 +4991,8 @@ async function start(fresh) {
   setTimeout(() => { window.ORBIS.ready = true; document.title = 'READY'; }, 1500);
   // whatever you're doing, what you're fitted out with is on you (game/service.js): in a life it's in your pack, not in your hands
   { const F = fitted(kitOf(store.meta, player.inventory)); let got = false; for (const id of F.weapons) if (!inventoryOf(player).some(q => q.id === id)) { giveItem(player, id); got = true; } if (got) store.touchPlayer(); }
-  if (AREA === 'war') await warTable(true); else if (AREA === 'sky') skyBegin(); else if (AREA === 'ground') groundBegin();
+  if (ui.insertion) showInsertion(ui.insertion);
+  if (AREA === 'sky') skyBegin(); else if (AREA === 'ground') groundBegin();
 }
 
 function applyShot(kind, g) {
@@ -4849,6 +5068,7 @@ function download(name, text) {
 function restoreFlow(inGame) {
   return new Promise(res => {
     const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.json,application/json';
+    if (inGame) inp.oncancel = () => res(false);
     inp.onchange = async () => {
       const f = inp.files[0]; if (!f) return res(false);
       try { await store.importJSON(await f.text()); location.reload(); res(true); }
