@@ -35,6 +35,16 @@ try {
   const send = (method, params = {}) => new Promise((r, rej) => { const i = ++id, to = setTimeout(async () => { pend.delete(i); const w = await whereStuck().catch(e => String(e)); rej(new Error(`STUCK: no reply from the page in 5 minutes (${method}: ${String(params.expression || '').slice(0, 120)}) — ${w}`)); }, 300000); pend.set(i, x => { clearTimeout(to); r(x); }); ws.send(JSON.stringify({ id: i, method, params })); });
   const ev = async expr => { const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }); if (r.result.exceptionDetails) throw new Error(expr + ' → ' + JSON.stringify(r.result.exceptionDetails).slice(0, 300)); return r.result.result.value; };
   const key = async (code, type) => ev(`dispatchEvent(new KeyboardEvent('${type}', { code: '${code}' })), 1`);
+  // On a slow frame the simulation advances at most 50 ms. Keep keys held
+  // until the action completes, with a real-time limit for failed actions.
+  const until = expr => ev(`new Promise(resolve => {
+    const deadline = performance.now() + 20000;
+    function poll() {
+      if ((${expr}) || performance.now() > deadline) resolve(1);
+      else requestAnimationFrame(poll);
+    }
+    poll();
+  })`);
   const load = async q => {
     await send('Runtime.enable');
     await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/?slot=${slot}&still&${q}` });
@@ -51,7 +61,9 @@ try {
     const d = town.doors.find(d => d.door.kind === 'exterior' && d.b.access === 'residents' && d.b.key !== store.player.home && d.plan.F > 1);
     const ds = doorstep(s, d.b, d.plan);
     ctrl.pos = ds.pos; ctrl.facing = ds.facing; cam.yaw = ds.facing;
-    window.__t = d; return { key: d.b.key, door: d.door.id };
+    const { getPopulation } = await import('./js/gen/population.js');
+    const population = getPopulation(ORBIS.planet, s).people.length;
+    window.__t = d; return { key: d.b.key, door: d.door.id, population };
   })()`);
   await sleep(600);
   await key('KeyE', 'keydown'); await key('KeyE', 'keyup'); await sleep(300);
@@ -59,7 +71,7 @@ try {
   // walk forward into the closed door: must stay outside
   await key('KeyW', 'keydown'); await sleep(1500); await key('KeyW', 'keyup');
   check(!(await ev(`!!ORBIS.world.locate(...ORBIS.ctrl.pos)?.b`)), 'closed door blocks walking in');
-  await key('KeyF', 'keydown'); await sleep(2600); await key('KeyF', 'keyup');
+  await key('KeyF', 'keydown'); await until(`ORBIS.store.getDelta(__t.b.key + '/door:' + __t.door.id)?.broken`); await key('KeyF', 'keyup');
   check(await ev(`!!ORBIS.store.getDelta(__t.b.key + '/door:' + __t.door.id)?.broken`), 'holding F breaks the lock (delta written)');
   check(await ev(`ORBIS.store.events.some(e => e.type === 'forced_entry' && e.building === __t.b.key)`), 'incident logged');
   await sleep(1200);
@@ -149,7 +161,10 @@ try {
       mineOk: mine ? canOpen(O.store, O.planet, P, mine.b, mine.door, t).ok : 'n/a', otherOk: other ? canOpen(O.store, O.planet, P, other.b, other.door, t).ok : 'n/a',
       drawn: O.getAgents().length, witnessesField: Array.isArray(ev?.witnesses) };
   })()`);
-  check(r.people > 150, 'town has residents (' + r.people + ')');
+  // This seed is a smaller frontier settlement. Check the entire population
+  // after both reloads against generation for this world and civic version.
+  check(target0.population > 0 && r.people === target0.population,
+    'town retained its residents (' + r.people + ' of ' + target0.population + ')');
   check(r.parents > 0 && r.parentsReal, 'your parents are real residents (' + r.parents + ')');
   check(r.parentAsleepAtHome === true, 'at 02:30 your parent is asleep in their own home');
   check(r.mineOk === true || r.mineOk === 'n/a', 'your key opens your apartment (' + r.mineOk + ')');
@@ -183,7 +198,7 @@ try {
     check((await ev(`document.querySelector('.hud .job').textContent`)).includes(hired.title), 'HUD shows the job');
     await ev(`(async () => { const O = ORBIS, sh = O.store.player.shift; O.clock.advance(sh.t0 + 120 - O.clock.now()); await new Promise(r => setTimeout(r, 300)); return 1; })()`);
     check(await goInside(hired.b) === hired.b, 'standing inside the workplace');
-    await sleep(3500);
+    await until('ORBIS.store.player.shift?.present >= 2.5');
     const at = await ev(`({ present: ORBIS.store.player.shift.present, hud: document.querySelector('.hud .job').textContent })`);
     check(at.present >= 2 && /on shift/.test(at.hud), `attendance counts while you are there (${at.present.toFixed(1)} s, "${at.hud}")`);
     const c0 = await ev(`ORBIS.store.player.credits`);
@@ -261,7 +276,7 @@ try {
     const FRONT = [[0, -1], [1, 0], [0, 1], [-1, 0]];
     const stand = (b, u) => { const pr = u.pr, F = FRONT[pr.face], cx = (pr.x0 + pr.x1) / 2, cz = (pr.z0 + pr.z1) / 2, dep = F[0] ? pr.x1 - pr.x0 : pr.z1 - pr.z0;
       const at = buildingToWorld(O.s, b, cx + F[0] * (dep / 2 + 0.45), pr.y, cz + F[1] * (dep / 2 + 0.45)), c = buildingToWorld(O.s, b, cx, pr.y, cz);
-      O.ctrl.mode = 'walk'; O.ctrl.pos = at; O.ctrl.vel = [0, 0, 0]; O.ctrl.facing = Math.atan2(c[0] - at[0], c[2] - at[2]); };
+      O.ctrl.mode = 'walk'; O.ctrl.pos = at; O.ctrl.vel = [0, 0, 0]; O.ctrl.facing = O.cam.yaw = Math.atan2(c[0] - at[0], c[2] - at[2]); };
     const out = {};
     const home = O.pop.buildingByKey.get(P.home), us = usablesOf(O.planet, O.s, home);
     const fr = us.find(u => u.pr.kind === 'fridge' && ownership(home, u.room, P).yours) || us.find(u => u.verbs.includes('open') && ownership(home, u.room, P).yours);
@@ -278,8 +293,10 @@ try {
     document.querySelector('.panel.use [data-a=eat]')?.click(); await wait(200); key('Escape'); await wait(200);
     out.ate = P.hunger < 0.8;
     // a bed: lie down, sleep one hour
-    const bed = us.find(u => u.verbs.includes('sleep'));
-    if (bed) { stand(home, bed); await wait(300); const t0 = O.clock.now(), f0 = P.fatigue = 0.7;
+    const bed = us.find(u => u.verbs.includes('sleep') && u.seats.length && ownership(home, u.room, P).yours);
+    if (bed) { stand(home, bed); await wait(300);
+      out.bedTarget = O.use.usableAhead()?.u.pr.kind;
+      const t0 = O.clock.now(), f0 = P.fatigue = 0.7;
       key('KeyE'); await wait(300); key('Digit1'); await wait(300);
       out.slept = Math.round((O.clock.now() - t0) / (O.planet.dayLength / 24) * 10) / 10; out.lying = O.ctrl.mode === 'seat' && O.ctrl.seat.pose === 'lie'; out.rested = P.fatigue < f0;
       dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW' })); await wait(200); dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW' })); out.up = O.ctrl.mode === 'walk'; }
@@ -416,9 +433,15 @@ try {
     let a = null; for (let k = 0; k < 40 && !a; k++) { a = O.getAgents().find(x => !x.bKey && x.pose !== 'lie' && !String(x.id).startsWith('tr:') && !(x.person.job && O.pop.jobById.get(x.person.job).security)); if (!a) { O.clock.advance(O.planet.dayLength / 48); await wait(300); } }
     if (!a) return { none: true };
     O.ctrl.mode = 'walk'; O.store.player.weapon = null;
-    const go = () => { O.ctrl.pos = [a.pos[0] - Math.sin(a.facing) * 1.0, a.pos[1], a.pos[2] - Math.cos(a.facing) * 1.0]; O.ctrl.facing = a.facing; };
+    const go = () => {
+      a = O.getAgents().find(x => x.id === a.id) || a;
+      O.ctrl.pos = [a.pos[0] + Math.sin(a.facing) * .72, a.pos[1], a.pos[2] + Math.cos(a.facing) * .72];
+      O.ctrl.vel = [0, 0, 0]; O.ctrl.facing = O.cam.yaw = a.facing + Math.PI;
+    };
     go(); await wait(300);
-    const e0 = O.store.events.length; go(); O.attack(); await wait(200);
+    const e0 = O.store.events.length; go(); O.attack();
+    // Melee only registers when the animated hand reaches the other actor.
+    for (let i = 0; i < 60 && !O.store.events.slice(e0).some(e => e.type === 'assault'); i++) await wait(100);
     return { hurt: O.store.getDelta('hurt/' + a.person.id)?.hp, assault: O.store.events.slice(e0).some(e => e.type === 'assault') }; })()`);
   check(cb.hurt < 100 && cb.assault, `punched someone: ${Math.round(cb.hurt)}% health, an assault is on record`);
   const gs = await ev(`(async () => { const O = ORBIS, P = O.store.player, wait = ms => new Promise(r => setTimeout(r, ms)); const a = O.getAgents().find(x => !x.bKey && x.pose !== 'lie' && !String(x.id).startsWith('tr:')); if (!a) return { none: true };
@@ -488,15 +511,23 @@ try {
   const hit = await ev(`(async () => {
     const O = ORBIS, P = O.store.player, wait = ms => new Promise(r => setTimeout(r, ms)), T = await import('./js/gen/traffic.js');
     P.hp = 100; P.wounds = 0; P.custody = null; O.ctrl.mode = 'walk'; O.ctrl.stun = 0;
-    // stand in the road, in the path of the nearest car in town
-    // step out right in front of a moving car: too close for it to stop
-    let v = null; for (let i = 0; i < 80 && !v; i++) { v = T.trafficNear(O.planet, O.s, O.clock.now(), O.s.cx, O.s.cz, 1e5).find(q => !q.parked && !q.id.includes('|') && Math.hypot(q.pos[0] - O.s.cx, q.pos[2] - O.s.cz) < 400); if (!v) { O.clock.advance(30); await wait(100); } }
-    if (!v) return { none: true };
-    const fut = T.trafficNear(O.planet, O.s, O.clock.now() + 0.3, O.s.cx, O.s.cz, 1e5).find(q => q.id === v.id); O.ctrl.pos = fut.pos.slice(); O.ctrl.vel = [0, 0, 0];
+    // Take the same delays and braking into account as the visible traffic.
+    // A driver waiting at the lights can be far behind the unloaded route.
+    const life = O.cityTraffic.life;
+    const traffic = t => T.trafficNear(O.planet, O.s, t, O.s.cx, O.s.cz, 420, life.delayOf);
+    let v, fut;
+    for (let i = 0; i < 80 && !fut; i++) {
+      const now = O.clock.now();
+      v = traffic(now).find(q => !q.parked && !q.id.includes('|') && !O.trafficGone.has(q.id) && q.speed * life.rateOf(q.id) > 6);
+      if (v) fut = traffic(now + .3 * life.rateOf(v.id)).find(q => q.id === v.id && !q.parked);
+      if (!fut) { O.clock.advance(30); await wait(100); }
+    }
+    if (!fut) return { none: true };
+    O.ctrl.pos = fut.pos.slice(); O.ctrl.vel = [0, 0, 0];
     const p0 = O.ctrl.pos.slice(); let hurt = false; for (let i = 0; i < 60 && !hurt; i++) { await wait(50); hurt = P.hp < 100; }
     const stun = O.ctrl.stun; await wait(500); const thrown = Math.hypot(O.ctrl.pos[0] - p0[0], O.ctrl.pos[2] - p0[2]); await wait(300);
     return { hp: Math.round(P.hp), thrown: Math.round(thrown * 10) / 10, stunned: stun > 0, type: v.type, toast: [...document.querySelectorAll('.toast')].map(e => e.textContent).find(x => /hit/.test(x)) || '' }; })()`);
-  check(hit.none || (hit.hp < 100 && hit.thrown > 0.5 && hit.stunned), `stood in front of a ${hit.type}: knocked over and thrown ${hit.thrown} m, ${hit.hp}% health — "${String(hit.toast).slice(0, 50)}"`);
+  check(!hit.none && hit.hp < 100 && hit.thrown > 0.5 && hit.stunned, `stood in front of a ${hit.type}: knocked over and thrown ${hit.thrown} m, ${hit.hp}% health — "${String(hit.toast).slice(0, 50)}"`);
   console.log('[sandbox]');
   const sb = await ev(`(async () => {
     const O = ORBIS, P = O.store.player, c = O.city, wait = ms => new Promise(r => setTimeout(r, ms)), key = (k, up = true) => { dispatchEvent(new KeyboardEvent('keydown', { code: k })); if (up) dispatchEvent(new KeyboardEvent('keyup', { code: k })); }, FL = await import('./js/gen/cityfleet.js'), G = await import('./js/gen/city.js'), V = await import('./js/gen/vehicles.js'), out = {};

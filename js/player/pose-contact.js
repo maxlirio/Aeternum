@@ -16,7 +16,20 @@ function volumes(actor) {
 export function poseContact(prop, hands) {
   const line = new THREE.Line3(), center = new THREE.Vector3(), nearest = new THREE.Vector3();
   const tip = prop?.userData.meta?.tip;
-  const points = Array.from({ length: tip ? 8 : hands.length }, () => new THREE.Vector3());
+  // A closed fist leads with the knuckles. Sweep both ends of each
+  // proximal phalanx so a fast jab can make contact between frames.
+  const contacts = [];
+  if (!tip) for (const hand of hands) {
+    if (!hand) continue;
+    const start = contacts.length;
+    if (!prop) for (const finger of ['index', 'middle', 'ring', 'pinky']) {
+      const joint = hand.getObjectByName(finger + '_01_' + hand.name.slice(-1));
+      if (joint) contacts.push({ joint, radius: .026 });
+      if (joint?.children[0]) contacts.push({ joint: joint.children[0], radius: .022 });
+    }
+    if (contacts.length === start) contacts.push({ joint: hand, radius: .092 });
+  }
+  const points = Array.from({ length: tip ? 8 : contacts.length }, () => new THREE.Vector3());
   const before = points.map(p => p.clone());
   let initialized = false;
   return actor => {
@@ -25,7 +38,7 @@ export function poseContact(prop, hands) {
       hands[0].getWorldPosition(line.start);
       prop.localToWorld(line.end.fromArray(tip));
       points.forEach((point, i) => line.at(i / (points.length - 1), point));
-    } else hands.forEach((hand, i) => hand.getWorldPosition(points[i]));
+    } else contacts.forEach(({ joint }, i) => joint.getWorldPosition(points[i]));
     let distance = Infinity, contact;
     for (const { bone, radius } of volumes(actor)) {
       bone.getWorldPosition(center);
@@ -34,7 +47,7 @@ export function poseContact(prop, hands) {
         const travel = q.distanceToSquared(p);
         if (!initialized || travel < 1e-8 || travel > 1.44) nearest.copy(p);
         else line.set(q, p).closestPointToPoint(center, true, nearest);
-        const gap=nearest.distanceTo(center)-radius;
+        const gap = nearest.distanceTo(center) - radius - (tip ? .06 : contacts[i].radius);
         if(gap<distance){
           distance=gap;
           const dir=center.clone().sub(nearest).normalize();
@@ -44,6 +57,6 @@ export function poseContact(prop, hands) {
     }
     for (let i = 0; i < points.length; i++) before[i].copy(points[i]);
     initialized = true;
-    return distance < (tip ? 0.06 : 0.092) ? contact : false;
+    return distance < 0 ? contact : false;
   };
 }

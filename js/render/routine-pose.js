@@ -1,3 +1,4 @@
+import { handPose } from '../player/hand-pose.js';
 import * as T from 'three';
 import { solveLimb } from '../player/limbik.js';
 import { hashStr } from '../core/hash.js';
@@ -37,6 +38,7 @@ function drink(actor) {
 export function workingPose(actor) {
   const bone = (name) => actor.getObjectByName(name);
   const hip = bone('pelvis'),
+    waist = bone('spine_01'),
     head = bone('head'),
     chest = bone('spine_03');
   const sides = ['r', 'l'].map((tag, i) => {
@@ -46,9 +48,7 @@ export function workingPose(actor) {
       leg: ['thigh', 'calf', 'foot'].map(get),
       arm: ['upperarm', 'lowerarm', 'hand'].map(get),
       knuckle: get('middle_01'),
-      fingers: ['index', 'middle', 'ring', 'pinky']
-        .map((n) => [get(n + '_01'), get(n + '_02'), get(n + '_03')])
-        .filter((f) => f.every(Boolean)),
+      hand: handPose(get('hand')),
     };
   });
   const gear = [];
@@ -72,7 +72,7 @@ export function workingPose(actor) {
     o.position.y = y;
     carton.add(o);
   }
-  const fingers = sides.flatMap((s) => s.fingers.flat().map((n) => [n, n.quaternion.clone()]));
+  const fingers = sides.flatMap((s) => s.hand.bones.map((n) => [n, n.quaternion.clone()]));
   // Restore only the pose that the previous task overrode. The mixer can
   // skip unchanged tracks, including a fist held closed throughout a bout.
   let restoreFingers = false;
@@ -86,9 +86,12 @@ export function workingPose(actor) {
   };
   const apply = (a) => {
     const kind = a.task;
-    if (!kind || a.clip || a.duel || a.dialogue || a.activity === 'running from gunfire') return;
+    const boxing = a.duel?.boxing || a.clip?.box;
+    if (!boxing && (a.clip || a.duel)) return;
     for (const [b, rot] of fingers) rot.copy(b.quaternion);
     restoreFingers = true;
+    for (const side of sides) side.hand.pose(boxing ? 'fist' : 'rest');
+    if (boxing || !kind || a.dialogue || a.activity === 'running from gunfire') return;
     for (const [m, v] of gear)
       m.visible = v && (kind === 'passenger' || (!m.name.startsWith('Pack') && kind !== 'bed'));
     const t = a.elapsed || 0,
@@ -107,13 +110,14 @@ export function workingPose(actor) {
       const { s, arm } = limb;
       solveLimb(...arm, goal, pt(s * 0.41, high ? 1.22 : 0.7, high ? -0.19 : -0.15));
     };
-    const grasp = (limb) => {
-      const { arm, s, knuckle, fingers } = limb;
-      aim(arm[2], knuckle, vec(-s * 0.13, 0.13, 1));
-      for (const [i, f] of fingers.entries()) {
-        aim(f[0], f[1], vec(-s * 0.49, 0, 1));
-        aim(f[1], f[2], vec(-s, 0, -0.13));
-      }
+    const grasp = (limb, shape = 'carton', tilt = 0) => {
+      const c = Math.cos(tilt), s = Math.sin(tilt);
+      limb.hand.orient(vec(0, -s, c), vec(0, c, s));
+      limb.hand.pose(shape);
+    };
+    const keys = (limb, beat, active = 1) => {
+      limb.hand.orient(vec(-limb.s * .08, -.22, 1), vec(-limb.s, 0, 0));
+      limb.hand.pose('keys', 'tap', i => active * Math.max(0, Math.sin(beat + i * 4.19)));
     };
     const legs = (side, x, y, z, kneeY, kneeZ) => {
       const foot = side.leg[2],
@@ -167,12 +171,7 @@ export function workingPose(actor) {
           0.435 + 0.014 * Math.cos(tap * 0.31),
         );
         arm(limb, wrist);
-        aim(limb.arm[2], limb.knuckle, vec(-s * 0.06, -0.24, 1));
-        for (const [i, f] of limb.fingers.entries()) {
-          const key = active * Math.max(0, Math.sin(tap + i * 4.19));
-          aim(f[0], f[1], vec(0.03 * s, -0.19 - key * 0.52, 1));
-          aim(f[1], f[2], vec(0.05 * s, -0.63 - key * 0.63, 1));
-        }
+        keys(limb, tap, active);
       }
       return;
     }
@@ -211,7 +210,42 @@ export function workingPose(actor) {
         const y=(garden?1.19:kind==='maintain'?1.25:1.07)+.33*high+.047*tap;
         const z=reach+.043*Math.sin(time*2.36+s)+.063*high;
         arm(limb,pt(s*.149+.055*tap,y,z));
-        aim(limb.arm[2],limb.knuckle,vec(-s*.32,high*.22-.25,1));
+        if (desk) keys(limb, time * 4.12 + s * 1.64);
+        else aim(limb.arm[2],limb.knuckle,vec(-s*.32,high*.22-.25,1));
+      }
+      return;
+    }
+    if(kind==='caucus' || kind==='ledger'){
+      // One speaker at a time. Rest the other hand, extend the fingers
+      // along the gesture and return the hand to the side between beats.
+      const typing=kind==='ledger';
+      const speak=a.exchange?.gesture||0;
+      head.rotateY(.12*Math.sin(time*.78));
+      if(typing) {
+        // Lean into the console from the waist so the forearms can bend
+        // in front of the ribs while both hands stay on the keys.
+        waist.rotateY(.08);
+        waist.rotateX(-.19);
+        chest.rotateX(.07);
+        head.rotateX(.08+.06*Math.sin(time*.64));
+      }
+      for(const limb of sides){
+        const {s}=limb, reach=typing?1:s>0?speak:.14*speak;
+        const tap=typing?Math.sin(time*7+s*1.4):0;
+        // Rest beside this resident's hip. The console stays in world space.
+        const wrist=typing?pt(s*.109+.026*Math.sin(time*1.67+s),1.111+.017*tap,.385):
+          pt(s*(.21+.051*Math.cos(time)),1.2+.082*Math.sin(time*2.4),.417);
+        if(typing)solveLimb(...limb.arm,wrist,pt(s*.59,1.03,-.1));
+        else {
+          const rest=pt(s*.27*actor.scale.x,.896*actor.scale.y,.029+.048*Math.sin(time*1.14+s));
+          arm(limb,rest.lerp(wrist,reach));
+        }
+        if (typing) keys(limb, time * 7 + s * 1.4);
+        else {
+          limb.hand.orient(vec(-s * .13, -1 + 1.14 * reach, .12 + .88 * reach),
+            vec(s * .65 * reach, reach, 1 - reach));
+          limb.hand.pose('rest', 'speak', reach);
+        }
       }
       return;
     }
@@ -244,7 +278,7 @@ export function workingPose(actor) {
       arm(sides[0], pt(-0.214, 1.05, 0.23));
       grasp(sides[0]);
       carton.visible = true;
-      locate(carton, world(sides[0].arm[2]).add(vec(0.061, 0.006, 0.074)));
+      locate(carton, world(sides[0].arm[2]).add(vec(0.078, 0.006, 0.066)));
       return;
     }
     if (kind === 'fridge') {
@@ -266,7 +300,7 @@ export function workingPose(actor) {
       if (t > 2.77) {
         grasp(sides[0]);
         carton.visible = true;
-        locate(carton, world(sides[0].arm[2]).add(vec(0.061, 0.006, 0.074)));
+        locate(carton, world(sides[0].arm[2]).add(vec(0.078, 0.006, 0.066)));
       }
       return;
     }
@@ -286,15 +320,19 @@ export function workingPose(actor) {
     const target = pt(0.227 - 0.114 * sip, 1.06 + 0.429 * sip + 0.024 * Math.sin(time * 3), 0.31 - 0.147 * sip);
     if (pour) target.lerp(pt(0, 1.022, 0.422), pick);
     const hand = sides[1];
-    const goal = target.clone().add(vec(hand.s * 0.076, -0.012, -0.066));
+    const tilt = -.65 * sip;
+    const along = .066 * Math.cos(tilt) + .012 * Math.sin(tilt);
+    const height = .012 * Math.cos(tilt) - .066 * Math.sin(tilt);
+    const offset = vec(-hand.s * .076, height, along);
+    const goal = target.clone().sub(offset);
     if (pour && t < 4.1)
       goal.lerp(pt(0.21 + 0.085 * button, 0.94 + 0.266 * button, 0.079 + 0.33 * button), 1 - pick);
     arm(hand, goal);
-    if (holding) grasp(hand);
+    if (holding) grasp(hand, 'cup', tilt);
     cup.visible = holding || t > 0.95;
-    const c = holding ? world(hand.arm[2]).add(vec(-hand.s * 0.076, 0.012, 0.066)) : pt(0, 1.022, 0.422);
+    const c = holding ? world(hand.arm[2]).add(offset) : pt(0, 1.022, 0.422);
     locate(cup, c);
-    cup.rotation.x = -0.65 * sip;
+    cup.rotation.x = tilt;
     if (sip) head.rotateX(-0.1 * sip);
   };
   return { apply, reset };

@@ -1,3 +1,4 @@
+import { handPose, fitThumbs, softenGrip } from './hand-pose.js';
 // You, as the ADVENTURER body (assets/adventurer.glb, packed from ~/Developer/ADVENTURER by tools/pack-adventurer.mjs):
 // the same interface as the placeholder (player/avatar.js createPlaceholderAvatar), so the game swaps one for the other
 // once it has loaded. Walking and running are the body's own recorded clips, blended by speed and kept in step with
@@ -6,6 +7,7 @@
 import { muzzlePlume, flashAt } from '../render/muzzle.js';
 import { recoilMotion } from '../game/weapon-feel.js';
 import {soldierMotion} from './soldier-motion.js';
+import { bladePose, dropBlade } from './blade-pose.js';
 import {firearmPose} from './firearm-pose.js';
 import { Climber } from './climber.js';
 import { advanceAction } from '../sim/performance.js';
@@ -37,6 +39,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
   let motionTime = 0, sightLean = 0;
   const [g] = await Promise.all([pack || new GLTFLoader().loadAsync(url), loadMixamo().catch(e => console.warn('recorded clips', e)), gripsReady()]), root = g.scene, by = {};
   if (look || root.getObjectByName('Helm')) try { await wear(root, look || {}); } catch (e) { console.warn('outfit', e); }
+  else root.traverse(fitThumbs);
   for (const id of ['sprint', 'rifle_walk', 'rifle_run', 'rifle_strafe_l', 'rifle_strafe_r', 'rifle_back', 'strafe_l', 'strafe_r', 'rifle_aim', 'rifle_fire', 'rifle_draw', 'bayonet', 'slash', 'hook', 'grenade', 'hit_a', 'hit_b', 'punched', 'land_hard', 'jump_down', 'get_up', 'dazed', 'death_front', 'death_back', 'dying', 'prone_fire', 'fight_a', 'fight_b', 'nade_stand', 'nade_crouch', 'jump_run', 'jump_up', 'fall']) { const c = clipFor(id); if (c && !g.animations.some(a => a.name === id)) g.animations.push(c); }      // (the recorded takes: player/mixamo.js)
   root.traverse(o => { if (o.name && !by[o.name]) by[o.name] = o; if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false; } });
   root.traverse(o => { if (o.isBone) o.userData.q0 = o.quaternion.clone(); });
@@ -56,6 +59,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     arms: { l: [by.upperarm_l, by.lowerarm_l, by.hand_l], r: [by.upperarm_r, by.lowerarm_r, by.hand_r] }, legs: { l: [by.thigh_l, by.calf_l, by.foot_l], r: [by.thigh_r, by.calf_r, by.foot_r] },
     toe: { l: by.ball_l, r: by.ball_r } });
   rig.handBones = {}; for (const s of ['l', 'r']) rig.handBones[s] = { hand: by['hand_' + s], index: fing('index', s), middle: fing('middle', s), ring: fing('ring', s), pinky: fing('pinky', s), thumb: fing('thumb', s) };
+  const freeHands = [handPose(by.hand_r), handPose(by.hand_l)];
   const flesh = skinned.filter(m => /body|glove/i.test(m.name)); rig.hands = { l: captureHand(rig, 'l', flesh), r: captureHand(rig, 'r', flesh) };      // (in gloves, the glove is the surface that grips)
   // the clips, and how fast each one walks (the planted foot's travel against the hips, over a cycle)
   const mixer = new THREE.AnimationMixer(root), clip = n => g.animations.find(a => a.name === n), act = {};
@@ -114,8 +118,9 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
   function gesture(take, notify) {
     if (!take) return false;
     take.swing = true;
+    take.end = take.to;
     const boxing = take.id.startsWith('box_');
-    const time = boxing ? .36 : accent(take);
+    const time = boxing ? .36 : fitBlade ? take.from + .5 * (take.to - take.from) : accent(take);
     take.rate = Math.max(take.rate, Math.min(2.2, (time - take.from) / 0.45));
     if (notify?.model) {
       take.touch = boxing ? poseContact(null,[take.id === 'box_jab' ? by.hand_l : by.hand_r])
@@ -183,7 +188,10 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
   const FIGHT = { sword: { idle: 'sword_idle', blows: ['mx_stable_sword_inward_slash_sw', 'cut_lunge_sw', 'cut_double_sw', 'cut_combo_sw'] }, knife: { idle: 'knife_ready', blows: ['knife_stab', 'kv_stab_kn'] },
     great: { idle: 'sword_guard_r', blows: ['cut_a_g', 'cut_b_g', 'cut_c_g'], two: true, hilt: true }, pole: { idle: 'kv_pole_thrust', still: true, blows: ['kv_pole_thrust'], two: true } };
   const fightOf = id => { const A = ARMS[id]; if (!A || A.ranged) return null; const k = A.form === 'lance' ? 'pole' : A.two ? 'great' : A.form === 'blade' && A.reach < 1.75 ? 'knife' : 'sword', F = FIGHT[k];
-    const blows = F.blows.filter(n => clip(n)); return blows.length && clip(F.idle) ? { ...F, kind: k, blows } : null; };
+    // Both body packs include the standing cuts. Only some packs include
+    // the travelling one-handed takes, whose root spins away from the target.
+    const useBlade = A.form === 'blade' && k !== 'knife' && FIGHT.great.blows.every(n => clip(n));
+    const blows = (useBlade ? FIGHT.great : F).blows.filter(n => clip(n)); return blows.length && clip(F.idle) ? { ...F, kind: k, blows, useBlade } : null; };
   // the left hand onto its stored grip on what the right hand holds (a greatsword's hilt, a hammer's haft): its socket where the thing wants it, the arm after it
   const leftOn = k => { const gun = held.children[0], S = by.socket_hand_l; if (!gun || !stored.l || !S || !by.upperarm_l) return; root.updateMatrixWorld(true);
     const gq = gun.getWorldQuaternion(new THREE.Quaternion()), gp = gun.getWorldPosition(new THREE.Vector3()), oq = new THREE.Quaternion().fromArray(stored.l.q), op = new THREE.Vector3().fromArray(stored.l.p);
@@ -191,7 +199,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     const shL = by.upperarm_l.getWorldPosition(new THREE.Vector3()), fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(root.getWorldQuaternion(new THREE.Quaternion())), left = new THREE.Vector3(fwd.z, 0, -fwd.x);
     solveLimb(by.upperarm_l, by.lowerarm_l, by.hand_l, wl, shL.clone().addScaledVector(UP, -0.8).addScaledVector(left, 0.35).addScaledVector(fwd, 0.1));
     const q0 = by.hand_l.getWorldQuaternion(new THREE.Quaternion()); setWorldQuat(by.hand_l, q0.slerp(hqW, k)); };
-  let fight = null, blowN = 0, fightUp = null, graspTime = 0;
+  let fitBlade = null, fallingBlade = null, fight = null, blowN = 0, fightUp = null, graspTime = 0;
   // the thing in the hand: as its stored grip has it; or (laid) square in the hand with its grip point there, for when it's laid along the line between the two hands
   const seatOffset = new THREE.Vector3(), neutral = new THREE.Quaternion();
   const seat = weight => {
@@ -207,7 +215,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
   const dirGaits = { back: act.rifle_back, l: act.strafe_l, r: act.strafe_r }; for (const A of Object.values(dirGaits)) if (A) { A.play(); A.weight = 0; A.timeScale = 0; }
   let dirPh = phase, guardUp = null; setTimeout(() => { guardUp = upperOf('strafe_l'); if (guardUp) guardUp.timeScale = 0; }, 0);
   const setGait = (speed, dt) => {      // the two clips either side of this speed, in step with it; going backwards with a long gun, or sideways with your fists up, their own clips
-    const back = (long || guard) && speed > 0.35 && Math.cos(moveAng) < -0.55 ? 1 : 0, sideways = (pack?.field || guard && !ranged) && speed > 0.35 && Math.abs(Math.sin(moveAng)) > 0.75 ? (Math.sin(moveAng) > 0 ? 'l' : 'r') : null;
+    const back = (long || guard || fitBlade) && speed > 0.35 && Math.cos(moveAng) < -0.55 ? 1 : 0, sideways = (pack?.field || fitBlade || guard && !ranged) && speed > 0.35 && Math.abs(Math.sin(moveAng)) > 0.75 ? (Math.sin(moveAng) > 0 ? 'l' : 'r') : null;
     const D = back ? dirGaits.back : sideways ? dirGaits[sideways] : null;
     for (const [k, A] of Object.entries(dirGaits)) if (A) { const w = A === D ? 1 : 0; A.weight += (w - A.weight) * Math.min(1, dt * 10); }
     // backing off with your fists up: the walk back's legs, the boxer's guard above them
@@ -348,7 +356,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
   const resetBones = () => { for (const [bone, q] of sampledPose) bone.quaternion.copy(q); if (sampledHips) by.pelvis.position.copy(sampledHips); };
   const api = {
     object: root, rig, isPlaceholder: false,
-    streetClips: g.animations.filter(clip => /^(idle|walk|box_jab|box_cross|td_fight_[ab]|td_osoto_(a|b|up))$/.test(clip.name)),
+    streetClips: g.animations.filter(clip => /^(idle|walk|box_jab|box_cross|td_fight_a)$/.test(clip.name)),
     // world hooks for the hands: what to probe, and how to get from render space back to the world
     setWorld(probe, fromRender, toRender) { rig.probe = probe; rig.fromRender = fromRender; if (probe && toRender) Climber.feel = feeler(probe, toRender, fromRender); },      // (toRender: and the climber plans on what's really there)
     // the ground and the walls, for the takes to stop against (player/contact.js): { floor(x, y, z), solid(x, y, z) } in render space
@@ -401,7 +409,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
         return;
       }
       for (const take of takes) if (take.swing) take.out = true;
-      recoil.reset(); shotAge=Infinity; firing=0; kick=0; heldId = id; held.clear(); plume=null; graspTime = 0; fight = id && id !== 'fists' ? fightOf(id) : null; blowN = 0;
+      recoil.reset(); shotAge=Infinity; firing=0; kick=0; heldId = id; held.clear(); plume=null; graspTime = 0; fitBlade = null; fight = id && id !== 'fists' ? fightOf(id) : null; blowN = 0;
       if (!preview && !pack?.field && W?.ranged && W.two && !(was?.ranged && was.two) && clip('rifle_draw')) play('rifle_draw', { from: 0.5, to: 3.1, rate: 1.9, upper: true });      // (and one taken up: off the back, into the hands)
       long = !!(W && W.ranged && W.two);
       const idleWas = aimIdle, stance = n => fight.still ? (act[n + ':held'] ||= mixer.clipAction(clip(n).clone())) : act[n];      // (a stance that's one held frame of a take has an action of its own: the take itself is played over it)
@@ -411,7 +419,9 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       if (id && this.planet && W && id !== 'fists') { const gun = armObject(this.planet, id), adv = gun.userData.meta?.adv; held.add(gun);
         if (W.ranged && !W.launcher) { plume=muzzlePlume(W.energy); held.add(plume); }
         // a make with stored grips lies in the hand as its grip has it; one without, by its grip point in the middle of the palm
-        if (adv) { stored.r = gripOf(adv, 'r'); stored.l = gripOf(supportPattern(adv), 'l'); if (stored.r) { gun.position.fromArray(stored.r.p); gun.quaternion.fromArray(stored.r.q); } else gun.position.fromArray(gun.userData.meta.grip).multiplyScalar(-1); } }
+        if (adv) { stored.r = softenGrip(gripOf(adv, 'r'), 'r', by); stored.l = softenGrip(gripOf(supportPattern(adv), 'l'), 'l', by); if (stored.r) { gun.position.fromArray(stored.r.p); gun.quaternion.fromArray(stored.r.q); } else gun.position.fromArray(gun.userData.meta.grip).multiplyScalar(-1); }
+        if (adv && fight?.useBlade) fitBlade = bladePose(root, by, gun, stored);
+      }
     },
     // k 0..1 how far the gun's up; pitch the camera's (+ looking down)
     aimGun(k, pitch) { gunTarget = motion ? motion.lift(k) : k; gunPitch = pitch; },
@@ -454,7 +464,14 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     // knocked over: up off the ground over `sec` seconds
     knockedDown(sec = 3) { const I = infoOf('get_up'); if (!I) return; play('get_up', { from: 1.6, to: 6.6, rate: Math.max(1, Math.min(3.2, 5 / sec)), still: true }); },
     // killed: the way the shot (or whatever it was) took you; held there
-    die(kind = 'dying') { for (const T of takes) T.out = true; play(kind, { hold: true, rate: kind === 'dying' ? 1.4 : 1 }); },
+    die(kind = 'dying', terrain = contactQ) {
+      if (fitBlade && held.children[0]) {
+        fallingBlade = dropBlade(root, held.children[0], terrain);
+        fitBlade = fight = stored.r = stored.l = null;
+      }
+      for (const T of takes) T.out = true;
+      play(kind, { hold: true, rate: kind === 'dying' ? 1.4 : 1 });
+    },
     revive() { for (const T of takes) T.out = true; },
     // a grenade lobbed; a round taken in the chest (a jolt, not the whole clip: you keep fighting)
     // → how long till it leaves the hand (s), so the game can let it go then
@@ -574,7 +591,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       if (!fitted && stored.r && !pose && !climb && ranged && !long && !busy) squareHand();
       // carried: moving, or in the air, with nothing else being done with it (a blow, a reload, the gun up to the eye)
       { const kind = carryKind(), mv = flying || kind === 'great' || kind === 'haft' ? 1 : Math.max(0, Math.min(1, (speed - 0.3) / 0.6)),      /* (a hammer or a great blade is held in both hands standing too) */ want = kind && !pose && !climb && !busy && !acting && !prone ? mv * (ranged ? 1 - Math.min(1, gunUp * 1.5) : 1) : 0;
-        carryK += (want - carryK) * Math.min(1, dt * 8); runK += ((flying || speed > 2.6 ? 1 : 0) - runK) * Math.min(1, dt * 5); airK += ((flying && !grounded ? 1 : 0) - airK) * Math.min(1, dt * 6); if (kind && !fitted) carry(kind, carryK, runK); }
+        carryK += (want - carryK) * Math.min(1, dt * 8); runK += ((flying || speed > 2.6 ? 1 : 0) - runK) * Math.min(1, dt * 5); airK += ((flying && !grounded ? 1 : 0) - airK) * Math.min(1, dt * 6); if (kind && !fitted && !fitBlade) carry(kind, carryK, runK); }
 
       // A prone rifle still needs the stored grip and the bore above ground.
       const proneAim=prone && long && !pose && !climb && !drawing &&
@@ -586,6 +603,14 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       const lay = both && !fight.hilt;      // (a pole lies along the line between the hands; a hilt or a haft is in the right hand, and the left comes to it)
       const paired = fitted ? 0 : lay ? 1 : long && !proneAim ? THREE.MathUtils.smoothstep(fullK(), 0.05, 0.95) : 0;
       seat(paired);
+      // The locomotion clips have clenched hands. Open only free hands,
+      // before the fitted grips and riding/climbing controls take over.
+      const boxing = guard || oneShot?.isRunning() || takes.some(t => t.id.startsWith('box_') || t.id === 'hook');
+      if (!climb && (!acting || boxing || pose)) {
+        const shape = boxing && !pose ? 'fist' : 'rest';
+        if (pose || !heldId || heldId === 'fists') freeHands[0]?.pose(shape);
+        if (pose || (!ranged && !both)) freeHands[1]?.pose(shape);
+      }
       if (stored.r && !pose && !climb) {
         graspTime += dt;
         const closed = THREE.MathUtils.smoothstep(graspTime, 0, 0.13);
@@ -595,7 +620,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       }
       held.quaternion.identity(); if (held.userData.slung) { held.position.set(0, 0, 0); held.userData.slung = false; }
 
-      if (both && fight.hilt && stored.l) leftOn(1);
+      if (!fitBlade && both && fight.hilt && stored.l) leftOn(1);
       if (paired > 0 && by.hand_l) { root.updateMatrixWorld(true); const r = (by.socket_hand_r || by.hand_r).getWorldPosition(new THREE.Vector3()), l = (by.socket_hand_l || by.hand_l).getWorldPosition(new THREE.Vector3()), d = l.sub(r), n = d.length();
         if (n > 0.1 && n < 1.2) { d.normalize(); { const m = held.children[0]?.userData.meta; if (lay && m?.off && m.grip && m.off[2] < m.grip[2]) d.negate(); }      /* (the second hand behind the first on it, as on a greatsword's hilt: the thing points the other way along them) */ const X = new THREE.Vector3().crossVectors(UP, d).normalize(), Y = new THREE.Vector3().crossVectors(d, X), want = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(X, Y, d));
           held.quaternion.copy(socket.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(want));
@@ -620,6 +645,8 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
         groundBoots(0, root.position.y, 0, 0, contactQ);
       }
       // Body contact and recoil must finish before constraining the weapon.
+      if (fallingBlade?.(dt)) fallingBlade = null;
+      if (fitBlade && !pose && !climb) fitBlade(takes, speed);
       if (fitted) fitGun(held.children[0], stored, ARMS[heldId], dt, speed, prone ? 1 : gunUp, gunPitch, kick, riflePhase, shotAge, sightFit, presentation);
       if (plume) flashAt(plume, held.children[0], shotAge, ARMS[heldId], 1+.17*Math.sin(shotIndex*8.4));
       for (const take of takes) {
@@ -630,8 +657,11 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
         take.touch = null;
         if (take.notify(strike)) {
           take.contact = { pending: false, hold: 0.06 };
-          take.to = Math.min(take.to, take.t + 0.235 * take.rate);
-          take.rate *= 0.64;
+          if (fitBlade) take.struckAt = take.t;
+          else {
+            take.to = Math.min(take.to, take.t + 0.235 * take.rate);
+            take.rate *= 0.64;
+          }
         }
       }
     },

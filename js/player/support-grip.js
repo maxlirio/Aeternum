@@ -95,3 +95,17 @@ export function gloveSpread(id) {
       return 0;
   }
 }
+
+// Small base rotations in gun space (rotation vectors in radians).
+// These clear the padded thumb on the receiver after rounding its curl.
+export const thumbClearance = {
+  m_caldera_longbow: [.05, 0, 0],
+  s_sidra_hush: [.025, 0, .05],
+  c_brakk_stubby: [.025, 0, 0],
+  rf_varga_bullpup: [.05, 0, .05],
+  rf_ilmari_marksline: [.075, .075, -.05],
+  sg_grell_drum: [.025, 0, .05],
+  sg_tern_coach: [0, 0, .025],
+  m_caldera_bullpup: [.025, .025, .025],
+  e_grell_plasma_rifle: [.05, .025, 0],
+};

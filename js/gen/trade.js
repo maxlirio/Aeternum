@@ -14,16 +14,32 @@ export const GOODS = {
 };
 export const goodName = g => GOODS[g]?.[0] || g;
 // What a crate of `good` goes for in `town` on `day`: [buy price, sell price]. Made here: cheap. Anywhere else: dearer, more so for the rare.
-export function priceAt(planet, town, good, day) {
+export function priceAt(planet, town, good, day, policy=null) {
   const soc = townSociety(planet, town), base = GOODS[good]?.[1] || 50, made = soc?.industry === good;
   const drift = 0.9 + 0.2 * hash01(town.seed, [day, good.length, good.charCodeAt(0)]), want = made ? 0.55 : 1.05 + 0.5 * hash01(town.seed, [good.length * 7, good.charCodeAt(1)]);
-  const p = base * want * drift; return [Math.round(p * 1.08), Math.round(p * 0.92)];
+  // Apply the charter to both sides of the spread so the same counter
+  // never buys a crate back at a profit.
+  const charter=policy==='union' && made ? .90 : policy==='state' && !made ? 1.10 : 1;
+  const p = base * want * drift * charter; return [Math.round(p * 1.08), Math.round(p * 0.92)];
 }
 // What's for sale here: this town's own goods, and anything the world makes that someone ships in.
-export function marketOf(planet, town, day) {
+export function marketOf(planet, town, day, policy=null) {
   const soc = townSociety(planet, town), S = planet.genome?.society; if (!soc || !S) return [];
   const goods = [...new Set([soc.industry, S.primary, S.secondary])].filter(g => GOODS[g]);
-  return goods.map(g => ({ good: g, name: goodName(g), made: soc.industry === g, buy: priceAt(planet, town, g, day)[0], sell: priceAt(planet, town, g, day)[1] }));
+  return goods.map(g => ({ good: g, name: goodName(g), made: soc.industry === g, buy: priceAt(planet, town, g, day, policy)[0], sell: priceAt(planet, town, g, day, policy)[1] }));
 }
 // How many crates a ship's hold takes: its floor area, a crate to every 3 m².
 export const holdSize = L => Math.max(2, Math.round((L.hull[2] - L.hull[0]) * (L.hull[3] - L.hull[1]) / 3));
+
+// A visiting ship receives a new local berth ID. Its freight crosses with
+// the hull, including an empty manifest after selling the last crate.
+export function manifest(goods,capacity) {
+  const crates={};
+  for (const [id,n] of Object.entries(goods||{})){
+    if(!Object.hasOwn(GOODS,id)||!Number.isSafeInteger(n)||n<=0)continue;
+    const count=Math.min(n,capacity);
+    if(count>0)crates[id]=count;
+    capacity-=count;
+  }
+  return crates;
+}

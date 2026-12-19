@@ -17,12 +17,11 @@ export function tailor(actor,outfit) {
       const side=Math.abs(x);
       if(y<.7){
         const core=1-ease(side,.145,.278);
-        const waist=bell(y,.19,.157)*core, shoulder=bell(y,.5,.137)*ease(side,.035,.19)*(1-ease(side,.28,.58));
+        const waist=bell(y,.19,.157)*core;
         const hip=bell(y,-.022,.149)*core;
-        x*=1-.128*waist-.094*shoulder+.062*hip;
+        x*=1-.128*waist+.062*hip;
         z*=1-.082*waist+.046*hip;
         z+=.036*bell(y,.368,.108)*core*ease(z,-.012,.094);
-        y-=.021*shoulder;
       }
       p.setXYZ(i,x,y,z);
     }

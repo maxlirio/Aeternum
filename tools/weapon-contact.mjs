@@ -1,7 +1,7 @@
 // Against a running local game server, with Chrome, Playwright and
 // three-mesh-bvh@0.8.3 available to Node (development dependencies only).
-// node tools/weapon-contact.mjs http://127.0.0.1:8517 [soldier|warden|lancer|player] [poses|movement|ladder] [soldier-id]
-// Checks the posed skin against the rendered gun. The hands intentionally
+// node tools/weapon-contact.mjs http://127.0.0.1:8517 [soldier|warden|lancer|player] [poses|movement|ladder|blades] [soldier-id]
+// Checks the posed skin against the rendered weapon. The hands intentionally
 // touch the grips and are excluded. No game state or save file is loaded.
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const modulePath = join(dirname(require.resolve('three-mesh-bvh')), 'index.module.js');
 const [url = 'http://127.0.0.1:8517', suit = 'soldier', mode = 'poses', soldierId = null] = process.argv.slice(2);
-if (!['soldier', 'warden', 'lancer', 'player'].includes(suit) || !['poses', 'movement', 'ladder'].includes(mode))
+if (!['soldier', 'warden', 'lancer', 'player'].includes(suit) || !['poses', 'movement', 'ladder', 'blades'].includes(mode))
   throw Error('Invalid suit or test');
 const browser = await chromium.launch({ channel: 'chrome' });
 try {
@@ -163,8 +163,12 @@ try {
       const ladder = { foot: [0, 0, 0], head: [0, 4, 0], roof: [0, 4, 1.3], facing: 0, par: 0.4 };
       const failures = [];
       let frames = 0;
-      const ids = Object.keys(ARMS).filter((id) => ARMS[id].ranged);
-      if (!ids.length) throw Error('No ranged weapons');
+      const ids = Object.keys(ARMS).filter((id) => mode === 'blades'
+        ? ARMS[id].form === 'blade' && ARMS[id].reach >= 1.75 && id === ARMS[id].adv
+        : ARMS[id].ranged);
+      if (!ids.length) throw Error('No matching weapons');
+      const { gripOf } = await import('/js/render/weapons.js');
+      let maxGap = 0;
       for (const id of ids) {
         a.setHeld(id);
         for (let j = 0; j < 48; j++) a.update(1 / 30, 0, true);
@@ -176,7 +180,33 @@ try {
           frames++;
           if (Object.keys(contacts).length) failures.push({ id, state, contacts });
         };
-        if (mode === 'poses') {
+        if (mode === 'blades') {
+          const meta = gun.userData.meta;
+          const marks = (meta.two ? ['r', 'l'] : ['r']).map(side => {
+            const grip = gripOf(meta.adv, side), socket = root.getObjectByName('socket_hand_' + side);
+            const handle = new V().fromArray(side === 'r' ? meta.grip : meta.off);
+            // A round handle can roll, but the corresponding points on the
+            // palm and the centreline of the handle must stay together.
+            const palm = handle.clone().applyQuaternion(new T.Quaternion().fromArray(grip.q)).add(new V().fromArray(grip.p));
+            return { side, socket, handle, palm };
+          });
+          for (const speed of [0, 2.5]) {
+            for (let i = 0; i < 16; i++) a.update(1 / 30, speed, true);
+            for (let cut = 0; cut < 3; cut++) {
+              if (!a.melee(id)) throw Error('No cut for ' + id);
+              for (let i = 0; i < 32; i++) {
+                a.update(1 / 30, speed, true);
+                const state = { speed, cut, frame: i };
+                check(state);
+                for (const { side, socket, handle, palm } of marks) {
+                  const gap = socket.localToWorld(palm.clone()).distanceTo(gun.localToWorld(handle.clone()));
+                  if (!(gap <= .003)) failures.push({ id, state, side, gap });
+                  maxGap = Math.max(maxGap, gap);
+                }
+              }
+            }
+          }
+        } else if (mode === 'poses') {
           for (const [name, aim, pitch, speed, crouch = 0] of poses) {
             a.setProne(name === 'prone');
             a.aimGun(aim, pitch);
@@ -221,7 +251,7 @@ try {
           }
         }
       }
-      return { suit, mode, soldierId, weapons: ids.length, frames, failures };
+      return { suit, mode, soldierId, weapons: ids.length, frames, maxGap, failures };
     },
     { suit, mode, soldierId },
   );

@@ -51,6 +51,16 @@ void main() {
     vec3 q = q0; q += 0.25 * vec3(fbm(q * 4.0 + time * 0.01), fbm(q * 4.0 + 7.0), fbm(q * 4.0 - 5.0));
     c = smoothstep(0.5, 0.72, fbm(q * 7.0 + vec3(time * 0.004, 0.0, 0.0))) * thick;     // (a whole weather system from orbit is one grey sheet from inside it)
   }
+  // Broken, sunlit cloud tops at orbital distances. Sample in globe
+  // coordinates so the small features cross the baked face seams.
+  if (thick>.1 && geographic>.5) {
+    vec3 w = q0*793. + weatherSeed;
+    float edge = fbm(w+fbm(w*.16)*3.);
+    float curls = fbm(w*3.1+edge*4.);
+    float front = smoothstep(.30,.64,c*.39+edge*.65+curls*.17);
+    col *= .98-.23*front*thick;
+    c = max(c,front*thick*(.18+.64*curls));
+  }
   vec3 surf = col * (0.04 + 1.25 * max(lit, 0.0));
   if (t.a > 0.5) { vec3 Hh = normalize(sun + V); surf += vec3(1.0, 0.92, 0.78) * pow(max(dot(N, Hh), 0.0), 90.0) * mix(.8,.32,geographic) * step(0.0, lit); }
   surf = mix(surf, vec3(0.95) * (0.05 + 1.15 * max(lit, 0.0)), c * 0.86);
@@ -64,11 +74,14 @@ void main() {
 }`;
 const AIR_F = `
 #include <logdepthbuf_pars_fragment>
-uniform vec3 sun; uniform float thick; varying vec3 vN; varying vec3 vW;
+uniform vec3 sun; uniform float thick; uniform float dip; varying vec3 vN; varying vec3 vW;
 void main() {
 #include <logdepthbuf_fragment>
   vec3 N = normalize(vN), V = normalize(cameraPosition - vW); float d = max(dot(-N, V), 0.0), day = smoothstep(-0.25, 0.3, dot(N, sun));
   float edge = pow(smoothstep(0.0, 0.45, d), 2.0) * (1.0 - smoothstep(0.45, 1.0, d) * 0.8);
+  // A camera inside the shell sees the far side overhead. Scatter at
+  // the tangent to the globe, fading into black a few degrees above it.
+  edge=mix(edge,.68*exp(-max(0.,dip-V.y)*43.),thick);
   gl_FragColor = vec4(vec3(0.3, 0.55, 1.0) * edge * (0.05 + 1.3 * day) * thick, 1.0);
 #include <colorspace_fragment>
 }`;
@@ -94,7 +107,8 @@ export class GlobeView {
       weatherSeed:{value:new THREE.Vector3(planet.seed[0]%113,planet.seed[1]%73,(planet.seed[0]>>>8)%103)},  clouds:{value:planet.atmosphere.cloud??.4}, sun: this.sun, time: this.time, thick: this.thick }, side: THREE.FrontSide, toneMapped: true, fog: false });
       const m = new THREE.Mesh(grid(F), M); m.frustumCulled = false; this.group.add(m); this.tex.push(T); this.mats.push(M);
     }
-    const air = new THREE.Mesh(new THREE.SphereGeometry(1, 96, 64), new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: AIR_F, uniforms: { sun: this.sun, thick: this.thick }, side: THREE.BackSide, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+    this.dip={value:0};
+    const air = new THREE.Mesh(new THREE.SphereGeometry(1, 96, 64), new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: AIR_F, uniforms: { sun: this.sun, thick: this.thick, dip:this.dip }, side: THREE.BackSide, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
     air.frustumCulled = false; air.scale.setScalar(1 + 90000 / this.G.R); this.group.add(air);
     this.sunDisc = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), new THREE.MeshBasicMaterial({ color: 0xfff6e0, fog: false, toneMapped: false })); this.sunDisc.frustumCulled = false; this.sunDisc.visible = false; scene.add(this.sunDisc);
     this.scale = new THREE.Vector3(this.G.R, this.G.R, this.G.R); this.baking = false; this.bakingSharp = false; this.sharp = []; this.done = 0;
@@ -128,6 +142,7 @@ export class GlobeView {
     this.group.quaternion.setFromRotationMatrix(M); this.group.scale.copy(this.scale); this.group.position.set(rx, this.planet.seaLevel - this.G.R - oy - Math.min(1, Math.max(0, 20000 - alt) / 17500) * 60, rz);
     // (out of FTL, main.js: not there, then all at once there — it comes in from far off dead ahead, small, and stops where it is)
     if (this.rush != null) { if (this.rush < 0) { this.group.visible = false; return; } const e = 1 - Math.pow(1 - this.rush, 3), fwd = camera.getWorldDirection(new THREE.Vector3()), D = Math.max(0, camera.far * 0.7 - this.G.R) * (1 - e); this.group.position.addScaledVector(fwd, D); this.group.scale.multiplyScalar(0.08 + 0.92 * e); }
+    this.dip.value=Math.sqrt(Math.max(0,1-(this.G.R/(this.G.R+alt))**2));
     this.sun.value.copy(sunDir); this.time.value += dt; this.thick.value = THREE.MathUtils.smoothstep(alt, 14000, 60000);     // (this shell is the air seen from outside: down inside it, the sky is the sky)
     if (this.sunDisc.visible) { const D = Math.max(camera.far * 0.8, 1e6); this.sunDisc.position.copy(camera.position).addScaledVector(sunDir, D); this.sunDisc.scale.setScalar(D * 0.0052); }
   }

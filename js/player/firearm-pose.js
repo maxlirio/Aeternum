@@ -1,5 +1,5 @@
 import { Vector3 as V, Quaternion as Q, Euler, MathUtils } from 'three';
-import { SUPPORT, boxSupport, gloveSpread } from './support-grip.js';
+import { SUPPORT, boxSupport, gloveSpread, thumbClearance } from './support-grip.js';
 import { weaponClearance } from './weapon-clearance.js';
 import { sidearmHands, presentSidearm } from './sidearm-pose.js';
 import { solveLimb } from './limbik.js';
@@ -273,12 +273,20 @@ export function firearmPose(by, root, motion = null) {
         hand.updateMatrixWorld(true);
       }
       const spread = i && !pistol && gloveSpread(model.id);
-      if (spread) {
-        const axis = bore.clone().applyQuaternion(q.invert());
+      const clearance = i && !pistol && thumbClearance[model.id];
+      if (spread || clearance) {
+        const inverse = q.clone().invert();
+        const axis = bore.clone().applyQuaternion(inverse);
         const open = new Q().setFromAxisAngle(axis, spread);
         for (const finger of ['index', 'middle', 'ring', 'pinky'])
           by[finger + '_01_l']?.quaternion.premultiply(open);
         by.thumb_01_l?.quaternion.premultiply(open.invert());
+        if (clearance) {
+          const turn = new V(...clearance);
+          const angle = turn.length();
+          turn.normalize().applyQuaternion(frame).applyQuaternion(inverse);
+          by.thumb_01_l?.quaternion.premultiply(open.setFromAxisAngle(turn, angle));
+        }
         hand.updateMatrixWorld(true);
       }
     });

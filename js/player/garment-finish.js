@@ -6,6 +6,7 @@ import { zoneOf } from '../game/outfits.js';
 
 const finish = /* glsl */ `
 varying vec3 vCut;
+uniform vec4 livery;
 float edgeAA(float d,float aa){return 1.-smoothstep(-aa,aa,d);}
 float trim(float d,float w,float aa){return edgeAA(abs(d)-w,aa);}
 float boxMark(vec2 q,vec2 halfSize,float aa){
@@ -173,6 +174,40 @@ void tailoring(inout vec3 paint,inout float rough,inout float metal){
        float mark=trim(cuff+33.,9.,aa)*arm;
        paint=mix(paint,vec3(.08,.58,.51),mark*.77);
      #endif
+     // One shared program for the street cast. Trim is measured in mm on
+     // the unposed garment, including the far side of each sleeve.
+     if(livery.w>.5){
+       float code=livery.w, band=0., foil=0.;
+       float diagonal=p.x-.62*(y-302.);
+       float chevron=y-398.-.36*x;
+       vec2 seal=vec2(p.x+87.,y-375.);
+       if(code<1.5){
+         float sash=trim(diagonal,33.,aa)*top;
+         paint=mix(paint,vec3(.046,.019,.05),sash*.94);
+         band=trim(abs(diagonal)-29.,3.,aa)*top+arm*trim(abs(cuff-250.)-10.,4.,aa);
+         foil=1.;
+       }else if(code<2.5){
+         band=arm*trim(abs(cuff-37.)-13.,5.,aa)+top*trim(chevron,3.,aa);
+       }else if(code<3.5){
+         band=top*trim(chevron,13.,aa)+arm*trim(cuff-44.,22.,aa);
+       }else if(code<4.5){
+         float tape=top*trim(x-110.+.08*y,17.,aa)+arm*trim(cuff-103.,24.,aa);
+         band=tape*(.48+.52*trim(mod(y+.24*x,21.)-10.5,6.,aa));
+       }else if(code<5.5){
+         band=top*trim(chevron+44.,56.,aa)+arm*trim(cuff+4.,83.,aa);
+         foil=trim(chevron-12.,3.,aa)*top;
+         paint=mix(paint,amber,foil);
+       }else{
+         band=arm*trim(abs(cuff-107.)-23.,12.,aa)*step(0.,p.x);
+         float claw=trim(mod(p.x+.52*y,24.)-12.,6.,aa);
+         band+=claw*boxMark(vec2(p.x+.52*y-164.,y-302.),vec2(34.,64.),aa)*step(z,0.);
+       }
+       paint=mix(paint,livery.rgb,.95*min(band,1.));
+       metal=mix(metal,.51,min(foil*band,1.));
+       float crestMask=step(42.,z)*boxMark(seal,vec2(25.,31.),aa);
+       float pin=trim(abs(seal.x)+abs(seal.y)-18.,3.7,aa);
+       paint=mix(paint,mix(carbon,code<4.5?livery.rgb:amber,pin),crestMask);
+     }
    #endif
    #ifdef CUT_TROUSERS
      float tape=trim(z+5.,13.,aa)*smoothstep(121.,151.,x);
@@ -193,12 +228,14 @@ class GarmentMaterial extends T.MeshStandardMaterial {
   copy(source) {
     super.copy(source);
     this.cut = source.cut;
+    this.livery = new T.Vector4(0,0,0,0);
     return this;
   }
   customProgramCacheKey() {
     return 'garment-1-' + this.cut;
   }
   onBeforeCompile(shader) {
+    shader.uniforms.livery = { value:this.livery };
     shader.vertexShader =
       'attribute vec3 patternPoint; varying vec3 vCut;\n' +
       shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vCut=patternPoint;');

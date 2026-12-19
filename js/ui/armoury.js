@@ -147,7 +147,11 @@ export function armoury(A) {
     at.set(-.33,1.41,zoom);look.set(.09,zoom<4?1.15:.94,.05);
     if (tab==='outfit' && innerWidth>680) at.z=4.56;
   };
-  const fitSize = () => { const w = root.clientWidth || innerWidth, h = root.clientHeight || innerHeight; R.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); view(); }; addEventListener('resize', fitSize);
+  const fitSize = () => { const w = root.clientWidth || innerWidth, h = root.clientHeight || innerHeight; R.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); view(); };
+  // The stylesheet loads asynchronously. Track its final layout too, or the
+  // first sparring match uses the canvas's pre-layout aspect ratio.
+  const sizeObserver = new ResizeObserver(fitSize);
+  sizeObserver.observe(root);
   let tab = A.slots[0][0], see = null, note = '', avatar = null, yaw = .98, yawTo = .98, drag = null, raf = 0, last = performance.now(), dead = false, inHand = undefined, pending = false, racked = [];
   const wardrobe = new Wardrobe(A), stand = { canvas: document.createElement('span'), fit() {}, dispose() {}, show: L => dress(L) }; wardrobe.view = stand;
   const rehearse = new URLSearchParams(location.search).has('rehearse');
@@ -255,7 +259,7 @@ export function armoury(A) {
     draw();
   };
   return new Promise(res => {
-    const done = r => { show.stop(); dead = true; cancelAnimationFrame(raf); removeEventListener('resize', fitSize); wardrobe.view = null; try { studio?.R.dispose(); studio?.R.forceContextLoss?.(); } catch { } studio = null; pics.clear(); queue = Promise.resolve();
+    const done = r => { show.stop(); dead = true; cancelAnimationFrame(raf); sizeObserver.disconnect(); wardrobe.view = null; try { studio?.R.dispose(); studio?.R.forceContextLoss?.(); } catch { } studio = null; pics.clear(); queue = Promise.resolve();
       removeEventListener('keydown', escape);
       if (rehearse) { delete window.render_game_to_text; delete window.advanceTime; }
       try { R.dispose(); R.forceContextLoss?.(); } catch { } root.remove(); res(r); };

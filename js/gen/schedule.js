@@ -8,6 +8,9 @@ import { Rng } from '../core/prng.js';
 import { derive, hashStr } from '../core/hash.js';
 import { buildingPlan } from './building.js';
 import { tripPoints } from './paths.js';
+import { parkedVehicles, typeOf } from './vehicles.js';
+import { interests, streetInterest } from './orbit.js';
+import { townSociety } from './society.js';
 import { pavement } from './street-frame.js';
 import { buildingToWorld } from './place.js';
 
@@ -59,6 +62,56 @@ function meetups(pop, day) {
   breaks.set(pop,{ day,places });
   return places;
 }
+// Evening caucuses use the same path planner, witnesses and clock as work.
+// Reserve a stretch of pavement by each host building. Seats rotate so the
+// same six delegates do not monopolise the meeting every night.
+const meetings=new WeakMap();
+export function assemblies(pop,day) {
+  const last=meetings.get(pop);
+  if(last?.day===day)return last.places;
+  const places=new Map(),s=pop.s,nation=townSociety(pop.planet,s)?.nation;
+  if(!nation)return places;
+  const c=interests(pop.planet,nation),bySide={state:[],cartel:[],union:[]};
+  for(const p of pop.people){
+    const badge=streetInterest(c,pop,p);
+    if(!badge || pop.gangOf?.(p.id) || pop.jobById.get(p.job)?.security)continue;
+    bySide[badge.side].push(p);
+  }
+  const used=new Set(), parked=parkedVehicles(pop.planet,s);
+  const rng=new Rng(derive(s.seed,'assemblies',[day]));
+  for(const [side,tag,activity] of [['state','office','hearing petitions'],['union','workshop','at a union meeting'],['cartel','store','meeting a fixer']]){
+    const people=rng.shuffle(bySide[side]).slice(0,side==='cartel'?3:5);
+    if(people.length<2)continue;
+    const sites=s.buildings.filter(b=>b.w>10 && b.road>=0 && !used.has(b.key) && ['store','office','workshop','hangar'].includes(b.type));
+    const candidates=rng.shuffle(sites).sort((a,b)=>Number(b.type===tag)-Number(a.type===tag));
+    // Keep the entrance and the loading lane free, including long vans
+    // which often occupy one whole side of a workshop.
+    for(const b of candidates){
+      const plan=buildingPlan(pop.planet,s,b), door=plan.doors[plan.entrance];
+      const lane=[.24,.76].find(f=>{
+        if(Math.abs(b.w*f-door.x)<door.width*.5+1.86)return false;
+        const [x,,z]=buildingToWorld(s,b,b.w*f,0,-1.82);
+        return parked.every(v=>{
+          const T=typeOf(v), dx=v.pos[0]-x,dz=v.pos[2]-z,si=Math.sin(v.facing),co=Math.cos(v.facing);
+          return Math.abs(si*dx+co*dz)>T.L*.5+1.83 || Math.abs(co*dx-si*dz)>T.W*.5+1.83;
+        });
+      });
+      if(!lane)continue;
+      used.add(b.key);
+      people.forEach((p,i)=>{
+        const a=(i+.23)*2*Math.PI/people.length;
+        const street=b.O.map((v,j)=>v+b.ex[j]*(b.w*lane+1.22*Math.sin(a))-b.ez[j]*(1.82+.83*Math.cos(a)));
+        const [x,z]=s.toWorld(...street);
+        const facing=worldFacing(s,b,Math.atan2(-1.22*Math.sin(a),.83*Math.cos(a)));
+        places.set(p.id,{street,road:b.road,pos:[x,s.h+.05,z],pose:'stand',facing,activity,side,seat:i,task:'caucus'});
+      });
+      break;
+    }
+  }
+  meetings.set(pop,{day,places});
+  return places;
+}
+
 export function dayPlan(pop, p, D) {
   let days = calendars.get(pop);
   if (!days) calendars.set(pop, days = new Map());
@@ -271,6 +324,13 @@ function buildDay(pop, p, D, bookings) {
   if (G && t < at(sleep) - 1 * HR) { const n = pop.s.nodes.find(q => q.u === G.turf.u && q.v === G.turf.v), road = n ? pop.s.roads.findIndex(r => r.na === pop.s.nodes.indexOf(n) || r.nb === pop.s.nodes.indexOf(n)) : -1;
     if (road >= 0) { const r = pop.s.roads[road], off = r.w / 2 + 1.5 + rng.range(0, 3), uv = r.skew ? pavement(r,n,off) : r.a[1] === r.b[1] ? [n.u + rng.range(-6, 6), n.v + off] : [n.u + off, n.v + rng.range(-6, 6)], [x, z] = pop.s.toWorld(uv[0], uv[1]);
       if (go({ street: uv, road, pos: [x, pop.s.h + 0.05, z], facing: rng.range(0, 6.28), pose: 'stand' }, 'out with the gang')) stay(here, at(sleep) + 0.5 * HR, 'with the gang'); } }
+  if(!G && p.age>=18 && t<at(20.32) && sleep>20.7){
+    const meeting=assemblies(pop,D).get(p.id);
+    if(meeting){
+      stay(here,at(19.16+meeting.seat*.042),'at home');
+      if(go(meeting,'heading to a meeting'))stay(here,Math.min(at(sleep-.32),at(20.62+meeting.seat*.037)),meeting.activity);
+    }
+  }
   const evening = homeSpot(['sit', 'living']);
   if (evening && t < at(sleep) - 0.3 * HR && go(evening, 'at home')) stay(evening, at(sleep) - 0.05 * HR, 'at home');
   if (here !== bed) go(bed, 'going to bed');

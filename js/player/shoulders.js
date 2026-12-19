@@ -1,11 +1,13 @@
-import { Vector3, Matrix3, BufferAttribute, MathUtils } from 'three';
+import { MathUtils } from 'three';
+import { fitBindShape } from './bind-shape.js';
 
 // Work in the common bind frame. The exports pack armour, trim and cloth
 // separately, sometimes in the same mesh as the boots. One continuous
 // deformation keeps coincident seams and the padding underneath together.
-const fitted = new WeakMap();
+const standard = new WeakMap();
+const slim = new WeakMap();
 const smooth = MathUtils.smoothstep;
-function reshape(p, out) {
+function standardFit(p, out) {
   const x = Math.abs(p.x),
     y = p.y,
     z = p.z;
@@ -25,8 +27,40 @@ function reshape(p, out) {
   );
 }
 
-export function fitShoulders(mesh) {
+// The slimmer resident rig already scales the whole body across the chest.
+// Taper cloth around the sloping upper arm instead of pulling the outer
+// seam towards the torso. Both sides of the sleeve stay centred on the bone.
+function slimFit(p, out) {
+  const x = Math.abs(p.x);
+  const along = (x - 0.19 + 0.47 - p.y) * Math.SQRT1_2;
+  const across = (x - 0.19 + p.y - 0.47) * Math.SQRT1_2;
+  const taper =
+    smooth(x, 0.117, 0.194) *
+    smooth(across, -0.116, -0.054) *
+    (1 - smooth(p.y, 0.52, 0.575)) *
+    (1 - smooth(Math.abs(p.z), 0.115, 0.178)) *
+    (1 - smooth(along, 0.37, 0.54)) *
+    (0.145 + 0.04 * smooth(along, 0.03, 0.2));
+  const inset = across * taper * Math.SQRT1_2;
+  // The low armhole folds back through the side seam as the arm drops.
+  // Raise the join in the bind pose and take in the side panel with it.
+  // Use the same falloff on both layers, clear of the shoulder cap.
+  const underarm =
+    smooth(x, 0.113, 0.265) *
+    (1 - smooth(x, 0.24, 0.355)) *
+    smooth(p.y, 0.13, 0.268) *
+    (1 - smooth(across, -0.077, 0.026)) *
+    (1 - smooth(Math.abs(p.z), 0.019, 0.115));
+  const sideInset = 0.056 * underarm;
+  const lift = 0.101 * underarm;
+  return out.set(p.x - Math.sign(p.x) * (inset + sideInset), p.y - inset + lift, p.z * (1 - taper));
+}
+
+export function fitShoulders(mesh, slimSleeves = false) {
   if (!mesh.isSkinnedMesh) return;
+  const fitted = slimSleeves ? slim : standard;
+  const reshape = slimSleeves ? slimFit : standardFit;
+  const minHeight = slimSleeves ? 0 : 0.26; // Slim fit blends out at the cuff.
   const src = mesh.geometry;
   if (fitted.has(src)) {
     mesh.geometry = fitted.get(src);
@@ -36,54 +70,11 @@ export function fitShoulders(mesh) {
   const pelvis = sk.bones.findIndex((b) => b.name === 'pelvis');
   if (pelvis < 0) return;
   const space = sk.boneInverses[pelvis].clone().multiply(mesh.bindMatrix);
-  const inverse = space.clone().invert();
-  const normalIn = new Matrix3().getNormalMatrix(space);
-  const normalOut = new Matrix3().getNormalMatrix(inverse);
-  const { position, normal } = src.attributes;
-  const p = new Vector3(),
-    q = new Vector3(),
-    n = new Vector3(),
-    t = new Vector3();
-  const jac = new Matrix3(),
-    axes = [new Vector3(), new Vector3(), new Vector3()];
-  let pos, norm;
-  for (let i = 0; i < position.count; i++) {
-    p.fromBufferAttribute(position, i).applyMatrix4(space);
-    if (p.y < 0.26 || p.y > 0.575 || Math.abs(p.x) < 0.117 || Math.abs(p.z) > 0.178) continue;
-    if (reshape(p, q).equals(p) && Math.abs(p.z) > 0.00001) continue;
-    if (!pos) {
-      pos = new BufferAttribute(new Float32Array(position.count * 3), 3);
-      norm = new BufferAttribute(new Float32Array(normal.count * 3), 3);
-      for (let j = 0; j < position.count; j++) {
-        t.fromBufferAttribute(position, j).toArray(pos.array, 3 * j);
-        t.fromBufferAttribute(normal, j).toArray(norm.array, 3 * j);
-      }
+  fitBindShape(mesh, fitted, space, (p, q) => {
+    if (p.y < minHeight || p.y > 0.575 || Math.abs(p.x) < 0.117 || Math.abs(p.z) > 0.178) {
+      q.copy(p);
+      return false;
     }
-    // Transform the authored normals by the local derivative. Rebuilding
-    // normals from triangles would expose every UV split and panel edge.
-    for (let j = 0; j < 3; j++) {
-      t.copy(p).setComponent(j, p.getComponent(j) + 0.0001);
-      reshape(t, axes[j])
-        .sub(q)
-        .multiplyScalar(10000)
-        .toArray(jac.elements, 3 * j);
-    }
-    n.fromBufferAttribute(normal, i)
-      .applyNormalMatrix(normalIn)
-      .applyNormalMatrix(jac.invert().transpose())
-      .applyNormalMatrix(normalOut);
-    q.applyMatrix4(inverse);
-    pos.setXYZ(i, q.x, q.y, q.z);
-    norm.setXYZ(i, n.x, n.y, n.z);
-  }
-  if (pos) {
-    const geometry = src.clone();
-    geometry.setAttribute('position', pos);
-    geometry.setAttribute('normal', norm);
-    geometry.computeBoundingBox();
-    geometry.computeBoundingSphere();
-    mesh.geometry = geometry;
-    fitted.set(geometry, geometry);
-  }
-  fitted.set(src, mesh.geometry);
+    return !reshape(p, q).equals(p) || Math.abs(p.z) <= 0.00001;
+  });
 }

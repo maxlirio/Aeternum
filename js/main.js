@@ -29,7 +29,10 @@ import { setTownCulture } from './render/materials.js';
 import { SkyIslesView } from './render/skyisles.js';
 import { HarbourView } from './render/harbour.js';
 import { FleetWar } from './sim/fleetwar.js';
-import { marketOf, priceAt, holdSize, goodName } from './gen/trade.js';
+import { marketOf, priceAt, holdSize, goodName, manifest as freightManifest } from './gen/trade.js';
+import { orbitalNetwork, interests, streetInterest } from './gen/orbit.js';
+import { Quays } from './render/quays.js';
+import { portServices, distanceTo, routeTo, berth } from './game/port-call.js';
 import { townSociety, nationsOf, relationOf } from './gen/society.js';
 import { piles, pileBoxes, pileTris } from './render/ruin.js';
 import { impactAt, fractureOf, alreadyOpen, throughCut, looseSpan, oldScars } from './gen/fracture.js';
@@ -514,6 +517,7 @@ async function start(fresh) {
   residents.refresh(clock.now(), ctrl.pos, null);
   avatar.planet = planet;
   const crowd = new CrowdView(scene);
+  crowd.cast.terrain = bodyContact;
   const relation = id => player.family.parents.includes(id) ? 'your parent' : player.family.siblings.includes(id) ? 'your sibling' : null;
   let agents = [];
   // ---- arrest in person: a warrant served while you're here sends an officer for you
@@ -636,6 +640,14 @@ async function start(fresh) {
     if (paused) return;
     if(e.code==='Backspace'&&!e.repeat&&shop.undo()){e.preventDefault();return;}
     sound.wake(); keys.add(e.code);
+    if(e.code==='KeyO'&&!e.metaKey&&!e.ctrlKey){if(!e.repeat)orbitalBoard();return;}
+    if(orbitalBusy() && e.code!=='Escape'){
+      if(quays.deck && e.code==='KeyE' && !e.repeat)portTalk();
+      return;
+    }
+    if(e.code==='KeyE' && nearbyPort() && !e.repeat && !store.deployment && !flight.issued && !airBattle()){
+      travelTo(nearbyPort());return;
+    }
     if(railTrip && e.code!=='Escape'){
       if(!e.repeat && e.code==='Space' && railStep.state==='Waiting'){
         clock.advance(Math.max(0,railTrip.crossing-clock.now()-.15));
@@ -704,7 +716,8 @@ async function start(fresh) {
       return;
     }
     player.helming=atHelm()?ride.v.id:null;
-    if(atHelm()){moorings.keep(ride.mooring());player.pos=ride.pos.slice();}
+    if(shuttle){player.pos=shuttle.pos.slice();player.piloting=null;}
+    else if(atHelm()){moorings.keep(ride.mooring());player.pos=ride.pos.slice();}
     else if (ride) { park(store, ride.v, ride.pos, ride.facing); player.pos = ride.dismountSpot(); }
     else if (flight) { store.patchDelta(shipKey(flight.ship.id), { flying: true, at: { c: flight.pos.slice(), facing: flight.facing } }); player.piloting = flight.ship.id; player.pos = flight.pos.slice(); }
     else if(railTrip) {
@@ -718,7 +731,7 @@ async function start(fresh) {
     { const L = !flight && !ride ? world.locate(...ctrl.pos) : null; player.aboard = L?.b?.type === 'ship' ? L.b.key : null; }
     if (jumping) return;
     try { const A = !flight && !ride ? aboardOf() : null; player.berthed = A ? { model: A.model, l: shipLocal(A, ctrl.pos), f: ctrl.facing - A.yaw } : null; fleetClock.keep(); } catch { }      // (so it's there to stand in when you come back: below, at boot)
-    player.facing = ctrl.facing;
+    player.facing = shuttle?.facing ?? ctrl.facing;
     store.meta.gameTime = clock.now(); store.meta.realTime = Date.now();
     store.touchPlayer(); store.dirty.meta = true;
     await store.flush();
@@ -1339,7 +1352,9 @@ async function start(fresh) {
   // In a ship the mouse aims: it swings a direction round the sky and the view follows it; your instructor flies the nose there, the guns with it
   // (render the aim circle: ui/flighthud.js). The arrow keys are the stick itself and take over while they're held.
   let aimDir = null, aimSt = {};     // (aimSt: the instructor's memory — its eased bank, the way round it chose)
-  cam.onMouse = (dx, dy) => { if (!flight) return false; if (docking) return true;
+  cam.onMouse = (dx, dy) => { if (!flight) return false;
+    if(quays?.deck){quays.look(dx,dy);return true;}
+    if (docking||passage) return true;
     if (!aimDir) aimDir = flight.fwd.slice();
     let yaw = Math.atan2(aimDir[0], aimDir[2]), pit = Math.asin(Math.max(-1, Math.min(1, aimDir[1]))); yaw -= dx * 0.0021; pit = Math.max(-1.45, Math.min(1.45, pit - dy * 0.0021));
     aimDir = [Math.sin(yaw) * Math.cos(pit), Math.sin(pit), Math.cos(yaw) * Math.cos(pit)]; return true; };
@@ -1445,7 +1460,10 @@ async function start(fresh) {
     // a member's cut, once a day
     if (player.gang && player.gangTown === s.key || player.gang?.startsWith(s.key)) { const d = Math.floor(t / planet.dayLength); if (player.gangDay !== d) { if (player.gangDay != null) { const cut = 30 + (d % 5) * 12; player.credits = (player.credits ?? 0) + cut; ui.toast(`Your cut from ${esc(player.gangName)}'s business: <b>${cut} cr</b>.`, '', 5000); } player.gangDay = d; store.touchPlayer(); } }
     const G = night ? gangsOf(planet, s, pop).find(q => Math.hypot(ctrl.pos[0] - q.turf.x, ctrl.pos[2] - q.turf.z) < q.turf.r) : null;
-    if (!G || player.gang === G.id) { turfT = 0; return; }
+    // Syndicate couriers can cross friendly turf after making two runs.
+    const backed=G && network?.c.nation.id===townSociety(planet,s)?.nation.id &&
+      (store.getDelta(network.key)?.standing?.cartel || 0)>=2;
+    if (!G || player.gang === G.id || backed) { turfT = 0; return; }
     const out = G.members.filter(id => { const w = whereAt(pop, pop.byId.get(id), t); return w.activity === 'with the gang'; }); if (out.length < 2) return;
     turfT += 0.5;
     if (turfWarned !== G.id) { turfWarned = G.id; ui.toast(`<b>${esc(G.name)}</b> are out on their corner. Someone calls out: "Wrong street, friend."`, 'warn', 6000); return; }
@@ -1559,7 +1577,7 @@ async function start(fresh) {
   // the ship you're aboard goes into FTL, and you with it: the tunnel, and out of it over the world it's bound for, standing where you stood
   async function shipJump(C, B, bay) {
     jumping = true;
-    const to = { system: B.port.system, body: B.port.body }, p = flight ? flight.pos : ctrl.pos, recOf = sh => ({ id: sh.id, model: sh.model, name: sh.name, colour: sh.colour });
+    const to = { system: B.port.system, body: B.port.body }, p = flight ? flight.pos : ctrl.pos, recOf = travellingShip;
     const mineQ = flight ? null : bay.find(q => { const sh = shipById(q.id); return sh && (shipIsYours(sh, player) || sh.id === visitorShip()?.id); }), own = flight ? flight.ship : mineQ ? shipById(mineQ.id) : null;
     const aboard = { model: C.model, l: shipLocal(C, p), f: (flight ? flight.facing : ctrl.facing) - C.yaw, flying: !!flight, mine: own ? { ...recOf(own), l: mineQ?.l || null, f: mineQ?.f || 0 } : null };
     let hand = ''; try { hand = ftlStash({ at: Date.now(), universe: store.meta.universe, frontier: planet.frontier, from: WORLD.key, fromName: planet.name, to, player: carryOf(player), ship: null, aboard }); } catch (e) { console.error('FTL', e); }
@@ -1568,7 +1586,7 @@ async function start(fresh) {
     const effect = new Promise(r => setTimeout(r, 2600)), saving = (async () => {
       try {
         const rest = bay.filter(q => q !== mineQ); if (rest.length) { for (const q of rest) store.patchDelta(shipKey(q.id), { flying: true, gone: C.model }); store.patchDelta(bayKey(C), { list: rest }); }
-        if (own) { if (own.id === visitorShip()?.id) { dropDelta('visitor/ship'); dropDelta(shipKey(own.id)); } else store.patchDelta(shipKey(own.id), { flying: undefined, away: true }); }
+        if (own) { dropDelta('hold/'+own.id); if (own.id === visitorShip()?.id) { dropDelta('visitor/ship'); dropDelta(shipKey(own.id)); } else store.patchDelta(shipKey(own.id), { flying: undefined, away: true }); }
         player.piloting = null; player.aboard = null; player.berthed = null; player.pos = ashore();
         fleetClock.keep(); store.meta.gameTime = clock.now(); store.meta.realTime = Date.now(); store.touchPlayer(); store.dirty.meta = true; await store.flush();
       } catch (e) { console.warn('saving before the jump', e); }
@@ -1584,11 +1602,12 @@ async function start(fresh) {
     if (!here(0)) { let d = 0; while (d < 60000 && !here(d)) d += 15; fleetClock.skew(d); }      // (the fleet's time didn't come across with you: it's taken from the ship you're in)
     voyageTick(); if (C.off) fleetCame(C, greatShipAt(C, C.home, voyDests, voyGround, berthAt(U, C.model, fleetClock.now())));
     const at = shipWorld(C, A.l), face = A.f + C.yaw; let sh = null;
-    if (A.mine) { sh = shipById(A.mine.id); const park = A.flying ? { flying: true } : { flying: undefined, at: { c: shipWorld(C, A.mine.l), facing: A.mine.f + C.yaw } };
-      if (!sh) { const V = { id: 'ship:visitor:' + A.mine.id.replace(/[^\w]/g, '').slice(-12), model: A.mine.model, name: A.mine.name, colour: A.mine.colour, owner: 'you:' + player.id, ownerName: 'you', from: H.from };
+    if (A.mine) { sh = shipById(A.mine.registry || A.mine.id); const park = A.flying ? { flying: true } : { flying: undefined, at: { c: shipWorld(C, A.mine.l), facing: A.mine.f + C.yaw } };
+      if (!sh) { const V = { id: 'ship:visitor:' + A.mine.id.replace(/[^\w]/g, '').slice(-12), registry:A.mine.registry, model: A.mine.model, name: A.mine.name, colour: A.mine.colour, owner: 'you:' + player.id, ownerName: 'you', from: H.from };
         if (visitorShip() && visitorShip().id !== V.id) dropDelta(shipKey(visitorShip().id));
         store.patchDelta('visitor/ship', V); store.patchDelta(shipKey(V.id), park); ships = allShips(clock.now()); sh = shipById(V.id); }
       else store.patchDelta(shipKey(sh.id), { ...park, away: undefined, gone: undefined }); }
+    if(sh)landManifest(sh,A.mine);
     syncShips();
     if (A.flying && sh) { const b = placed.get(sh.id); if (b) { world.removeStructure(b); placed.delete(sh.id); }
       flight = new Flight(world, planet, sh, at, face); flight.onGround = false; flight.vel = [0, 0, 0]; flight.throttle = 0; ctrl.mode = 'pilot'; camDist = cam.dist; cam.dist = Math.max(22, flight.L.D * 1.6); cam.pitch = 0.25; ctrl.pos = at.slice(); player.piloting = sh.id; }
@@ -1605,6 +1624,109 @@ async function start(fresh) {
   for (const C of fleet) if (C.off) habitatOn(C, false);
   // ---- interstellar travel: the holo map (ui/holomap.js), the jump, and coming out of it over another world
   const dropDelta = k => { const d = store.getDelta(k); if (d) store.patchDelta(k, Object.fromEntries(Object.keys(d).map(x => [x, undefined]))); };
+  // Local orbital lanes. Public passengers keep a small bonded hold on this
+  // world. Saving on the shuttle returns them to the same street, like the metro.
+  const roomLightColour=roomLight.color.clone();
+  const network=orbitalNetwork(planet,homeS,altRef);
+  const quays=network && new Quays(network,scene);
+  const portDesk=()=>portServices(network,planet,store,player,clock,ui,esc,sound);
+  const streetBadge=p=>{
+    const nation=townSociety(planet,s)?.nation;
+    return nation && streetInterest(interests(planet,nation),pop,p);
+  };
+  let shuttle=null, passage=null;
+  const orbitalBusy=()=>!!(passage||quays?.deck);
+  function nearbyPort(){
+    if(!flight||flight.onGround||docking||!network||flight.pos[1]-altRef<45000)return null;
+    return network.ports.find(p=>distanceTo(p,flight.pos)<3200);
+  }
+  function boardPort(p){
+    passage=null;
+    flight.pos=berth(p);flight.vel=[0,0,0];flight.w=[0,0,0];
+    flight.throttle=flight.delivered=0;flight.hover=0;
+    flight.q=fromEuler(Math.PI,0,0);flight.syncEuler();aimDir=null;
+    keys.clear();quays.board(p);sound.blip?.(360);
+  }
+  function leavePort(){
+    quays.leave();keys.clear();
+    aimDir=null;aimSt={};cam.pitch=.12;
+    if(!shuttle){
+      flight.q=fromEuler(0,0,0);flight.syncEuler();flight.assist=true;
+      flight.vel=[0,0,12];cam.yaw=0;
+      return;
+    }
+    flight=null;ctrl.mode='walk';ctrl.pos=shuttle.pos;ctrl.vel=[0,0,0];
+    ctrl.facing=shuttle.facing;cam.dist=camDist;cam.yaw=shuttle.yaw;cam.pitch=shuttle.pitch;
+    inSpace=false;shuttle=null;cockpitView=false;
+    bootHold={x:ctrl.pos[0],y:ctrl.pos[1],z:ctrl.pos[2],until:performance.now()+12000};
+  }
+  function travelTo(p){
+    if(!flight){
+      shuttle={pos:ctrl.pos.slice(),facing:ctrl.facing,yaw:cam.yaw,pitch:cam.pitch};
+      const ship={id:'orbital-ferry/'+player.id,model:'courier',name:'Public shuttle',colour:4};
+      const start=[p.pos[0]+2800,p.pos[1]+1500,p.pos[2]+11600];
+      flight=new Flight(world,planet,ship,start,Math.PI+.22);
+      ctrl.mode='pilot';camDist=cam.dist;cam.dist=Math.max(23,flight.L.D*1.75);
+      ctrl.pos=start.slice();cam.yaw=flight.facing;cam.pitch=.19;
+      ctrl.where=null;bootHold=null;inSpace=true;cockpitView=false;
+      trigger=aimBtn=aimStick=aimHeld=wantShot=false;
+    }
+    quays.leave();keys.clear();aimDir=null;aimSt={};
+    passage=routeTo(flight.pos.slice(),p);
+    flight.onGround=false;flight.w=[0,0,0];flight.hover=flight.impact=0;
+    sound.blip?.(480);
+  }
+  function advancePassage(dt){
+    const r=passage,f=flight;
+    r.elapsed+=dt;
+    if(r.elapsed>=r.seconds){boardPort(r.port);return;}
+    const p=r.at(r.elapsed), q=r.at(r.elapsed+.06);
+    f.vel=q.map((v,i)=>(v-p[i])/.06);f.pos=p;
+    f.throttle=f.delivered=Math.min(.91,f.airspeed/240);
+    const d=r.port.pos.map((v,i)=>v-p[i]);
+    const yaw=Math.atan2(d[0],d[2]),pitch=Math.atan2(d[1],Math.hypot(d[0],d[2]));
+    const err=Math.atan2(Math.sin(yaw-f.facing),Math.cos(yaw-f.facing));
+    const a=1-Math.exp(-dt*3.7);
+    f.q=fromEuler(f.facing+a*err,f.pitch+a*(pitch-f.pitch),f.roll-a*(f.roll+Math.max(-.32,Math.min(.32,err))));
+    f.syncEuler();
+  }
+  async function orbitalBoard(){
+    if(!network||store.deployment||sortie||dying||jumping||docking||player.custody||flight?.issued||passage)return;
+    if(!flight && (ctrl.mode!=='walk'||ctrl.swimming||fieldTools.rope||gunPost||ride||tankV||railTrip||scrap||pursuit||ctrl.stun>0||
+      world.locate(...ctrl.pos)?.b?.type==='ship'||aboardOf()||!ctrl.grounded||Math.hypot(ctrl.pos[0]-s.cx,ctrl.pos[2]-s.cz)>s.R+500)){
+      ui.toast('Catch a public shuttle on foot in town.');return;
+    }
+    if(flight && !quays.deck && (flight.onGround||flight.pos[1]-altRef<5000||flight.altitude()<1500||airBattle())){
+      ui.toast('Climb above 5 km and clear the fighting before engaging orbital cruise.');return;
+    }
+    const current=quays.deck?.p,desk=portDesk(),state=desk.state(),ferry=!!shuttle||!flight;
+    const options=network.ports.filter(p=>p!==current).map(p=>({
+      a:'dock',v:p.id,label:p.name+' · '+p.type,
+      note:esc((flight?Math.round(distanceTo(p,flight.pos)/1000)+' km · ':'')+desk.names[p.side]+' · Exports '+goodName(p.stock)+' · Needs '+goodName(p.needs))
+    }));
+    if(current)options.push({a:'return',label:ferry?'Return to '+s.name:'Undock into free flight',
+      note:ferry?'Your crates stay in the shuttle hold.':'E for the star chart once clear of the pier.'});
+    else if(flight)options.push({a:'ftl',label:'Star chart',note:'Jump to another world'});
+    let choice;
+    await modal(async()=>{choice=await ui.choose({title:current?current.name+' / Departures':planet.name+' / Local orbit',
+      sub:esc((ferry?'Public shuttle · Free passage · Four crates':'Flight computer · Assisted approach')+' · '+desk.issue(state))+
+      '<br>'+esc(desk.assignment(state)||'Dock, then walk to a counter. Cargo on the left, local contacts on the right.'),options});});
+    if(choice?.a==='return')leavePort();
+    if(choice?.a==='ftl')holoFlow();
+    if(choice?.a==='dock')travelTo(network.ports.find(p=>p.id===choice.v));
+  }
+  function portTalk(){
+    const clerk=quays.clerk(),d=quays.deck;
+    if(!clerk){ui.toast('Walk to the front of a counter.');return;}
+    const desk=portDesk();
+    modal(()=>clerk===d.actors[0]?desk.market(d.p,flight.ship,shuttle?4:holdSize(flight.L)):desk.sponsor(clerk.badge.side,clerk.person.name));
+  }
+  function orbitalPrompt(){
+    if(passage)return '<b>'+esc(passage.port.name)+'</b>　Approach · '+(distanceTo(passage.port,flight.pos)/1000).toFixed(1)+' km · '+Math.ceil(passage.seconds-passage.elapsed)+' s';
+    const d=quays.deck, clerk=quays.clerk();
+    return (clerk?'<kbd>E</kbd>　'+esc(clerk.person.name+' · '+clerk.badge.title+' / '+clerk.badge.group):
+      '<b>'+esc(d.p.name)+'</b>　Cargo · Delegation')+'　<kbd>O</kbd> Departures';
+  }
   async function holoFlow() {
     let pick = null; await modal(async () => { pick = await openHoloMap(U, HERE, planet.frontier); });
     if (pick) await ftlJump(pick);
@@ -1614,7 +1736,7 @@ async function start(fresh) {
     const chart = starChart(U), J = jumpOf(chart, HERE, to), dest = chart[to.system], sh = flight.ship;
     try {
       const P = player, carry = { name: P.name, given: P.given, family: P.family, age: P.age, credits: P.credits, inventory: P.inventory, deckOrders: P.deckOrders || {}, weapon: P.weapon, skills: P.skills, hp: P.hp, fatigue: P.fatigue, hunger: P.hunger, soldier: P.soldier ? { ...P.soldier, world: WORLD.key } : null, worlds: [...new Set([...(P.worlds || []), WORLD.key])] };
-      var hand = ftlStash({ at: Date.now(), universe: store.meta.universe, frontier: planet.frontier, from: WORLD.key, fromName: planet.name, to, player: carry, ship: { id: sh.id, model: sh.model, name: sh.name, colour: sh.colour } });
+      var hand = ftlStash({ at: Date.now(), universe: store.meta.universe, frontier: planet.frontier, from: WORLD.key, fromName: planet.name, to, player: carry, ship: travellingShip(sh) });
     } catch (e) { console.error('FTL', e); ui.toast(`The FTL drive won't spool: ${esc(e.message || e)}.`, 'bad', 6000); return; }
     // the jump starts the moment you engage it; what's left behind is saved while the stars stretch (and can't hold you here if the save is slow or fails)
     paused = true; keys.clear(); jumping = true; fleetClock.keep();
@@ -1622,6 +1744,7 @@ async function start(fresh) {
     ftlFlash(450, 0.85); ftl = new FtlTunnel(renderer); ftl.ship(shipView, sh.model, sh.colour); ftl.speed = 0;
     const effect = new Promise(r => setTimeout(r, 2600)), saving = (async () => {      // (long enough to see it take hold; the rest of the way is while the next world is built)
       try {
+        dropDelta('hold/'+sh.id);
         if (sh.id === visitorShip()?.id) { dropDelta('visitor/ship'); dropDelta(shipKey(sh.id)); player.piloting = null; player.pos = ctrl.pos.slice(); }     // (you take it with you: it's not parked here any more)
         else { store.patchDelta(shipKey(sh.id), { flying: undefined, away: true }); player.piloting = null; player.pos = flight.pos.slice(); }
         store.meta.gameTime = clock.now(); store.meta.realTime = Date.now(); store.touchPlayer(); store.dirty.meta = true; await store.flush();
@@ -1639,12 +1762,13 @@ async function start(fresh) {
     const C = H.player; for (const k of ['name', 'given', 'family', 'age', 'credits', 'inventory', 'deckOrders', 'weapon', 'skills', 'hp', 'fatigue', 'hunger', 'worlds']) if (C[k] !== undefined) player[k] = C[k];
     if (H.aboard) { player.soldier = C.soldier && C.soldier.world === WORLD.key ? C.soldier : player.soldier?.world === WORLD.key ? player.soldier : null; return arriveAboard(H); }
     player.soldier = C.soldier && C.soldier.world === WORLD.key ? C.soldier : player.soldier?.world === WORLD.key ? player.soldier : (C.soldier ? null : player.soldier);     // (enlistment is with a nation of the world you enlisted on)
-    let sh = shipById(H.ship.id);
-    if (!sh) { const V = { id: 'ship:visitor:' + H.ship.id.replace(/[^\w]/g, '').slice(-12), model: H.ship.model, name: H.ship.name, colour: H.ship.colour, owner: 'you:' + player.id, ownerName: 'you', from: H.from, flying: true };
+    let sh = shipById(H.ship.registry || H.ship.id);
+    if (!sh) { const V = { id: 'ship:visitor:' + H.ship.id.replace(/[^\w]/g, '').slice(-12), registry:H.ship.registry, model: H.ship.model, name: H.ship.name, colour: H.ship.colour, owner: 'you:' + player.id, ownerName: 'you', from: H.from, flying: true };
       if (visitorShip() && visitorShip().id !== V.id) { const old = visitorShip(); dropDelta(shipKey(old.id)); }
       store.patchDelta('visitor/ship', V); store.patchDelta(shipKey(V.id), { flying: true }); ships = allShips(clock.now()); sh = shipById(V.id); }
     else store.patchDelta(shipKey(sh.id), { flying: true, away: undefined });
     const b = placed.get(sh.id); if (b) { world.removeStructure(b); placed.delete(sh.id); }
+    landManifest(sh,H.ship);
     const [x, y, z] = arrivalAt(), f = Math.atan2(homeS.cx - x, homeS.cz - z);     // (30 km up, 26 km out, nose down at the town: the world fills the screen ahead)
     flight = new Flight(world, planet, sh, [x, y, z], f); flight.onGround = false; flight.q = fromEuler(f, -0.5, 0); flight.syncEuler(); flight.vel = [Math.sin(f) * 530, -290, Math.cos(f) * 530]; flight.throttle = 0.4;
     if (!globeView.baking) { globeView.baking = true; globeView.bake(); }      // (the world seen whole, which is what you come out looking at)
@@ -1658,17 +1782,26 @@ async function start(fresh) {
     const hq = pop.buildingByKey.get(polity.security), at = hq ? b2w(hq, hq.w / 2, 0, -2) : [s.cx, s.h, s.cz]; ctrl.pos = [at[0], s.h + 0.1, at[2]]; ctrl.vel = [0, 0, 0];
     ui.toast(`Deployment over: you hand the fighter back and a transport brings you home. <small>${RANKS[player.soldier.rank]} · ${player.soldier.kills || 0} kills</small>`, '', 8000);
   }
+  function travellingShip(sh) {
+    return {id:sh.id,registry:sh.registry || sh.id,model:sh.model,name:sh.name,colour:sh.colour,
+      cargo:freightManifest(store.getDelta('hold/'+sh.id)?.goods,holdSize(LAYOUTS[sh.model]))};
+  }
+  function landManifest(sh,record){
+    if(record.cargo)store.patchDelta('hold/'+sh.id,{goods:freightManifest(record.cargo,holdSize(LAYOUTS[sh.model]))});
+  }
   function holdOf(sh) { const H = store.getDelta('hold/' + sh.id) || { goods: {} }; H.n = Object.values(H.goods).reduce((a, b) => a + b, 0); return H; }
   async function tradeFlow(sh, town) {
     let note = '';
     await modal(async () => {
       for (;;) {
-        const day = dayIndex(planet, clock.now()), M = marketOf(planet, town, day), H = holdOf(sh), cap = holdSize(LAYOUTS[sh.model]), soc = townSociety(planet, town), opts = [];
+        const day = dayIndex(planet, clock.now()), H = holdOf(sh), cap = holdSize(LAYOUTS[sh.model]), soc = townSociety(planet, town), opts = [];
+        const policy=network && network.c.nation.id===soc?.nation.id ? portDesk().state().policy : null;
+        const M=marketOf(planet,town,day,policy);
         for (const g of M) { opts.push({ a: 'buy', v: g.good, label: `Buy a crate of ${g.name.toLowerCase()} — ${g.buy} cr`, note: g.made ? `made here: cheap` : 'shipped in', disabled: (player.credits ?? 0) < g.buy || H.n >= cap }); if (H.goods[g.good]) opts.push({ a: 'sell', v: g.good, label: `Sell a crate of ${g.name.toLowerCase()} — ${g.sell} cr`, note: `${H.goods[g.good]} in the hold` }); }
-        for (const [g, n] of Object.entries(H.goods)) if (n && !M.some(q => q.good === g)) { const [, sp] = priceAt(planet, town, g, day); opts.push({ a: 'sell', v: g, label: `Sell a crate of ${goodName(g).toLowerCase()} — ${sp} cr`, note: `${n} in the hold · nobody makes it here` }); }
-        const r = await ui.choose({ title: `${town.name} — freight market`, sub: `${esc(soc?.industryLabel ? town.name + ' lives by ' + soc.industryLabel : '')}. You have ${player.credits ?? 0} cr. Hold: ${H.n} of ${cap} crates.${note ? ' ' + note : ''}`, options: opts });
+        for (const [g, n] of Object.entries(H.goods)) if (n && !M.some(q => q.good === g)) { const [, sp] = priceAt(planet, town, g, day, policy); opts.push({ a: 'sell', v: g, label: `Sell a crate of ${goodName(g).toLowerCase()} — ${sp} cr`, note: `${n} in the hold · nobody makes it here` }); }
+        const r = await ui.choose({ title: `${town.name} — freight market`, sub: `${esc(soc?.industryLabel ? town.name + ' lives by ' + soc.industryLabel : '')}. You have ${player.credits ?? 0} cr. Hold: ${H.n} of ${cap} crates.${policy==='union'?' Open berths · 10% off local exports.':policy==='state'?' Fleet levy · 10% duty on imports.':''}${note ? ' ' + note : ''}`, options: opts });
         if (!r || r.a === 'close') break;
-        const [bp, sp] = priceAt(planet, town, r.v, day);
+        const [bp, sp] = priceAt(planet, town, r.v, day, policy);
         if (r.a === 'buy') { player.credits -= bp; H.goods[r.v] = (H.goods[r.v] || 0) + 1; note = `Bought a crate of ${goodName(r.v).toLowerCase()}.`; }
         else { player.credits = (player.credits ?? 0) + sp; H.goods[r.v]--; if (!H.goods[r.v]) delete H.goods[r.v]; note = `Sold a crate of ${goodName(r.v).toLowerCase()} for ${sp} cr.`; }
         store.patchDelta('hold/' + sh.id, { goods: { ...H.goods } }); store.touchPlayer();
@@ -1823,6 +1956,8 @@ async function start(fresh) {
     }
     const p = a.person;
     if (a.pose === 'lie') { ui.toast(`${esc(nameFor(p))} is asleep.`); return; }
+    const badge=streetBadge(p);
+    const local=network && network.c.nation.id===townSociety(planet,s)?.nation.id;
     const said = []; let n = 0, deployAfter = false;
     voices.stop();
     dialogue={id:a.id,pos:a.pos.slice(),dt:0,elapsed:0};
@@ -1836,6 +1971,7 @@ async function start(fresh) {
       for (;;) {
         const t = clock.now(), met = known(store, p.id) || !!relation(p.id);
         const opts = [];
+        if(badge)opts.push({a:'influence',label:'Ask about '+badge.group,note:esc(badge.title)});
         if (question) opts.push({a:'follow',label:question[0]});
         opts.push({a:'news',label:'What’s happening in town?'},{a:'tips',label:'Any local tips?'});
         if(a.seg?.place?.friend) opts.push({a:'break',label:'Waiting for someone?'});
@@ -1853,6 +1989,14 @@ async function start(fresh) {
         }
         const r = await ui.choose({ conversation:true, title: met ? p.name : nameFor(p)[0].toUpperCase() + nameFor(p).slice(1), sub: `${p.age} · ${esc(a.activity)}${relation(p.id) ? ' · ' + relation(p.id) : ''}${said.length ? '<div class="talk">' + said.slice(-1).join('') + '</div>' : ''}`, options: opts });
         if (r.a === 'close') break;
+        if(r.a==='influence'){
+          if(local){
+            const desk=portDesk();
+            say(p.given, desk.brief(badge.side));
+            await desk.sponsor(badge.side,p.name);
+          }else say(p.given,'I work with '+badge.group+'. This town answers to '+townSociety(planet,s).nation.name+'.');
+          continue;
+        }
         if (r.a==='follow' && question) { answer(question[1]); continue; }
         question=null;
         if (r.a==='break') { answer('meeting'); continue; }
@@ -1972,7 +2116,7 @@ async function start(fresh) {
     location.reload();
   }
   // ---- violence (sim/processes/combat.js): what's in your hand, and what happens when you use it
-  let lastAttack = -1e9;
+  let lastAttack = -1e9, bladeRecovery = -1e9;
   // a fight on foot: the trigger held, sighting down the gun (aimK eases in), how far the shots wander now (bloom), your issued shield, your grenades
   let recoilDebt = 0, lastBackSaid = -1e9;      // (how far the kick has put the muzzle up: most of it settles back once you stop firing, as a held gun does)
   let trigger = false, wantShot = false, aimHeld = false, aimK = 0, gunK = 0, bloom = 0, lastFired = -1e9, hurtT = -1e9, shield = 0, nades = 0, shotsHeard = 0, lastHeard = 0;
@@ -2186,6 +2330,7 @@ async function start(fresh) {
       const M = infantry.men.find(M => M.hp > 0 && M.side === 'theirs' && Math.hypot(M.pos[0] - ctrl.pos[0], M.pos[2] - ctrl.pos[2]) < 2.2 && ((M.pos[0] - ctrl.pos[0]) * fx + (M.pos[2] - ctrl.pos[2]) * fz) > 0.4);
       if (M) { avatar.melee?.(player.weapon); setTimeout(() => { if (M.hp > 0 && Math.hypot(M.pos[0] - ctrl.pos[0], M.pos[2] - ctrl.pos[2]) < 2.6) { const k = infantry.hurt(M, 95, 'player', [fx, fz]); chud.hit(k); sound.hit(k); chud.log(k ? 'Bayonet' : 'Bayonet: he\'s still up', 'you'); } }, 380); return; } }
     if (!W.ranged) {
+      if (W.form === 'blade') bladeRecovery = t + 1.1;
       let bd = W.reach + 0.4;
       for (const a of agents) {
         if (String(a.id).startsWith('tr:') || bodies.some(b => b.id === a.id)) continue;
@@ -2352,7 +2497,7 @@ async function start(fresh) {
   }
 
   // ---- people in the recorded takes (player/mixamo.js poseCrowd, render/crowd.js): getting up, a blow taken, dead, fist fights
-  const DEATHS = ['death_front', 'death_back', 'dying'], diedAt = new Map(), acting = new Map();      // acting: id → { id: take, from, rate, t0, until, pos, facing }
+  const DEATHS = ['death_front', 'death_back', 'dying'], acting = new Map();      // acting: id → { id: take, from, rate, t0, until, pos, facing }
   let scrap = null, brawl = null, nextBrawl = 0, boutIndex = 0;
   const watching = new Map(), rejoining = new Map();
   // A disposable exploration shortcut. Visit the actual generated tile with normal controls.
@@ -2426,14 +2571,13 @@ async function start(fresh) {
     }
   }
   const preview = params.get('store') === 'mem' && params.get('auto') === 'new' && params.get('encounter');
-  let previewStep = ['exchange', 'reversal'].includes(preview) ? 0 : -1;
+  let previewStep = preview === 'exchange' ? 0 : -1;
   function findPreview() {
     const when = clock.now() + previewStep++ * 139;
     const outdoor = pop.people.filter(person => person.age >= 18 && !isOfficer(person))
       .map(person => ({ id: person.id, ...whereAt(pop, person, when) }))
       .filter(agent => !agent.bKey && agent.pose !== 'lie' && agent.pose !== 'sit');
-    const index = preview === 'reversal' ? 1 : 0;
-    const event = chooseDuel(outdoor, world, null, agent => pop.gangOf?.(agent.id)?.id, crowd.cast.duels[index], when);
+    const event = chooseDuel(outdoor, world, null, agent => pop.gangOf?.(agent.id)?.id, crowd.cast.duels[0], when);
     const spot = event && spectatorSpot(event, world);
     if (!spot) {
       if (previewStep >= 64) {
@@ -2443,7 +2587,6 @@ async function start(fresh) {
       return;
     }
     previewStep = -1;
-    boutIndex = index;
     nextBrawl = 0;
     clock.advance(when - clock.now());
     ctrl.pos = spot.pos;
@@ -2511,7 +2654,7 @@ async function start(fresh) {
     }
     if (!brawl && previewStep < 0 && !paused && !ride && !flight && !dying && t >= nextBrawl && crowd.cast.duels && agents.length > 1) {
       nextBrawl = t + 4;
-      const free = agents.filter(agent => !agent.bKey && agent.age >= 18 && !busy(agent) && !rejoining.has(agent.id) &&
+      const free = agents.filter(agent => !agent.bKey && agent.task!=='caucus' && agent.age >= 18 && !busy(agent) && !rejoining.has(agent.id) &&
         !String(agent.id).startsWith('tr:') && !isOfficer(agent.person) && Math.hypot(agent.pos[0] - ctrl.pos[0], agent.pos[2] - ctrl.pos[2]) < 32);
       const motion = crowd.cast.duels[boutIndex % crowd.cast.duels.length];
       brawl = chooseDuel(free, world, ctrl.pos, agent => pop.gangOf?.(agent.id)?.id, motion, t);
@@ -3582,8 +3725,11 @@ async function start(fresh) {
     paused = true; keys.clear(); document.exitPointerLock?.();
     ui.showHud(false);
     for (;;) {
-      const a = await ui.menu({ war: dying ? null : sortie || groundRun || run ? 'Pull out: back to the war table' : 'The war table' });
+      const orbit=network && !dying && !passage && !docking && !store.deployment && !flight?.issued && !ride && !tankV && !railTrip
+        ? quays.deck?'Station departures':flight?'Local orbit · Flight computer':'Local orbit · Public shuttle' : null;
+      const a = await ui.menu({ orbit, war: dying || orbitalBusy() ? null : sortie || groundRun || run ? 'Pull out: back to the war table' : 'The war table' });
       if (a === 'resume') break;
+      if (a === 'orbit'){ui.closePanel();ui.showHud(true);paused=false;return orbitalBoard();}
       if (a === 'war') { ui.closePanel(); ui.showHud(true); paused = false; if (sortie) sortieEnd('home'); else if (groundRun) groundEnd(); else if (run?.area === 'dread') dreadEnd(flight ? 'home' : 'down'); else if (run?.area === 'air') airEnd(flight ? 'home' : 'down'); else warTable(); return; }
       if (a === 'backup') { await save(); download(`orbis-${store.meta.universe}-${new Date().toISOString().slice(0, 10)}.json`, store.exportJSON()); continue; }
       if (a === 'restore') { const ok = await restoreFlow(true); if (ok) return; continue; }
@@ -3751,7 +3897,9 @@ async function start(fresh) {
         if (recoilDebt > 0 && now - lastFired > Math.max(0.09, (W?.every || 0.1) * 1.2)) { const back = recoilDebt * Math.min(1, dt * 8); cam.pitch += back * 0.8; recoilDebt -= back; if (recoilDebt < 1e-4) recoilDebt = 0; }
         if (!armed) wantShot = false;
         input.aim = armed && aimHeld; input.face = armed && (aimHeld || trigger || wantShot || now - lastFired < 1.5) ? (window.__faceYaw ?? cam.yaw) : undefined;      // (kept up a moment after the last shot, then back down to your side)
-        if (scrap && !armed && !input.face) input.face = Math.atan2(scrap.pos[0] - ctrl.pos[0], scrap.pos[2] - ctrl.pos[2]);      // (squared up to someone: you face them, and step round them)
+        // Backpedal through a blade recovery instead of turning your back mid-cut.
+        if (W?.form === 'blade' && clock.now() < bladeRecovery && !input.run && input.fwd <= 0 && (input.fwd || input.right)) input.face = cam.yaw;
+        if (scrap && !armed && input.face == null) input.face = Math.atan2(scrap.pos[0] - ctrl.pos[0], scrap.pos[2] - ctrl.pos[2]);      // (squared up to someone: you face them, and step round them)
         avatar.guard?.(!!scrap && !armed);      // (__faceYaw: photographs from the side)
         { const want = input.face != null ? 1 : crouched && armed ? 0.6 : 0; gunK += (want - gunK) * Math.min(1, dt * (want > gunK ? 9 : 4.5)); }      // (up to the shoulder in about a third of a second; down again slower)
         avatar.aimGun?.(gunK, input.face != null ? cam.pitch : 0.15);      // (crouched, the gun's held up ready, level, as riflemen hold it waiting)
@@ -3764,7 +3912,11 @@ async function start(fresh) {
         const kp = (keys.has('ArrowDown') ? 1 : 0) - (keys.has('ArrowUp') ? 1 : 0), kr = (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0);
         const rudder = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
         const manual = kp || kr || rudder;
-        if (docking) { stepDock(dt); ctrl.pos = [flight.pos[0], flight.pos[1] + 2.4, flight.pos[2]]; ctrl.facing = flight.facing; } else {
+        if(passage)advancePassage(dt);
+        else if(quays?.deck){
+          if(quays.walk(dt,keys) && sound.ctx)sound.step(null,'metal',2.55,0);
+        }
+        else if (docking) { stepDock(dt); ctrl.pos = [flight.pos[0], flight.pos[1] + 2.4, flight.pos[2]]; ctrl.facing = flight.facing; } else {
         // the instructor: flying (not hovering, not on the ground), the stick is put to bring the nose round onto where you're aiming
         let ip = 0, ir = 0, iy = 0; if (!aimDir || flight.onGround) aimDir = flight.fwd.slice();
         if (!flight.onGround && flight.airspeed > 35 && !manual) { const S = steerToward(flight, aimDir, true, aimSt, dt); ip = S.pitch; ir = S.roll; iy = S.yaw; }
@@ -3775,10 +3927,23 @@ async function start(fresh) {
           yaw: Math.max(-1, Math.min(1, rudder + iy)), up: keys.has('Space'), down: keys.has('KeyQ'), boost: input.run, brake: keys.has('KeyB'), wind: (w => { const k = 1 - bayShelter(fleet, ...flight.pos); return k >= 1 ? w : w && (Array.isArray(w) ? w.map(v => v * k) : typeof w === 'object' ? Object.fromEntries(Object.entries(w).map(([a, v]) => [a, typeof v === 'number' && a !== 'dir' && a !== 'heading' ? v * k : v])) : w * k); })(weatherAt(planet, t, ctrl.pos).wind) });
         if (manual) aimDir=flight.fwd.slice(); }
         ctrl.pos = [flight.pos[0], flight.pos[1] + 2.4, flight.pos[2]]; ctrl.facing = flight.facing; ctrl.speed = 0;
-        afterFlight(dt, t);
-        if (flight && myCraft && firing) war.fireGuns(myCraft, dt);
+        if (!orbitalBusy()) {
+          const port=nearbyPort();
+          if(port && distanceTo(port,flight.pos)<566){
+            const k=568/(distanceTo(port,flight.pos)||1);
+            flight.pos=flight.pos.map((v,i)=>port.pos[i]+(v-port.pos[i])*k);
+            flight.vel=[0,0,0]; flight.throttle=flight.delivered=0;
+            ui.toast('Station perimeter · E to request docking');
+          }
+          afterFlight(dt, t);
+        }
+        if (flight && !orbitalBusy() && myCraft && firing) war.fireGuns(myCraft, dt);
         // chase camera: behind and a little above, following the heading and part of the pitch
-        if (flight && aimDir && !flight.onGround && flight.pos[1] - altRef < 30000) { const ay = Math.atan2(aimDir[0], aimDir[2]), ap = Math.asin(Math.max(-1, Math.min(1, aimDir[1]))); cam.yaw += Math.atan2(Math.sin(ay - cam.yaw), Math.cos(ay - cam.yaw)) * Math.min(1, dt * 10); cam.pitch += (0.1 - ap - cam.pitch) * Math.min(1, dt * 10); }     // (the view looks where you aim)
+        if (passage) {
+          cam.yaw+=Math.atan2(Math.sin(flight.facing-cam.yaw),Math.cos(flight.facing-cam.yaw))*Math.min(1,dt*6);
+          cam.pitch+=(-flight.pitch+.052-cam.pitch)*Math.min(1,dt*6);
+        }
+        else if (flight && aimDir && !flight.onGround && flight.pos[1] - altRef < 30000) { const ay = Math.atan2(aimDir[0], aimDir[2]), ap = Math.asin(Math.max(-1, Math.min(1, aimDir[1]))); cam.yaw += Math.atan2(Math.sin(ay - cam.yaw), Math.cos(ay - cam.yaw)) * Math.min(1, dt * 10); cam.pitch += (0.1 - ap - cam.pitch) * Math.min(1, dt * 10); }     // (the view looks where you aim)
         else if (flight) { cam.yaw += Math.atan2(Math.sin(flight.facing - cam.yaw), Math.cos(flight.facing - cam.yaw)) * Math.min(1, dt * 6);
           cam.pitch += (0.18 + (0.4 * THREE.MathUtils.smoothstep(flight.pos[1], 30000, 900000) + 0.85 * THREE.MathUtils.smoothstep(flight.pos[1], 500000, 12000000)) - flight.pitch * 0.6 - cam.pitch) * Math.min(1, dt * 3); }     // (from orbit you want to be looking at the planet)
       } else if (ride) {
@@ -3952,6 +4117,10 @@ async function start(fresh) {
     }).filter(Boolean).concat(flight && !ships.some(sh => sh.id === flight.ship.id && !sh.fleet) ? [flown(flight.ship)] : []).concat(airTraffic(planet, s, t, ctrl.pos[0], ctrl.pos[2]).map(a => ({ ...a, c: toRender(...a.c), gear: 0, thrust: 0.7, hover: 0 })))
       .concat(tenders.filter(a => Math.hypot(a.c[0] - ctrl.pos[0], a.c[1] - ctrl.pos[1], a.c[2] - ctrl.pos[2]) < 12000).map(a => ({ ...a, c: toRender(...a.c), gear: a.ground ? 1 : 0, thrust: a.moving ? 0.7 : 0.12, hover: a.moving ? 0.1 : 0.8, ground: a.ground ? 0 : 99, landed: a.ground }))) /* (the great ships' lighters and the carrier's wing: gen/voyages.js) */
       .concat(war.craft.filter(c => c !== myCraft && !c.fixed).map(c => ({ id: 'war' + c.id, model: c.model, c: toRender(c.f.pos[0], c.f.pos[1], c.f.pos[2]), facing: c.f.facing, pitch: c.f.pitch, roll: c.f.roll, colour: c.side === 'raider' ? 0 : 4, rampDown: false, msl: c.missiles, gear: 0, thrust: c.alive ? c.f.throttle : 0, hover: c.f.hover, heat: c.alive ? heatOf(c) : 1, vac: vacOf(c.f.pos[1]) })));
+    if(quays && (flight || quays.models.size)){
+      quays.update(paused?0:dt,flight?.pos,toRender);
+      if(flight && inSpace)shipList.push(...quays.traffic(flight.pos,toRender));
+    }
     shipView.update(shipList, dt); thrustView.update(shipList, dt, origin); tenderLoads.update(tenders, toRender);
     // (a lighter's a solid thing: fly into one and you've hit it)
     if (flight && !docking) for (const a of tenders) { const dx = flight.pos[0] - a.c[0], dy = flight.pos[1] - (a.c[1] + 1.5 - (a.load ? 1.6 : 0)), dz = flight.pos[2] - a.c[2], R = a.r + (a.load ? 1.5 : 0) + Math.max(2, flight.L.W * 0.4), d = Math.hypot(dx, dy, dz); if (d < R && d > 0.01) { const k = (R - d) / d; flight.pos[0] += dx * k; flight.pos[1] += dy * k; flight.pos[2] += dz * k; const sp = flight.airspeed; if (sp > 6) { flight.impact = Math.max(flight.impact || 0, sp); flight.vel[0] *= 0.3; flight.vel[1] *= 0.3; flight.vel[2] *= 0.3; } } }
@@ -4026,7 +4195,7 @@ async function start(fresh) {
       r.life = 0; hurtPlayer(10, 'raider fire'); scare(ctrl.pos, t); break;
     }
     for (let i = bodies.length - 1; i >= 0; i--) if (bodies[i].until < t) bodies.splice(i, 1);
-    agents = agents.filter(a => !bodies.some(b => b.id === a.id) && !mayhem?.holds(a.id)).concat(bodies.map(b => ({ id: b.id, person: b.person, age: b.person.age, pos: b.pos.slice(), facing: b.facing, pose: 'lie', moving: false, activity: 'dead', clip: { id: DEATHS[hashStr(1, String(b.id)) % 3], t: t - (diedAt.get(b.id) ?? diedAt.set(b.id, t).get(b.id)) } })));
+    agents = agents.filter(a => !bodies.some(b => b.id === a.id) && !mayhem?.holds(a.id)).concat(bodies.map(b => ({ id: b.id, person: b.person, age: b.person.age, pos: b.pos.slice(), facing: b.facing, pose: 'lie', moving: false, activity: 'dead', clip: { id: DEATHS[hashStr(1, String(b.id)) % 3], t: t - (b.fellAt ??= t) } })));
     trails.update(dt);
     tracer.material.opacity = Math.max(0, tracer.material.opacity - dt * 9); flash.intensity = Math.max(0, flash.intensity - dt * 400);
     if (pursuit) {
@@ -4165,6 +4334,11 @@ async function start(fresh) {
     window.__deckCrew = deckCrew;
     for(const a of agents) {
       a.speech=voices.motion(a.id);
+      const meeting=a.seg?.place;
+      if(a.task==='caucus' && !a.moving && !a.clip && !a.duel){
+        const beat=t*.91+meeting.seat*2.4;
+        a.exchange={beat,gesture:Math.max(0,Math.cos(beat))**4,nod:Math.sin(beat*2)*.35};
+      }
       if(dialogue?.id!==a.id || a.clip || a.duel || a.bKey || a.pose==='sit' || a.pose==='lie') continue;
       dialogue.dt=dt;
       dialogue.elapsed+=dt;
@@ -4175,7 +4349,10 @@ async function start(fresh) {
       a.glance=.055;
       a.exchange=null;
     }
-    crowd.update(ringPeople.concat(shipFolk, deckCrew, agents.filter(a => !burntAt(a.pos[0], a.pos[2]) && !lostAt(a.pos)).map(a => ({ ...a, pos: toRender(...a.pos), uniform: !!(a.person.job && pop.jobById.get(a.person.job).security), crew: pop.gangOf?.(a.person.id)?.colour || null })).concat(riders, walkers.map(w => ({ ...w, pos: toRender(...w.pos) })), (mayhem ? mayhem.crowd() : []).map(w => ({ ...w, pos: toRender(...w.pos) })))), paused ? 0 : dt, camera.position);
+    if(quays?.deck){
+      if(!crowd.cast.loading)crowd.cast.prepare(avatar.streetClips);
+      crowd.update(quays.camera(camera,toRender),paused?0:dt,camera.position);
+    } else crowd.update(ringPeople.concat(shipFolk, deckCrew, agents.filter(a => !burntAt(a.pos[0], a.pos[2]) && !lostAt(a.pos)).map(a => ({ ...a, pos: toRender(...a.pos), badge:streetBadge(a.person), uniform: !!(a.person.job && pop.jobById.get(a.person.job)?.security), crew: pop.gangOf?.(a.person.id)?.colour || null })).concat(riders, walkers.map(w => ({ ...w, pos: toRender(...w.pos) })), (mayhem ? mayhem.crowd() : []).map(w => ({ ...w, pos: toRender(...w.pos) })))), paused ? 0 : dt, camera.position);
     if (!flight && !ride && !paused && ctrl.mode === 'walk' && avatar.rig) crowd.cast.avoidPlayer(avatar);
     if (!paused && !dying && !flight && !ride && scrap?.pending && t - scrap.swing >= 0.17 && t - scrap.swing <= 0.75) {
       const landed = scrap.touch ? scrap.touch(avatar.object) : t - scrap.swing >= 0.42;
@@ -4189,7 +4366,9 @@ async function start(fresh) {
     if (warDoors.size) { const now = clock.now(); for (const [k, till] of warDoors) if (till < now) warDoors.delete(k); else inUse.push(k); }
     doorView.transient = new Set(inUse.map(k => doorIndex.get(k)).filter(i => i !== undefined));
     { const bq = battleTown(), T = bq && bq !== s ? (bq === homeS ? homeTown : towns.full.get(bq.key)) : null; if (T?.doorView && T.doorView !== doorView) { T.doorView.transient = new Set([...warDoors.keys()].map(k => T.doorIndex.get(k)).filter(i => i !== undefined)); T.doorView.update(dt); } }      // (and the doors of a town fought in that you're not in)
-    if (inside) {
+    if(quays?.deck){
+      shipView.cock=null;
+    } else if (inside) {
       shipView.cock=null;
       driver.update(paused ? 0 : dt,ride || tankV,cam,camera,toRender);
     } else if (!shot && flight && cockpitView) { // the pilot's eye, looking out of the windscreen
@@ -4371,7 +4550,11 @@ async function start(fresh) {
     if (!flight || flight.altitude() < 60) grass.update(ctrl.pos[0], ctrl.pos[2], dt, weatherAt(planet, t, ctrl.pos).wind, cam.yaw + (cam.cur != null && cam.cur < 1 ? 0 : 0)); grass.group.visible = (!flight || flight.altitude() < 60) && !params.has('nograss');
     const camW = [camera.position.x + origin[0], camera.position.y + origin[1], camera.position.z + origin[2]];
     const wx = params.has('weather') ? { ...weatherAt(planet, t, ctrl.pos), ...JSON.parse(params.get('weather')) } : weatherAt(planet, t, ctrl.pos);
-    const skyState = sky.update(t, new THREE.Vector3(rp[0], rp[1], rp[2]), camera.position, wx, ctrl.pos[1] - altRef);
+    const skyState = sky.update(t, new THREE.Vector3(rp[0], rp[1], rp[2]), camera.position, inSpace?null:wx, ctrl.pos[1] - altRef);
+    if(inSpace){
+      sky.ambient.intensity=quays?.deck?.82:.61;
+      if(quays?.deck)sky.sun.intensity*=.28;
+    }
     try { helmLamp(dt, 1 - skyState.day); } catch (e) { console.warn('helmet lamp', e); }
     if (cloudW && !flight && ctrl.pos[1] < cloudOf(planet).deck + 40) {      // fell off a deck, down into the clouds: you come round back on your town's deck, hurt
       const n = homeS.nodes[0], [fx, fz] = homeS.toWorld(n.u + 3, n.v + 3); ctrl.pos = [fx, homeS.h + 0.3, fz]; ctrl.vel = [0, 0, 0]; ride = null; ctrl.mode = 'walk';
@@ -4385,7 +4568,7 @@ async function start(fresh) {
         if (Math.hypot(x - ctrl.pos[0], z - ctrl.pos[2]) > 1500) continue;
         if (hot) { fx.flame([x, top, z], 3); fx.burnLight?.([x, top, z], 2.5, 1); } fx.smoke([x, top + 1, z], hot ? 6 : 3, weatherAt(planet, t, ctrl.pos).wind, hot ? 0.05 : 0.14, hot ? 0.55 : 0.3); } }
     if (skyIsles) skyIsles.update(ctrl.pos[0], ctrl.pos[1], ctrl.pos[2], dt, skyState.dir, origin, THREE.MathUtils.smoothstep(skyState.dir.y, -0.12, 0.08));
-    { const alt = ctrl.pos[1] - altRef; terrainFar.value.set(8000, 15700, alt > 2500 ? alt : 0); { const fadeOn = alt > 2500, tm = terrain.material; if (tm.transparent !== fadeOn) { tm.transparent = fadeOn; tm.needsUpdate = true; root.traverse(o => { if (o.userData.land) o.renderOrder = fadeOn ? -1 : 6; }); } } inSpace = alt > 45000; root.visible = !inSpace; sea.visible = alt < 7000 && !cloudW; if (weatherView.clouds) weatherView.clouds.visible = alt < 22000;
+    { const alt = ctrl.pos[1] - altRef; terrainFar.value.set(8000, 15700, alt > 2500 ? alt : 0); { const fadeOn = alt > 2500, tm = terrain.material; if (tm.transparent !== fadeOn) { tm.transparent = fadeOn; tm.needsUpdate = true; root.traverse(o => { if (o.userData.land) o.renderOrder = fadeOn ? -1 : 6; }); } } inSpace = alt > 45000; root.visible = !inSpace; sea.visible = alt < 7000 && !cloudW;
       globeView.update(dt, ctrl.pos[0], ctrl.pos[2], rp[0], rp[2], alt, skyState.dir, camera, origin[1]);
       const far = alt > 2500 ? Math.max(60000, globeOf(planet).R * 2.4 + alt * 3) : 60000; if (camera.far !== far) { camera.far = far; camera.updateProjectionMatrix(); } sky.stars.scale.setScalar(far > 60000 ? far * 0.92 / 40000 : 1); }
     let underRock = false;
@@ -4402,7 +4585,8 @@ async function start(fresh) {
       });
     }
     const sheltered=underRock || !!world.locate(...ctrl.pos)?.room && !(flight && !cockpitView);
-    weatherView.update(dt, wx, skyState, camera, origin, sheltered);   // under a roof: no rain
+    weatherView.update(dt, wx, skyState, camera, origin, sheltered || inSpace);
+    if (ctrl.pos[1]-altRef>=22000) weatherView.clouds.visible=false;   // under a roof: no rain
     if(moorings){
       moorings.update(ctrl.pos,harbour.near);
       moorings.moveFreight(t,ctrl.pos);
@@ -4418,7 +4602,12 @@ async function start(fresh) {
     } else beam.visible = false;
     // interior lighting follows the room you are in
     const loc = world.locate(...ctrl.pos);
-    if (loc?.room) {
+    roomLight.color.copy(roomLightColour);
+    if(quays?.deck) {
+      roomLight.position.copy(camera.position);roomLight.position.y+=1.32;
+      roomLight.intensity=quays.deck.p.id==='veil'?14:21;
+      roomLight.color.set(quays.deck.p.id==='veil'?0xff9675:quays.deck.p.id==='ward'?0xcce3ff:0xffefd5);
+    } else if (loc?.room) {
       const r = loc.room.rect, c = b2w(loc.b, (r[0] + r[2]) / 2, (loc.k + 1) * loc.plan.H - 0.5, (r[1] + r[3]) / 2);
       const lp = toRender(...c); roomLight.position.set(lp[0], lp[1], lp[2]);
       roomLight.intensity = lightOn(store, loc.b.key, loc.k, loc.room.i) ? 6 + 10 * (1 - (sky.state.day ?? 1)) : 0;
@@ -4446,10 +4635,11 @@ async function start(fresh) {
       else if(shopPrompt)ui.showPrompt(shopPrompt);
       else if(coastAccess()&&(ctrl.swimming||ctrl.pos[1]<moorings.water(ctrl.pos[0],ctrl.pos[2]).y+.6)&&!nv&&!ua&&!rpn)
         ui.showPrompt('<kbd>B</kbd> Launch Tern 8　<kbd>Shift + B</kbd> Launch Cormorant 12');
+      else if (orbitalBusy())ui.showPrompt(orbitalPrompt());
       else if (flight) {
         const why = flight.onGround ? flight.landingProblem() : null, f = flight;
         ui.showPrompt(`<span class="fltape${cockpitView?' cockpit':''}"><b>${Math.round(f.airspeed * 3.6)}</b> km/h · <b>${f.altitude() > 20000 ? `${Math.round(f.altitude() / 1000).toLocaleString()}</b> km` : `${Math.round(f.altitude())}</b> m`} · ${f.vel[1] >= 0 ? '↑' : '↓'}${Math.abs(f.vel[1]).toFixed(1)} m/s · thr <b>${f.throttle < -0.01 ? 'REV ' + Math.round(-f.throttle * 100) : Math.round(f.throttle * 100)}%</b>${f.hover > 0.05 ? ` · lift ${Math.round(f.hover * 100)}%` : ''} · α ${(f.aoa * 57.3).toFixed(0)}° · ${f.gload.toFixed(1)} g${f.assist ? '' : ' · <b class="late">ASSIST OFF</b>'}${myCraft ? ` · hull <b class="${myCraft.hp / myCraft.maxHp < 0.35 ? 'late' : ''}">${Math.max(0, Math.round(myCraft.hp / myCraft.maxHp * 100))}%</b>${myCraft.guns ? ` · msl ${myCraft.missiles} · flares ${myCraft.flares}` : ''}` : ''}${war.missiles.some(m => m.target === myCraft) ? ' · <b class="late">MISSILE</b>' : ''}${f.stalled ? ' · <b class="late">STALL</b>' : Math.abs(f.aoa) > 0.22 && !f.onGround && f.airspeed > f.vs * 0.45 ? ' · <b class="warnc">stall warning</b>' : ''}</span>
-          <small>${f.onGround && why ? `can't land: ${why}` : ''}${docking ? ` · docking with the ${esc(docking.C.name)}` : (() => { const q = !f.onGround && dockTarget(); return q ? ` · <kbd>E</kbd> dock with the ${esc(q.C.name)}` : ''; })()}</small>`);
+          ${!store.deployment && !flight.issued && network ? nearbyPort()?' · <kbd>E</kbd> Dock '+esc(nearbyPort().name):' · <kbd>O</kbd> Local orbit':''}<small>${f.onGround && why ? `can't land: ${why}` : ''}${docking ? ` · docking with the ${esc(docking.C.name)}` : (() => { const q = !f.onGround && dockTarget(); return q ? ` · <kbd>E</kbd> dock with the ${esc(q.C.name)}` : ''; })()}</small>`);
       }
       else if (rampHold > 0) {}
       else if (rpn) ui.showPrompt(shipIsYours(rpn.sh, player) ? `<kbd>E</kbd> ${rpn.down ? 'Raise' : 'Lower'} the ramp — the ${esc(rpn.sh.name)}` : rpn.down ? `The ${esc(rpn.sh.name)} · ${esc(rpn.sh.ownerName)}${rpn.sh.forSale ? ` · for sale, ${PRICES[rpn.sh.model]} cr` : ''}` : `The ${esc(rpn.sh.name)} · ramp locked · hold <kbd>F</kbd> force`);
@@ -4482,14 +4672,18 @@ async function start(fresh) {
           if (d < bd && Math.abs(a.pos[1] - ctrl.pos[1]) < 1.5 && (dx * Math.sin(ctrl.facing) + dz * Math.cos(ctrl.facing)) / (d || 1) > 0.2) { bd = d; best = a; }
         }
         if (best) {
-          const rel = relation(best.id), p = best.person, met = known(store, p.id) || rel;
-          ui.showPrompt(`<kbd>E</kbd> Talk · <b>${esc(met ? p.name : nameFor(p))}</b>${rel ? ` — ${rel}` : ''} · ${p.age}${met ? ' · ' + occupation(pop, p) : ''} <small>· ${best.activity}</small>`);
+          const rel = relation(best.id), p = best.person, met = known(store, p.id) || rel, badge=streetBadge(p);
+          ui.showPrompt(`<kbd>E</kbd> Talk · <b>${esc(met ? p.name : nameFor(p))}</b>${rel ? ` — ${rel}` : ''} · ${p.age}${met ? ' · ' + occupation(pop, p) : ''} <small>· ${badge?esc(badge.group)+' · ':''}${best.activity}</small>`);
         } else { const w = villagerAhead(t); ui.showPrompt(w ? `<kbd>E</kbd> Talk · <b>${villagerChats.has(w.id) ? esc(w.villager.name) : 'a stranger'}</b> · ${w.villager.age} <small>· ${esc(w.doing)}</small>` : null); }
       }
     }
     ui.quiet = !flight && (t - lastShotAt < 12 || performance.now() / 1000 - lastAttack < 8 || !!mayhem?.officers.length || !!(pursuit && pursuit.state !== 'return'));
     const cp = cityPlace(cityView.city, ctrl.pos[0], ctrl.pos[2]);
     ui.updateHud({ planet, s: (d => d > s.R + 3000 ? { ...s, name: `${Math.round(d / 1000).toLocaleString()} km from ${s.name}` } : s)(surfaceDistance(globeOf(planet), s.cx, s.cz, ctrl.pos[0], ctrl.pos[2])), player, t, located: loc, atWork, cell: holdingCell(planet, s, polity), weather: wx, pos: ctrl.pos, cityAt: cp && { label: cp.label, city: cityView.city.name } });
+    if(orbitalBusy()){
+      ui.hud.querySelector('.place').textContent=(quays.deck?.p||passage.port).name;
+      ui.hud.querySelector('.where .sub').textContent=planet.name+' · '+(passage?'In transit':quays.deck.p.type);
+    }
     frames++;
     if (now - fpsT > 1000) {
       fps = frames; frames = 0; fpsT = now;
@@ -4502,7 +4696,7 @@ async function start(fresh) {
     { const line = fighting(), armed = heldRanged() && !flight && !ride && ctrl.mode === 'walk'; sound.listen(ctrl.pos, cam.yaw);
       if (sound.ctx) worldAudio.update(dt,{
         ctrl,wx,day:skyState.day,town:s,room:sheltered,cabin:inside || !!flight && cockpitView,
-        deck:!flight && (!!ringHere() || ctrl.where?.b?.type==='ship'),space:inSpace,
+        deck:!!quays?.deck || !flight && (!!ringHere() || ctrl.where?.b?.type==='ship'),space:inSpace,
         rail:railStep?.state==='Aboard' && !!railTrip,aboard:ride||flight||tankV||railTrip,
         paused:paused||!!docking||!!ftl,walking:!flight&&!ride&&!dying&&!tankV&&!railTrip,
         impact:footImpact,agents,crowd,watercraft:ride?.T.kind==='boat',
@@ -4510,7 +4704,7 @@ async function start(fresh) {
         traffic:{road:traffic,city:cityTraffic,gone:trafficGone,ownShip:flight?.ship?.id}
       });
       if (sound.ctx && !motor && (ride || flight || tankV)) motor=new Motor(sound.ctx,sound.out);
-      motor?.update(paused || docking || ftl ? null : motorState(ride,flight,flight ? cockpitView : inside,tankV),sound.time);
+      motor?.update(paused || docking || ftl || quays?.deck ? null : motorState(ride,flight,flight ? cockpitView : inside,tankV),sound.time);
       const barks = [], aboardB = line && aboardDread() ? strikeView.board.barks : null; if (line && (infantry.F || aboardB)) for (const b of aboardB || infantry.barks) { const M = b.M; if (Math.hypot(M.pos[0] - ctrl.pos[0], M.pos[2] - ctrl.pos[2]) > 70) continue; const v = new THREE.Vector3(...toRender(M.pos[0], M.pos[1] + 2.1, M.pos[2])).project(camera); if (v.z > 1 || Math.abs(v.x) > 1.1 || Math.abs(v.y) > 1.1) continue; barks.push({ x: (v.x + 1) / 2 * innerWidth, y: (1 - v.y) / 2 * innerHeight, text: b.text, side: M.side, life: 2.2 - b.t }); }
       const W = WEAPONS[player.weapon];
       const sc = scoped(); let pip = null;
@@ -4568,10 +4762,10 @@ async function start(fresh) {
         if (O.out > 0.75 && !O.thud) { O.thud = true; fx.shake = Math.max(fx.shake, 0.9); try { sound.boom(ctrl.pos, 400); } catch { } }
         globeView.rush = O.thud ? Math.min(1, (O.out - 0.75) / 0.22) : -1;
         if (O.out > 1.7) { ftl.dispose(); window.__ftlDone = performance.now(); ftl = null; globeView.rush = null; if (O.say) ui.toast(O.say, '', 10000); ftlOut = null; } }
-      if (flight && !docking && !paused && !ftl) hud.draw(flight, myCraft, war, camera, toRender, aimDir, dt); else hud.hide(); }
+      if (flight && !orbitalBusy() && !docking && !paused && !ftl) hud.draw(flight, myCraft, war, camera, toRender, aimDir, dt); else hud.hide(); }
   }
   ftlPumpOff = true; requestAnimationFrame(safeFrame);
-  window.ORBIS = { sound, fieldTools, get metroTrip(){return railTrip;},townLife,workingWater,moorings,boatView,get driverView(){return driver.active(ride||tankV) && !scoped()}, finish, infantryView, get shipsNow() { return ships; }, fleet, fleetClock, aboardOf, voyDests, placed, lighters: () => tenders, berthOf: (m, d = 0) => berthAt(U, m, fleetClock.now() + d), toRender, fromRender, probe, damageBuildings, strikeBuilding, bState, bHoles, ringStructs, ringHouses, vesperStreets, b2w, rebuilding: false, rebuildN: 0, wreckAt: (model, x, z, yaw = 0.4) => { const hk = hulkOf({ ...restPose(model, x, z, yaw, landY, 0.5), t: clock.now() }); hulks.push(hk); return hk; }, get tiltIn() { return tiltIn; }, hulks, shipDamage, shipView, shipDamageState: id => shipDamage.state(id), takeOffForTest: id => takeOff(allShips(clock.now()).find(x => x.id === id)), get terrain() { return terrain; }, vesperStreets, thrustView, crowd, dockTarget, startDock, getDocking: () => docking, capitalView, ringView, vesperB, vesperLift, ringStructs, ringHere, ringStop, meridianLift, get fleet() { return fleet; }, globeView, crossCut, roadView, towns, homeTown, get currentTown() { return currentTown; }, homeS, homeCtx, enterTown, riverFeed, camera, Flight, setFlightForTest: f => { flight = f; }, setRideForTest: r => { ride = r; ctrl.mode = 'ride'; }, vehView, shipView, rocks, prints, flora, wrecks, wreckView, fx, trafficGone, crashRec, get fauna() { return { clear: () => fauna.clear(), spawnTest: (...a) => fauna.spawnTest(...a), sim: fauna, view: faunaView }; }, peopleNearTest: (...a) => peopleNear(...a), get avatar() { return avatar; }, sites: () => siteRooms, get ladders() { return ladders; }, store, planet, get s() { return s; }, ctrl, cam, clock, world, get town() { return town; }, get doorView() { return doorView; }, scene, renderer, ready: false, save, get pop() { return pop; }, get residents() { return residents; }, crowd, getAgents: () => agents, get ctx() { return ctx; }, get polity() { return polity; }, showWork, getPursuit: () => pursuit, startPursuit, cell: holdingCell(planet, s, polity), ui, get propView() { return propView; }, use: { usableAhead, useThing, statusOf, labelOf }, showInventory, getRide: () => ride, getVehicles: () => vehicles, getFlight: () => flight, war, getRaid: () => raid, raidTick, startRaid: () => raidTick(clock.now(), true), fleetWar, front, deploy: () => deployFlow(), deployFoot: () => deployFlow(true), infantry, combat: { aim: v => { aimHeld = v; }, fire: v => { trigger = v; }, throwGrenade: () => throwGrenade(), launcher: () => fireLauncher(), board: () => tankToggle(), get tank() { return tankV; }, get scoped() { return scoped(); }, crouch: v => { crouched = v; }, get state() { return { crouchK, shield, nades, rockets, aimK, bloom, hp: player.hp, zoom: zoomNow(), breath }; } }, armor, holo: () => holoFlow(), ftlJump: to => ftlJump(to), get inSpace() { return inSpace; }, endDeployment: () => endDeployment(), gangs: () => gangsOf(planet, s, pop), townSociety: () => townSociety(planet, s), weatherView, attack, getBodies: () => bodies, cityView, cityTraffic, liftNear, outposts, getMayhem: () => mayhem, takeCar, getRide2: () => ride,  getCityRooms: () => cityRooms, city: getCity(planet), cityPlace, hurtPlayer, setCockpitView: v => { cockpitView = v; }, getShips: () => ships, syncShips, memorials, syncStones, people: { acting, get brawl() { return brawl; }, get scrap() { return scrap; }, brawlNow() { nextBrawl = 0; } }, get proned() { return proned; }, setProne: v => { proned = v; }, bodyContact, planetWar, hulks, get strikeView() { return strikeView; }, get sortie() { return sortie; }, warTable, warZones, warMove, dreadBegin, dreadEnd, camp, get run() { return run; }, skyBegin, sortieEnd, get groundRun() { return groundRun; }, get battle() { return battle; }, groundBegin, groundEnd, get myCraft() { return myCraft; } };
+  window.ORBIS = { quays, get passage(){return passage;}, sound, fieldTools, get metroTrip(){return railTrip;},townLife,workingWater,moorings,boatView,get driverView(){return driver.active(ride||tankV) && !scoped()}, finish, infantryView, get shipsNow() { return ships; }, fleet, fleetClock, aboardOf, voyDests, placed, lighters: () => tenders, berthOf: (m, d = 0) => berthAt(U, m, fleetClock.now() + d), toRender, fromRender, probe, damageBuildings, strikeBuilding, bState, bHoles, ringStructs, ringHouses, vesperStreets, b2w, rebuilding: false, rebuildN: 0, wreckAt: (model, x, z, yaw = 0.4) => { const hk = hulkOf({ ...restPose(model, x, z, yaw, landY, 0.5), t: clock.now() }); hulks.push(hk); return hk; }, get tiltIn() { return tiltIn; }, hulks, shipDamage, shipView, shipDamageState: id => shipDamage.state(id), takeOffForTest: id => takeOff(allShips(clock.now()).find(x => x.id === id)), get terrain() { return terrain; }, vesperStreets, thrustView, crowd, dockTarget, startDock, getDocking: () => docking, capitalView, ringView, vesperB, vesperLift, ringStructs, ringHere, ringStop, meridianLift, get fleet() { return fleet; }, globeView, crossCut, roadView, towns, homeTown, get currentTown() { return currentTown; }, homeS, homeCtx, enterTown, riverFeed, camera, Flight, setFlightForTest: f => { flight = f; }, setRideForTest: r => { ride = r; ctrl.mode = 'ride'; }, vehView, shipView, rocks, prints, flora, wrecks, wreckView, fx, trafficGone, crashRec, get fauna() { return { clear: () => fauna.clear(), spawnTest: (...a) => fauna.spawnTest(...a), sim: fauna, view: faunaView }; }, peopleNearTest: (...a) => peopleNear(...a), get avatar() { return avatar; }, sites: () => siteRooms, get ladders() { return ladders; }, store, planet, get s() { return s; }, ctrl, cam, clock, world, get town() { return town; }, get doorView() { return doorView; }, scene, renderer, ready: false, save, get pop() { return pop; }, get residents() { return residents; }, crowd, getAgents: () => agents, get ctx() { return ctx; }, get polity() { return polity; }, showWork, getPursuit: () => pursuit, startPursuit, cell: holdingCell(planet, s, polity), ui, get propView() { return propView; }, use: { usableAhead, useThing, statusOf, labelOf }, showInventory, getRide: () => ride, getVehicles: () => vehicles, getFlight: () => flight, war, getRaid: () => raid, raidTick, startRaid: () => raidTick(clock.now(), true), fleetWar, front, deploy: () => deployFlow(), deployFoot: () => deployFlow(true), infantry, combat: { aim: v => { aimHeld = v; }, fire: v => { trigger = v; }, throwGrenade: () => throwGrenade(), launcher: () => fireLauncher(), board: () => tankToggle(), get tank() { return tankV; }, get scoped() { return scoped(); }, crouch: v => { crouched = v; }, get state() { return { crouchK, shield, nades, rockets, aimK, bloom, hp: player.hp, zoom: zoomNow(), breath }; } }, armor, holo: () => holoFlow(), ftlJump: to => ftlJump(to), get inSpace() { return inSpace; }, endDeployment: () => endDeployment(), gangs: () => gangsOf(planet, s, pop), townSociety: () => townSociety(planet, s), weatherView, attack, getBodies: () => bodies, cityView, cityTraffic, liftNear, outposts, getMayhem: () => mayhem, takeCar, getRide2: () => ride,  getCityRooms: () => cityRooms, city: getCity(planet), cityPlace, hurtPlayer, setCockpitView: v => { cockpitView = v; }, getShips: () => ships, syncShips, memorials, syncStones, people: { acting, get brawl() { return brawl; }, get scrap() { return scrap; }, brawlNow() { nextBrawl = 0; } }, get proned() { return proned; }, setProne: v => { proned = v; }, bodyContact, planetWar, hulks, get strikeView() { return strikeView; }, get sortie() { return sortie; }, warTable, warZones, warMove, dreadBegin, dreadEnd, camp, get run() { return run; }, skyBegin, sortieEnd, get groundRun() { return groundRun; }, get battle() { return battle; }, groundBegin, groundEnd, get myCraft() { return myCraft; } };
   // let a few frames settle (shadows, env map) before declaring ready for screenshots
   if (params.get('auto') === 'arrive') arrival();
   warTune();

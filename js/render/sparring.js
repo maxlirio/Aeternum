@@ -1,3 +1,4 @@
+import { handPose, fitThumbs } from '../player/hand-pose.js';
 import * as THREE from 'three';
 import { boxing } from './boxing.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -6,8 +7,7 @@ import { bootContact } from '../player/grounding.js';
 import { performanceAt } from '../sim/performance.js';
 
 const bouts = [
-  { clip: 'td_fight', title: 'Exchange', turns: [-0.39, 0.44], center: 0.33, distance: 4.32 },
-  { clip: 'td_osoto', title: 'Reversal', turns: [-0.59, 0.17], center: 0.73, distance: 4.6 }
+  { clip: 'td_fight', title: 'Exchange', turns: [-0.39, 0.44], center: 0.33, distance: 4.32 }
 ];
 
 function deck(scene) {
@@ -213,7 +213,9 @@ export async function sparring(url, impact) {
   scene.background = new THREE.Color(0x18232e);
   scene.fog = new THREE.FogExp2(0x263441, 0.063);
   deck(scene);
+  pack.scene.traverse(fitThumbs);
   const actors = [pack.scene, copyRig(pack.scene, true)];
+  const fists = actors.flatMap(actor => ['l','r'].map(side => handPose(actor.getObjectByName('hand_' + side))));
   const exchange = boxing(pack.scene, THREE.AnimationClip.findByName(pack.animations, 'td_fight_a'));
   const mixers = actors.map(actor => new THREE.AnimationMixer(actor));
   for (const actor of actors) {
@@ -226,7 +228,6 @@ export async function sparring(url, impact) {
     });
   }
   const ground = actors.map(bootContact);
-  const torsos = actors.map(actor => ['spine_03', 'head'].map(name => actor.getObjectByName(name)));
   const offsets = [];
   for (const actor of actors) actor.traverse(node => {
     if (node.isBone && /^(head$|spine_03$|upperarm_[lr]$|lowerarm_[lr]$|hand_[lr]$|thigh_[lr]$|calf_[lr]$|foot_[lr]$)/.test(node.name))
@@ -238,7 +239,7 @@ export async function sparring(url, impact) {
     time = 0;
     sampled = -1;
     paused = false;
-    const clips = index === 0 ? exchange.takes : ['a', 'b'].map(side => THREE.AnimationClip.findByName(pack.animations, bout.clip + '_' + side));
+    const clips = exchange.takes;
     duration = Math.min(...clips.map(clip => clip.duration));
     mixers.forEach((mixer, index) => {
       mixer.stopAllAction();
@@ -246,7 +247,7 @@ export async function sparring(url, impact) {
       action.reset().setLoop(THREE.LoopOnce, 1).play();
       action.clampWhenFinished = true;
       actors[index].position.x = -bout.center;
-      actors[index].rotation.y = bout === bouts[0] && index ? -Math.PI / 2 : Math.PI / 2;
+      actors[index].rotation.y = index ? -Math.PI / 2 : Math.PI / 2;
     });
   }
   function draw(renderer, aspect, dt) {
@@ -267,21 +268,20 @@ export async function sparring(url, impact) {
       const beat = performanceAt(bout.clip, time, Math.max(0, sampled), impact);
       for (const [bone, rotation] of offsets) bone.quaternion.copy(rotation);
       for (const mixer of mixers) mixer.setTime(beat.time);
+      for (const hand of fists) hand?.pose('fist');
       for (const [bone, rotation] of offsets) rotation.copy(bone.quaternion);
-      if (bout === bouts[0]) exchange.sample(beat.time).forEach((frame, i) => actors[i].position.x = frame.forward);
-      else for (const [i, bones] of torsos.entries()) recoil(...bones, beat.response[i]);
+      exchange.sample(beat.time).forEach((frame, i) => actors[i].position.x = frame.forward);
       ground[0](0);
-      ground[1](bout === bouts[1] ? THREE.MathUtils.smootherstep(time, 1.25, 1.89) : 0);
-      separatePair(...actors, new THREE.Vector3(1, 0, 0), bout === bouts[0]);
+      ground[1](0);
+      separatePair(...actors, new THREE.Vector3(1, 0, 0), true);
       sampled = time;
     }
     const angle = THREE.MathUtils.lerp(...bout.turns, sweep);
-    const settle = bout === bouts[1] ? THREE.MathUtils.smoothstep(time, 0.85, 1.95) : 0;
     const distance = (bout.distance + 0.46 * sweep) * Math.max(1, 1.28 / aspect);
     camera.aspect = aspect;
     camera.updateProjectionMatrix();
-    camera.position.set(Math.sin(angle) * distance, 1.29 + 0.95 * settle, Math.cos(angle) * distance);
-    camera.lookAt(0, 0.79 - 0.16 * settle, 0);
+    camera.position.set(Math.sin(angle) * distance, 1.29, Math.cos(angle) * distance);
+    camera.lookAt(0, 0.79, 0);
     renderer.render(scene, camera);
   }
   start(0);

@@ -185,16 +185,18 @@ export class UI {
     setTimeout(() => t.classList.add('out'), ms); setTimeout(() => t.remove(), ms + 600);
   }
 
-  menu({ war = null } = {}) {
+  menu({ war = null, orbit = null } = {}) {
     return new Promise(res => {
       const p = this.panel(`<h2>Paused</h2><p class="fine">Time does not stop — the universe keeps going.</p>
         <button data-a="resume" class="primary">Resume</button>
+        ${orbit ? `<button data-a="orbit">${esc(orbit)}</button>` : ''}
         ${war ? `<button data-a="war">${esc(war)}</button>` : ''}
         <button data-a="leave">Leave the game…</button>
         <button data-a="backup">Download backup</button>
         <button data-a="restore">Restore from backup…</button>
         <button data-a="log">World log</button>
         <details class="controls"><summary>Controls</summary><p>Mouse look · WASD move · Shift run · Space jump, grab a wall, vault · E use, talk, take, get in or on · I inventory · L light · J work · C you<br><br>
+<b>Local orbit</b> · O for the town shuttle or orbital cruise above 5 km. WASD to walk on deck, mouse or arrows to look, E at a counter, O for departures.<br><br>
 <b>Body</b>: Z or Ctrl crouch (at a full run: slide) · X lie down, X again to get up (or move off)<br>
 <b>Fighting</b>: click or hold R fire, strike · aim: hold right click, or hold Alt, or tap right click / V to keep the gun up (same again to lower it) · G grenade · Q launcher · F force, hotwire<br>
 <b>Field kit</b> · 4 grapple to an exposed floor or roof edge within 34 m, tap 4 or Space to release · 5 throw smoke to break sightlines · 6 plant a timed charge on the exterior wall in your sights within 16 m. Stand clear. The kit recharges automatically.<br>

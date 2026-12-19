@@ -37,11 +37,19 @@ export function femaleFace(actor,body){
     if(node)node.visible=false;
   }
   // Keep the animated neck and the hands. Tailoring has already made this geometry private.
+  const gilet = actor.getObjectByName('Gilet+Gilet_collar');
   const geo=body.geometry,p=geo.attributes.position,keep=[];
   const index=geo.index?.array||Array.from({length:p.count},(_,i)=>i);
   for(let i=0;i<index.length;i+=3){
     const a=index[i],b=index[i+1],c=index[i+2];
-    if((p.getY(a)+p.getY(b)+p.getY(c))/3<.719)keep.push(a,b,c);
+    const y=(p.getY(a)+p.getY(b)+p.getY(c))/3;
+    if(y>=.719)continue;
+    // The gilet's long-sleeved undershirt covers these leftover skin panels.
+    if(gilet && y>.2 && y<.60) {
+      const side=Math.abs(p.getX(a)+p.getX(b)+p.getX(c))/3;
+      if(side>.105 && side<.34)continue;
+    }
+    keep.push(a,b,c);
   }
   geo.setIndex(keep);
   const skin=new T.BufferGeometry();

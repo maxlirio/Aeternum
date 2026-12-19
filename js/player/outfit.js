@@ -6,6 +6,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { finishGarment } from './garment-finish.js';
 import { fitGear } from './field-gear.js';
 import { CUTS } from '../game/field-kit.js';
+import { fitThumbs } from './hand-pose.js';
 import { fitShoulders } from './shoulders.js';
 import { addLining } from './lining.js';
 import { zoneOf } from '../game/outfits.js';
@@ -74,8 +75,11 @@ function tuckHem(mesh) {
   mesh.geometry = g;
 }
 
+// Recolouring a worn item must not apply the two shape adjustments again.
+const fittedMeshes = new WeakSet();
+
 // root: the loaded body's scene. look: { file (null: the issue look), hair (its file, with a bare head), dyes: { zone: '#hex' } }. → { zones: { key: { name, colour, meshes } } } of what's on now
-export async function wear(root, look = {}) {
+export async function wear(root, look = {}, { slimSleeves = false } = {}) {
   const S = (root.userData.outfit ??= { base: null, on: [], file: null });
   if (!S.base) {
     S.base = [];
@@ -173,7 +177,11 @@ export async function wear(root, look = {}) {
     m.castShadow = true;
     m.receiveShadow = true;
     m.frustumCulled = false;
-    if (!m.userData.kit) fitShoulders(m);
+    if (!fittedMeshes.has(m)) {
+      if (!m.userData.kit) fitShoulders(m, slimSleeves);
+      fitThumbs(m);
+      fittedMeshes.add(m);
+    }
     finishGarment(m, cut);
     if (m.isSkinnedMesh && !/^(Body|Cards|Eye|Caruncle)/.test(m.name)) {
       for (const q of [].concat(m.material)) q.side = THREE.DoubleSide;

@@ -6,10 +6,9 @@ export const punches = [
   [4.48, 1, 1, 'r', 'jaw']
 ];
 const exchange = punches.filter(punch => punch[2]).map(([time, target, strength]) => [time, target, strength]);
-const reversal = [[0.54, 1, 0.36], [1.294, 1, 1, true]];
 
 export function performanceAt(name, elapsed, previous = elapsed, impact) {
-  const cues = name === 'td_fight' ? exchange : name === 'td_osoto' ? reversal : [];
+  const cues = name === 'td_fight' ? exchange : [];
   let time = elapsed;
   const response = [0, 0];
   for (const [at, receiver, amount, fall] of cues) {

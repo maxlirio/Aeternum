@@ -8,72 +8,19 @@ import { hashStr } from '../core/hash.js';
 import { clipFor } from '../player/mixamo.js';
 import { residentFace } from './resident-face.js';
 import {genderOf,wardrobe,women,men} from '../gen/resident-style.js';
+import {cutFor} from '../gen/orbit.js';
 import {tailor} from './resident-wardrobe.js';
+import { adventurerContact } from '../player/contact.js';
 import { solveLimb } from '../player/limbik.js';
 
 const smooth = THREE.MathUtils.smoothstep;
-const up = new THREE.Vector3(0, 1, 0);
-const reverse = new THREE.Quaternion().setFromAxisAngle(up, Math.PI);
-
-function role(clip, second) {
-  const track = name => clip.tracks.find(item => item.name === name);
-  const rotation = new THREE.Quaternion().fromArray(track('root.quaternion').values);
-  const origin = new THREE.Vector3().fromArray(track('root.position').values);
-  const travel = track('pelvis.position').createInterpolant();
-  const position = new THREE.Vector3();
-  const take = clip.clone();
-  for (const part of take.tracks) {
-    if (part.name === 'root.position') part.values.fill(0);
-    if (part.name === 'root.quaternion' && second) {
-      for (let index = 0; index < part.values.length; index += 4) {
-        new THREE.Quaternion().fromArray(part.values, index).premultiply(reverse).toArray(part.values, index);
-      }
-    }
-    if (part.name === 'pelvis.position') for (let index = 0; index < part.values.length; index += 3) {
-      part.values[index] = part.values[index + 1] = 0;
-    }
-  }
-  return { take, sample(time) {
-    position.fromArray(travel.evaluate(time)).applyQuaternion(rotation).add(origin);
-    return { name: take.name, time, across: position.x, forward: position.z, rest: 0 };
-  } };
-}
-
-function choreography(clips, name) {
-  const first = role(clips.get(name + '_a'), false), second = role(clips.get(name + '_b'), true);
-  const recovery = name === 'td_osoto' && role(clips.get('td_osoto_up'), true);
-  const end = recovery ? 2.25 : first.take.duration;
-  const takes = [first.take, second.take];
-  if (recovery) takes.push(recovery.take);
-  return { name, takes, duration: end + (recovery ? 5.2 : 0), sample(time) {
-    const after = Math.max(0, time - end);
-    const left = first.sample(Math.min(first.take.duration - 0.001, time));
-    const right = recovery && after ? recovery.sample(after) : second.sample(Math.min(end - 0.001, time));
-    const center = recovery ? 0.67 : 0.4;
-    left.forward -= center;
-    right.forward -= center;
-    if (recovery) {
-      right.rest = smooth(time, 1.21, 1.51) * (1 - smooth(after, 0, 0.56));
-      if (after) {
-        left.release = smooth(after, 0.35, 1.38);
-        left.recovering = right.recovering = true;
-        right.lower = 0.148 * smooth(after, 1.28, 2.93);
-        right.forward += 0.76 * smooth(after, 2.12, 4.25);
-        left.forward -= 0.35 * smooth(after, 0.48, 1.53);
-      }
-    }
-    const gap = Math.hypot(left.across - right.across, left.forward - right.forward);
-    const extra = Math.max(0, 0.56 - gap) * 0.5;
-    left.forward -= extra;
-    right.forward += extra;
-    return [left, right];
-  } };
-}
+const downClips = ['death_front', 'death_back', 'dying', 'dazed', 'get_up'];
+const grounded = agent => downClips.includes(agent.clip?.id);
 
 async function citizen(group, outfit, clips, gender) {
   const look = lookOf(outfit);
   const actor = copyRig((await loadOutfit(look.file)).scene);
-  await wear(actor, look);
+  await wear(actor, look, { slimSleeves: gender === 'woman' });
   // A clean dressed template lets neighbours wear the same cut.
   // The player's wardrobe bookkeeping includes references to the whole scene.
   delete actor.userData.outfit;
@@ -93,21 +40,32 @@ function makeCitizen(group,outfit,clips,gender,actor,spawn) {
   const mixer = new THREE.AnimationMixer(actor), actions = new Map();
   const spine = actor.getObjectByName('spine_03'), head = actor.getObjectByName('head');
   const plant = bootContact(actor);
+  const bones = {};
+  actor.traverse(node => { if (node.isBone) bones[node.name] = node; });
+  const contact = adventurerContact(bones);
+  const hips = bones.pelvis.position.clone();
+  let settled = false;
   const daily=workingPose(actor);
   const arm = ['upperarm_r','lowerarm_r','hand_r'].map(name => actor.getObjectByName(name));
   const restArms=fit?['l','r'].map(side=>['upperarm','lowerarm','hand'].map(part=>actor.getObjectByName(part+'_'+side))):[];
+  // The body scale narrows the clavicles as well as the rib cage. Preserve
+  // space for the upper arm when the sleeves hang alongside the ribs.
+  const shoulders = restArms.map(([upper]) => upper.position.clone().multiplyScalar(1.10));
   const target = new THREE.Vector3(), pole = new THREE.Vector3(), wrist = new THREE.Vector3();
   const clothing = [];
   actor.traverse(node => {
     if (!node.isMesh || !/^(Field|Track|Officer|Joggers|Crew|Shirt|Slacks|Cargo|Jacket|Training|Suit|Flight|Cap|Bomber|Mock|Longtee|Tee|Gilet)/.test(node.name)) return;
     clothing.push([node.material, node.material.color.clone(),/^(Cargo|Slacks|Joggers)/.test(node.name)]);
   });
+  const markings=[];
+  actor.traverse(node=>{ if(node.material?.livery) markings.push(node.material.livery); });
   const offsets = [];
   actor.traverse(node => {
-    if (node.isBone && /^(head$|jaw$|spine_03$|upperarm_[lr]$|lowerarm_[lr]$|hand_[lr]$|thigh_[lr]$|calf_[lr]$|foot_[lr]$)/.test(node.name))
+    if (node.isBone && /^(head$|jaw$|neck_01$|spine_0[123]$|upperarm_[lr]$|lowerarm_[lr]$|hand_[lr]$|thigh_[lr]$|calf_[lr]$|foot_[lr]$)/.test(node.name))
       offsets.push([node, node.quaternion.clone()]);
   });
   let phase = 0, walk = 0, gaze = 0, owner, previousPose, previousTime = 0;
+  let pattern;
   const active = new Set();
   function pose(name, time, weight) {
     if (weight <= 0) return;
@@ -125,9 +83,12 @@ function makeCitizen(group,outfit,clips,gender,actor,spawn) {
   }
   actor.visible = false;
   group.add(actor);
-  return { actor, outfit, gender, spawn, feet:['foot_l','foot_r','pelvis'].map(name=>actor.getObjectByName(name)), show(agent, dt, look) {
-    if (owner !== agent.id) {
+  return { actor, outfit, gender, spawn, feet:['foot_l','foot_r','pelvis'].map(name=>actor.getObjectByName(name)), show(agent, dt, look, terrain) {
+    if (owner !== agent.id || pattern !== agent.badge?.pattern) {
+      pattern=agent.badge?.pattern;
       owner = agent.id;
+      settled = false;
+      contact.reset();
       previousPose = null;
       face(agent);
       phase = hashStr(71, String(owner)) % 1000 / 100;
@@ -137,15 +98,28 @@ function makeCitizen(group,outfit,clips,gender,actor,spawn) {
       const palette=[0x9f4d40,0x3c7c80,0xb07635,0x7b4b75,0x324963,0x697052,0xb9af91];
       const color = new THREE.Color(fit ? palette[hashStr(148,owner)%palette.length] : look.suit);
       const legs = new THREE.Color([0x243040,0x4a3832,0x3a4044,0x243732][hashStr(247,owner)%4]);
-      for (const [material,base,pants] of clothing) material.color.copy(base).lerp(pants?legs:color,fit?.82:.66);
+      const badge=agent.badge;
+      const trim=new THREE.Color(badge?.accent ?? 0);
+      for (const mark of markings) mark.set(trim.r,trim.g,trim.b,pattern||0);
+      if (badge) { color.set(badge.suit); legs.set(badge.pad); }
+      for (const [material,base,pants] of clothing) material.color.copy(base).lerp(pants?legs:color,badge?.97:fit?.82:.66);
     }
+    const down = grounded(agent), dead = agent.activity === 'dead';
+    if (dead && settled) {
+      actor.visible = true;
+      actor.position.fromArray(agent.pos);
+      actor.position.y += settled.lift;
+      return;
+    }
+    settled = false;
+    bones.pelvis.position.copy(hips);
     for (const [bone, rotation] of offsets) bone.quaternion.copy(rotation);
     actor.visible = true;
     actor.position.fromArray(agent.pos);
     actor.rotation.set(0,agent.facing,0,'YXZ');
     daily.reset();
     if (agent.dialogue) dt=agent.dialogue.dt;
-    const frame = agent.duel, weight = frame ? frame.weight * (1 - (frame.release || 0)) : agent.clip?.w ?? 0;
+    const frame = agent.duel, weight = down ? (agent.clip.id === 'get_up' ? 1 : smooth(agent.clip.t, 0, .12)) : frame ? frame.weight * (1 - (frame.release || 0)) : agent.clip?.w ?? 0;
     walk = THREE.MathUtils.damp(walk, Number(!!agent.moving), 10, dt);
     phase += dt * (agent.backing ? -1 : 1);
     active.clear();
@@ -162,6 +136,9 @@ function makeCitizen(group,outfit,clips,gender,actor,spawn) {
     }
     for (const [name, action] of actions) if (!active.has(name)) action.weight = 0;
     mixer.update(0);
+    // The idle and walk clips key the original shoulder offsets.
+    for (let i = 0; i < restArms.length; i++) restArms[i][0].position.copy(shoulders[i]);
+    hips.copy(bones.pelvis.position);
     for (const [bone, rotation] of offsets) rotation.copy(bone.quaternion);
     gaze = THREE.MathUtils.damp(gaze, agent.glance ?? 0.19 * Math.sin(phase * 1.4), 6, dt);
     head.rotateY(gaze * (1 - weight));
@@ -178,7 +155,7 @@ function makeCitizen(group,outfit,clips,gender,actor,spawn) {
       actor.updateWorldMatrix(true,false);
       for(const limb of restArms){
         const side=Math.sign(actor.worldToLocal(limb[0].getWorldPosition(wrist)).x);
-        target.set(side*.236,.871,.09+.021*Math.sin(phase*1.8+side));
+        target.set(side*.248,.871,.09+.021*Math.sin(phase*1.8+side));
         pole.set(side*.32,1.14,-.19);
         actor.localToWorld(target);actor.localToWorld(pole);
         limb[2].getWorldPosition(wrist);
@@ -189,7 +166,7 @@ function makeCitizen(group,outfit,clips,gender,actor,spawn) {
       const { gesture, nod, beat } = agent.exchange;
       head.rotateX(nod*.14);
       spine.rotateX(.055*gesture);
-      if (gesture > .001 && arm.every(Boolean)) {
+      if (gesture > .001 && agent.task!=='caucus' && arm.every(Boolean)) {
         actor.updateWorldMatrix(true,false);
         const side = Math.sign(actor.worldToLocal(arm[0].getWorldPosition(wrist)).x);
         target.set(side*(.23+.07*Math.sin(beat*4)),1.19+.08*Math.sin(beat*6),.39);
@@ -202,6 +179,17 @@ function makeCitizen(group,outfit,clips,gender,actor,spawn) {
     spine.rotateX((agent.watching || 0) * 0.08);
     const age = agent.clip?.id === 'punched' ? Math.max(0, (agent.clip.t - 0.9) / 1.4) : 0;
     if (!frame?.boxing) recoil(spine, head, frame?.response || (age / 0.07) * Math.exp(1 - age / 0.07));
+    if (down) {
+      plant(0, agent.pos[1] + .043);
+      if (terrain) {
+        actor.updateMatrixWorld(true);
+        contact.apply(terrain, dt, agent.pos[1]);
+      }
+      // Clamp the final pose and let the floating origin move it as a unit.
+      if (dead && agent.clip.t >= clips.get(agent.clip.id).duration) settled = { lift: actor.position.y - agent.pos[1] };
+      return;
+    }
+    contact.reset();
     if (frame || agent.clip) plant(frame?.rest || 0, agent.pos[1] + 0.043, 0.15, (frame?.lower || 0) * weight);
     else actor.position.y += 0.043;
     daily.apply(agent);
@@ -255,22 +243,22 @@ export class StreetCast {
     this.assigned = new Map();
   }
   async prepare(animations) {
-    if (this.loading || !animations?.some(clip => clip.name === 'td_osoto_up')) return;
+    if (this.loading || !animations?.some(clip => clip.name === 'td_fight_a')) return;
     this.loading = true;
     try {
       const clips = new Map(animations.map(clip => [clip.name, clip]));
-      for (const name of ['punched', 'hook', 'strafe_l']) {
+      for (const name of ['punched', 'hook', 'strafe_l', ...downClips]) {
         const source = clipFor(name);
         if (!source) continue;
         const clip = source.clone();
         const hips = clip.tracks.find(track => track.name === 'pelvis.position').values;
-        for (let index = 0; index < hips.length; index += 3) hips[index] = hips[index + 1] = 0;
+        if (!downClips.includes(name)) for (let index = 0; index < hips.length; index += 3) hips[index] = hips[index + 1] = 0;
         clips.set(name, clip);
       }
       this.clips = clips;
       this.pool = await Promise.all([...men.map(id=>citizen(this.group,id,clips,'man')),
         ...women.map(id=>citizen(this.group,id,clips,'woman'))]);
-      const duels = [boxing(this.pool[0].actor, clips.get('td_fight_a')), choreography(clips, 'td_osoto')];
+      const duels = [boxing(this.pool[0].actor, clips.get('td_fight_a'))];
       for (const duel of duels) for (const take of duel.takes) clips.set(take.name, take);
 
       this.shadows = groundShadows(this.group, this.pool.length);
@@ -289,15 +277,21 @@ export class StreetCast {
   }
   update(list, dt, eye, look) {
     if (!this.duels) return list;
-    const candidates = [];
+    const candidates = [], fallen = [];
     for (const agent of list) {
-      if (!agent.person || agent.age < 18 || (agent.clip && !this.clips.has(agent.clip.id)) ||
-          (agent.uniform && !agent.deckRole) || (!agent.task && (agent.pose === 'lie' || agent.pose === 'sit' || agent.bKey))) continue;
+      if (!agent.person || agent.age < 18 || (agent.clip && !this.clips.has(agent.clip.id))) continue;
       const distance = Math.hypot(agent.pos[0] - eye.x, agent.pos[1] - eye.y, agent.pos[2] - eye.z);
       const existing = this.assigned.has(agent.id);
+      if (grounded(agent)) {
+        if (distance < (existing ? 32 : 26)) fallen.push([distance - (existing ? 4 : 0), agent]);
+        continue;
+      }
+      if ((agent.uniform && !agent.deckRole && !agent.badge) || (!agent.task && (agent.pose === 'lie' || agent.pose === 'sit' || (agent.bKey && !agent.badge)))) continue;
       if (agent.dialogue || agent.duel || distance < (existing ? 17 : 13)) candidates.push([agent.dialogue ? -120 : agent.duel ? -100 : distance - (existing ? 2 : 0), agent]);
     }
     const chosen = candidates.sort((left, right) => left[0] - right[0]).slice(0, 6);
+    // A death must not evict the living or lose its own slot to a bystander.
+    chosen.push(...fallen.sort((left, right) => left[0] - right[0]).slice(0, 10));
     const ids = new Set(chosen.map(([, agent]) => agent.id));
     for (const [id, slot] of this.assigned) if (!ids.has(id)) {
       slot.actor.visible = false;
@@ -307,7 +301,7 @@ export class StreetCast {
       let slot = this.assigned.get(agent.id);
       if (!slot) {
         const gender=genderOf(agent.person);
-        const preferred=agent.workwear || wardrobe(agent.person);
+        const preferred=agent.badge ? cutFor(agent.person,agent.badge) : agent.workwear || wardrobe(agent.person);
         const matching=this.pool.filter(item=>item.gender===gender && item.outfit===preferred);
         slot=matching.find(candidate=>!candidate.actor.visible);
         if(!slot) {
@@ -317,8 +311,8 @@ export class StreetCast {
         this.assigned.set(agent.id, slot);
       }
       slot.floor = agent.pos[1];
-      slot.inContact = !!agent.clip;
-      slot.show(agent, dt, look(agent.id));
+      slot.inContact = !!agent.clip && !grounded(agent);
+      slot.show(agent, dt, look(agent.id), this.terrain);
     }
     const pair = chosen.filter(([, agent]) => agent.duel).map(([, agent]) => this.assigned.get(agent.id).actor);
     if (pair.length === 2) {
@@ -326,6 +320,6 @@ export class StreetCast {
       separatePair(...pair, new THREE.Vector3(Math.sin(angle), 0, Math.cos(angle)), chosen.some(([, agent]) => agent.duel?.boxing));
     }
     this.shadows(this.assigned);
-    return list.filter(agent => !ids.has(agent.id));
+    return list.filter(agent => !ids.has(agent.id) && !(agent.activity === 'dead' && agent.age >= 18));
   }
 }
