@@ -5,10 +5,11 @@
 import { buildingPlan } from './building.js';
 import { buildingToWorld } from './place.js';
 
-const cache = new Map();
+const cache = new WeakMap();
 export function holdingCell(planet, s, polity) {
   const ck = planet.universeSeed.join(':') + '|' + polity.security;
-  if (cache.has(ck)) return cache.get(ck);
+  const cached = cache.get(s);
+  if (cached?.ck === ck) return cached.value;
   const b = s.buildings.find(x => x.key === polity.security);
   if (!b) return null;
   const plan = buildingPlan(planet, s, b), ent = plan.doors[plan.entrance];
@@ -21,7 +22,7 @@ export function holdingCell(planet, s, polity) {
   const doors = room.doors.map(i => plan.doors[i]);
   const lx = (room.rect[0] + room.rect[2]) / 2, lz = (room.rect[1] + room.rect[3]) / 2;
   const cell = { b, plan, room, doors, pos: buildingToWorld(s, b, lx, 0, lz), spot: { k: 0, room: room.i, x: lx, z: lz } };
-  cache.set(ck, cell);
+  cache.set(s, { ck, value: cell });
   return cell;
 }
 const area = r => (r.rect[2] - r.rect[0]) * (r.rect[3] - r.rect[1]);

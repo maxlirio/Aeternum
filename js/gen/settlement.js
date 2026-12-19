@@ -45,16 +45,38 @@ function regionHasSettlement(planet, rx, rz) {
   return wellInside(G, x, z) && wellInside(G, x + REGION, z) && wellInside(G, x, z + REGION) && wellInside(G, x + REGION, z + REGION);
 }
 
-const caches = new WeakMap();    // by planet, so a planet's towns go when it does
+// Streaming a planet queries thousands of regions, including empty ones, in
+// every terrain worker. Retain only nearby results. A town still in use by the
+// simulation or a building must keep its identity on a later lookup.
+const caches = new WeakMap();
+function regionCache() {
+  const live = new Map();
+  const expired = new FinalizationRegistry(({ key, ref }) => {
+    if (live.get(key) === ref) live.delete(key);
+  });
+  return { recent: new Map(), live, expired };
+}
 
 export function getSettlement(planet, rx, rz) {
-  let cache = caches.get(planet); if (!cache) caches.set(planet, cache = new Map());
-  const ck = rx + ',' + rz;
-  if (cache.has(ck)) return cache.get(ck);
-  cache.set(ck, null);       // (while it's being worked out: anything that asks about this region's ground in the meantime sees no town yet)
-  const s = regionHasSettlement(planet, rx, rz) ? generate(planet, rx, rz) : null;
-  cache.set(ck, s);
-  if (s) getPolity(planet, s);            // seats the local authority (names the civic office's owner)
+  let cache = caches.get(planet);
+  if (!cache) caches.set(planet, cache = regionCache());
+  const { recent, live, expired } = cache, ck = rx + ',' + rz;
+  if (recent.has(ck)) return recent.get(ck);
+  let s = live.get(ck)?.deref();
+  if (!s) {
+    // Generation can query the same region recursively through ground sampling.
+    recent.set(ck, null);
+    s = regionHasSettlement(planet, rx, rz) ? generate(planet, rx, rz) : null;
+    if (s) {
+      const ref = new WeakRef(s);
+      live.set(ck, ref);
+      expired.register(s, { key: ck, ref });
+      recent.set(ck, s);
+      getPolity(planet, s);
+    }
+  }
+  recent.set(ck, s);
+  if (recent.size > 160) recent.delete(recent.keys().next().value);
   return s;
 }
 

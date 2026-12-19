@@ -22,7 +22,9 @@ export function sunDirection(planet, t) {
 export class SkySystem {
   constructor(renderer, scene, planet) {
     this.renderer = renderer; this.scene = scene; this.planet = planet;
-    this.sky = new Sky(); farZ(this.sky); this.sky.scale.setScalar(45000); this.sky.renderOrder = -1;
+    this.sky = new Sky(); farZ(this.sky); this.sky.scale.setScalar(45000);
+    // Let opaque geometry fill depth before shading the atmosphere.
+    this.sky.renderOrder = 8;
     const u = this.sky.material.uniforms, A = planet.atmosphere;
     u.turbidity.value = A.turbidity; u.rayleigh.value = A.rayleigh; u.mieCoefficient.value = A.mie; u.mieDirectionalG.value = 0.8;
     this.sky.material.uniforms.uFade = { value: 1 };
@@ -44,7 +46,7 @@ export class SkySystem {
     this.sun = new THREE.DirectionalLight(0xffffff, 3);
     this.sun.castShadow = true;
     const sc = this.sun.shadow;
-    sc.mapSize.set(4096, 4096); sc.bias = -0.0004; sc.normalBias = 0.04;
+    sc.mapSize.set(3072, 3072); sc.bias = -0.0004; sc.normalBias = 0.04;
     const R = 70; Object.assign(sc.camera, { left: -R, right: R, top: R, bottom: -R, near: 1, far: 600 });
     scene.add(this.sun, this.sun.target);
     this.ambient = new THREE.HemisphereLight(0x8fa6c4, 0x3a3226, 0.0);
@@ -104,7 +106,7 @@ export class SkySystem {
     this.sun.color.copy(el > -0.05 ? sunCol : new THREE.Color(0.55, 0.65, 0.9));
     const cover = w ? w.cloud : 0;
     this.sun.intensity = (el > -0.05 ? 5.35 * THREE.MathUtils.smoothstep(el, -0.05, 0.12) : 0.45) * (1 - 0.72 * THREE.MathUtils.smoothstep(cover, 0.45, 0.95));
-    const snap = 70 * 2 / 4096;
+    const snap = 70 * 2 / this.sun.shadow.mapSize.x;
     const fx = Math.round(focus.x / snap) * snap, fz = Math.round(focus.z / snap) * snap;
     this.sun.target.position.set(fx, focus.y, fz);
     this.sun.position.set(fx + lightDir.x * 300, focus.y + lightDir.y * 300, fz + lightDir.z * 300);

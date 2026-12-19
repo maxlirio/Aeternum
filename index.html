@@ -32,6 +32,12 @@
   .hud .where { top: 16px; left: 16px; max-width: 60vw; } .hud .place { font-weight: 600; letter-spacing: 0.02em; }
   .hud .sub { color: var(--dim); font-size: 12px; }
   .hud .clock { top: 16px; right: 16px; text-align: right; } .hud .time { font: 600 20px/1.1 ui-monospace, Menlo, monospace; }
+  .hud .field-kit { position:absolute; bottom:16px; right:16px; font:500 12px/1.8 system-ui; color:#e7f1f3; background:#0a131bc9; border-radius:4px; padding:5px 9px; pointer-events:none; }
+  .field-kit span+span { margin-left:11px; }
+  .field-kit .armed { color:#ffbc69; } .field-kit .cool { color:#94a1a7; }
+  .field-kit kbd { font:600 11px monospace; border:1px solid #889ba5; padding:1px 4px; border-radius:3px; }
+  .field-dot { position:absolute; left:50%; top:50%; width:3px; height:3px; margin:-1.5px; border-radius:50%; background:#ffffffc9; box-shadow:0 0 2px #000; pointer-events:none; }
+  @media (max-width:650px) { .hud .field-kit { bottom:6px; right:6px; font-size:10px; } .field-kit span { display:block; margin-left:0!important; } }
   .hud .stats { bottom: 16px; left: 16px; width: 190px; } .hud .who { font-weight: 600; margin-bottom: 4px; }
   .bar { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--dim); } .bar span { width: 46px; } .panel .bar { margin: 4px 0; font-size: 12px; } .panel .bar span { width: 110px; }
   .bar i { flex: 1; height: 4px; background: rgba(255,255,255,0.12); border-radius: 2px; overflow: hidden; } .bar b { display: block; height: 100%; background: var(--ink); }

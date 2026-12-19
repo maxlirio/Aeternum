@@ -20,12 +20,14 @@ export class WorldStore {
     this.events = [];            // [{ id, t, type, ... }]
     this.jobs = [];              // [{ id, at, kind, target, data }] sorted by (at, id)
     this.player = null;
+    this.deployment = null;
     this.dirty = { meta: false, player: false, deltas: new Set(), events: [], jobsChanged: false };
   }
 
   async open() {
     const data = await this.backend.load();
     if (data) {
+      this.deployment = null;
       this.meta = data.meta; this.player = data.player;
       this.deltas = new Map(data.deltas);
       this.events = data.events; this.jobs = data.jobs;
@@ -35,6 +37,7 @@ export class WorldStore {
 
   create(universeHex, gameTime, realTime) {
     this.meta = { version: SAVE_VERSION, gen: GEN_VERSION, universe: universeHex, created: realTime, gameTime, realTime, nextEvent: 1, nextJob: 1 };
+    this.deployment = null;
     this.deltas.clear(); this.events = []; this.jobs = []; this.player = null;
     this.dirty.meta = true; this.dirty.player = true; this.dirty.jobsChanged = true; this.dirty.wipe = true;
   }
@@ -70,15 +73,32 @@ export class WorldStore {
   cancelJobs(pred) { const n = this.jobs.length; this.jobs = this.jobs.filter(j => !pred(j)); if (this.jobs.length !== n) this.dirty.jobsChanged = true; }
   popDue(t) { if (this.jobs.length && this.jobs[0].at <= t) { this.dirty.jobsChanged = true; return this.jobs.shift(); } return null; }
 
-  setPlayer(p) { this.player = p; this.dirty.player = true; }
+  // During WAR the simulation reads the deployed soldier. Autosave, page
+  // exit, and JSON backup always serialize the same persistent LIFE slot.
+  get savedPlayer() { return this.deployment?.life ?? this.player; }
+  get savedMeta() { return this.deployment ? { ...this.meta, kit: this.deployment.kit } : this.meta; }
+  beginDeployment(soldier, kit) {
+    this.deployment ??= { life: this.player, kit: this.meta.kit, since: soldier.created };
+    this.player = soldier;
+    this.meta.kit = kit;
+    this.dirty.meta = this.dirty.player = true;
+  }
+  endDeployment() {
+    if (!this.deployment) return;
+    this.player = this.deployment.life;
+    this.meta.kit = this.deployment.kit;
+    this.deployment = null;
+    this.dirty.meta = this.dirty.player = true;
+  }
+  setPlayer(p) { this.endDeployment(); this.player = p; this.dirty.player = true; }
   touchPlayer() { this.dirty.player = true; }
 
   async flush() {
     const d = this.dirty;
     const batch = {
       wipe: !!d.wipe,
-      meta: this.meta,
-      player: d.player ? this.player : undefined,
+      meta: this.savedMeta,
+      player: d.player ? this.savedPlayer : undefined,
       deltas: [...d.deltas].map(k => [k, this.deltas.get(k)]),
       events: d.events,
       jobs: d.jobsChanged ? this.jobs : undefined,
@@ -89,11 +109,12 @@ export class WorldStore {
 
   // Whole-save JSON for Backup/Restore.
   exportJSON() {
-    return JSON.stringify({ format: 'orbis-save', meta: this.meta, player: this.player, deltas: [...this.deltas], events: this.events, jobs: this.jobs });
+    return JSON.stringify({ format: 'orbis-save', meta: this.savedMeta, player: this.savedPlayer, deltas: [...this.deltas], events: this.events, jobs: this.jobs });
   }
   async importJSON(text) {
     const o = JSON.parse(text);
     if (o.format !== 'orbis-save' || !o.meta) throw new Error('not an ORBIS save file');
+    this.deployment = null;
     this.meta = o.meta; this.player = o.player; this.deltas = new Map(o.deltas); this.events = o.events; this.jobs = o.jobs;
     this.dirty = { wipe: true, meta: true, player: true, deltas: new Set(this.deltas.keys()), events: [...this.events], jobsChanged: true };
     await this.flush();

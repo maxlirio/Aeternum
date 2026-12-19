@@ -2,7 +2,7 @@
 // stand-in for trees further out, nothing beyond. Tiles are generated a few per frame
 // as you move, so nothing stalls; instance buffers are rebuilt when you've moved far
 // enough to matter. Leaves take the planet's own grass colour.
-import { share } from './share.js';
+import { share, releaseView } from './share.js';
 import * as THREE from 'three';
 import { floraTile, TILE, grassTile, GTILE, SPECIES, TREES } from '../gen/flora.js';
 
@@ -70,6 +70,7 @@ export class FloraView {
   }
   update(x, z, agl = 0, spd = 0) {
     if (!this.ok) return;
+    this.group.visible = agl <= FAR;
     if (agl > FAR) return;     // (from higher than they reach, there's nothing of them to see: they wait till you come down)
     if (spd > 120) { const now = performance.now(); if (now - (this.fastAt || 0) < 250) return; this.fastAt = now; }     // (going this fast they blur past: four times a second is plenty)
     const R = Math.ceil(FAR / TILE), ti = Math.floor(x / TILE), tj = Math.floor(z / TILE);
@@ -115,7 +116,7 @@ export class FloraView {
     const prims = K.far ? this.impostor(K) : K.prims;
     for (const P of prims) {
       if (!P.im || P.im.instanceMatrix.count < n) {
-        if (P.im) { this.group.remove(P.im); P.im.dispose(); }
+        if (P.im) { this.group.remove(P.im); releaseView(P.im); }
         const cap = Math.max(64, Math.ceil(n * 1.4));
         P.im = new THREE.InstancedMesh(share(P.pr.geometry), P.pr.material, cap); P.im.frustumCulled = false; P.im.castShadow = !K.far; P.im.receiveShadow = !K.far;
         if (P.leafy || K.far) P.im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);

@@ -90,11 +90,58 @@ export function formIntoParts(P, F, top, door, slots) {
     for (let i = 0; i < B.pos.length; i += 3) T.pos.push(B.pos[i] - hw, B.pos[i + 1], B.pos[i + 2] - hd); T.nor.push(...B.nor); T.uv.push(...B.uv); }
 }
 // F: gen/forms.js formFor(); top: the roof's height; door: { x, w } on the front wall; lod: 1 near, 0.5 far
-export function drawForm(F, top, door, lod = 1) {
+// Clip architectural trim and a roof's actual pitched or curved triangles.
+// Reuse this output for the collision grid. Subdivide only triangles near
+// a cut, retaining UVs and smooth normals at each new vertex.
+export function tearSkin(by, damage, top) {
+  function signed(x,y,z) {
+    let d=Infinity;
+    for (const [i,[u,v,w,r,face]] of damage.scars.entries()) {
+      if (damage.early && i===damage.scars.length-1 && y>=top-.15) continue;
+      const dy=(y-v)*(face<0 ? 1.1 : .94);
+      const rad=r*(face<0 ? .94:.735);
+      const h=Math.hypot(x-u,dy,z-w)-rad;
+      const grain=Math.min(.17,.07*r);
+      d=Math.min(d,h+grain*(Math.sin(7*x+3*y+z)*.7+Math.cos(13*z-9*y+x)*.3));
+    }
+    return d;
+  }
+  const mix=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
+  const ds=(a,b)=>(a[0]-b[0])**2+(a[1]-b[1])**2+(a[2]-b[2])**2;
+  for(const [slot,B] of Object.entries(by)) {
+    const pos=[],nor=[],uv=[];
+    const emit=p=>{pos.push(p[0],p[1],p[2]);nor.push(p[3],p[4],p[5]);uv.push(p[6],p[7]);};
+    function cut(a,b,c,n) {
+      const ab=ds(a,b),bc=ds(b,c),ca=ds(c,a),diam=Math.sqrt(Math.max(ab,bc,ca));
+      const d=signed((a[0]+b[0]+c[0])/3,(a[1]+b[1]+c[1])/3,(a[2]+b[2]+c[2])/3);
+      if (d>diam*.8+.27) {emit(a);emit(b);emit(c);return;}
+      if (d< -diam*.8-.27) return;
+      if (diam>.31 && n<13) {
+        if (bc>ab && bc>=ca) [a,b,c]=[b,c,a];
+        else if (ca>ab && ca>bc) [a,b,c]=[c,a,b];
+        const m=mix(a,b,.5);
+        cut(a,m,c,n+1);cut(m,b,c,n+1);return;
+      }
+      const poly=[],p=[a,b,c], dist=p.map(v=>signed(v[0],v[1],v[2]));
+      for(let i=0;i<3;i++){
+        const j=(i+1)%3;
+        if(dist[i]>=0) poly.push(p[i]);
+        if((dist[i]>=0)!==(dist[j]>=0)) poly.push(mix(p[i],p[j],dist[i]/(dist[i]-dist[j])));
+      }
+      for(let i=2;i<poly.length;i++) {emit(poly[0]);emit(poly[i-1]);emit(poly[i]);}
+    }
+    const vert=i=>[...B.pos.slice(i,i+3),...B.nor.slice(i,i+3),...B.uv.slice(2*i/3,2*i/3+2)];
+    for(let i=0;i<B.pos.length;i+=9) cut(vert(i),vert(i+3),vert(i+6),0);
+    by[slot]={pos,nor,uv};
+  }
+  return by;
+}
+
+export function drawForm(F, top, door, lod = 1, damage = null) {
   const O = new Out(lod), { w, d } = F, cx = w / 2, cz = d / 2, m = Math.min(w, d) / 2, r = new Rng(F.seed), S = k => Math.max(6, Math.round(k * lod));
   const fat = F.fat * F.j, tall = F.tall * F.jt;
   FORM[F.kind]?.(O, { F, w, d, cx, cz, m, top, r, S, fat, tall, door: door || { x: cx, w: 1.2 } });
-  return O.by;
+  return damage ? tearSkin(O.by,damage,top) : O.by;
 }
 // a flat roof, its edge and a coping, for the forms that stand on one
 function slab(O, { w, d, top }, inset = 0) { O.box('trim', -0.12 + inset, top - 0.05, -0.12 + inset, w + 0.12 - inset, top + 0.18, d + 0.12 - inset); }

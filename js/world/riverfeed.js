@@ -19,6 +19,10 @@ export class RiverFeed {
     }
     // then the roads between towns, in blocks around you, nearest first
     const ti = Math.round(x / TOWN / 5), tj = Math.round(z / TOWN / 5);
+    for (const key of this.roadsDone) {
+      const [i, j] = key.split(',').map(Number);
+      if (Math.max(Math.abs(ti - i), Math.abs(tj - j)) > 2) this.roadsDone.delete(key);
+    }
     for (let d = 0; d <= 1; d++) for (let a = -d; a <= d; a++) for (let b = -d; b <= d; b++) {
       if (Math.max(Math.abs(a), Math.abs(b)) !== d || this.roadsDone.has((ti + a) + ',' + (tj + b))) continue;
       return this.ask((ti + a) * 5, (tj + b) * 5, true);

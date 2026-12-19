@@ -37,6 +37,7 @@ export class CityTrafficView {
     this.mat = new THREE.PointsMaterial({ size: 2.6, sizeAttenuation: true, vertexColors: true, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false });
     this.points = new THREE.Points(g, this.mat); this.points.frustumCulled = false; this.points.name = 'city-traffic-lights';   // world space: under the floating-origin root
     this.q = {}; this.nearby = [];
+    this.view = new THREE.Frustum(); this.projection = new THREE.Matrix4(); this.bound = new THREE.Sphere();
     // the lit lens of each nearby traffic light
     this.lens = new THREE.InstancedMesh(new THREE.SphereGeometry(0.12, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffffff }), 200); this.lens.frustumCulled = false; this.lens.count = 0; this.lens.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(600), 3); this.group.add(this.lens);
   }
@@ -62,6 +63,8 @@ export class CityTrafficView {
     if (far && (this.skip = ((this.skip || 0) + 1) % 4)) return;        // from out of town the streams only need updating now and then
     for (let e = Math.min(n, this.ready + INIT_PER_FRAME); this.ready < e; this.ready++) this.read(this.ready, t);
     let k = 0, nb = 0; const q = this.q, close = !far;
+    const cam = close && this.vehicles.cam;
+    if (cam) this.view.setFromProjectionMatrix(this.projection.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
     for (let i = 0; i < this.ready; i++) {
       if (this.taken.has(i)) continue;             // (someone took it: it's the player's now)
       if (t >= this.until[i]) this.read(i, t);
@@ -73,8 +76,24 @@ export class CityTrafficView {
       }
       if (!close) continue;
       const dx = x - viewer[0], dz = z - viewer[2]; if (Math.abs(dx) > BOX || Math.abs(dz) > BOX) continue;
-      const d = Math.hypot(dx, y - viewer[1], dz); if (d > BOX) continue;
-      const car = F.cars[i]; let v;
+      const dy = y - viewer[1], d2 = dx*dx + dy*dy + dz*dz;
+      if (d2 > BOX * BOX) continue;
+      const car = F.cars[i];
+      // Cull only the visual stand-ins. Keep the light stream and all
+      // nearby drivers, including the ones behind us, in the simulation.
+      if (d2 > (car.ship ? SHIP*SHIP : MANNERS*MANNERS)) {
+        if (nb >= CAP) continue;
+        const pos = toRender(x, y, z);
+        if (cam) {
+          this.bound.center.fromArray(pos);
+          this.bound.radius = car.ship ? 95 : 22;
+          if (!this.view.intersectsSphere(this.bound)) continue;
+        }
+        this.putBox({ ship: car.ship, type: car.type, pos, facing: Math.atan2(this.fx[i], this.fz[i]), colour: car.colour }, nb++);
+        continue;
+      }
+      const d = Math.sqrt(d2);
+      let v;
       if (car.kind === 'ground' && d < MANNERS && (moving || this.life.delayOf(car.id) > 0)) {       // running a little behind its schedule, for good reason
         const qd = vehicleAt(F, car, t - this.life.delayOf(car.id), q);
         v = { id: car.id, i, car, type: car.type, pos: [qd.x, qd.y, qd.z], facing: Math.atan2(qd.fx, qd.fz), colour: car.colour, speed: (qd.speed || 0) * this.life.rateOf(car.id), parked: !qd.moving, stop: redAhead(F, qd, t) };
@@ -90,7 +109,12 @@ export class CityTrafficView {
     const byD = (p, a) => p.d - a.d;
     if (near.length > MAXN) { near.sort(byD); for (const v of near.splice(MAXN)) this.putBox(v, nb++); }
     if (ships.length > MAXS) { ships.sort(byD); for (const v of ships.splice(MAXS)) this.putBox({ ship: v.model, pos: v.c, facing: v.facing, colour: v.colour }, nb++); }
-    this.boxes.count = Math.min(nb, CAP); this.boxes.instanceMatrix.needsUpdate = true; if (this.boxes.instanceColor) this.boxes.instanceColor.needsUpdate = true;
+    this.boxes.count = Math.min(nb, CAP);
+    if (this.boxes.count) for (const a of [this.boxes.instanceMatrix, this.boxes.instanceColor]) {
+      a.clearUpdateRanges();
+      a.addUpdateRange(0, this.boxes.count * a.itemSize);
+      a.needsUpdate = true;
+    }
     this.points.geometry.attributes.position.needsUpdate = true; this.points.geometry.attributes.color.needsUpdate = true;
     this.points.geometry.setDrawRange(0, k);
     this.mat.opacity = 0.04 + 0.9 * night * night; this.mat.size = 2.2 + 2.5 * night;

@@ -9,14 +9,15 @@ import { VEHICLE_COLOURS, TYPES } from './vehicles.js';
 const MIX = Object.values(TYPES).map(T => [T.id, T.w * (T.kind === 'truck' || T.kind === 'van' ? 1.6 : 1)]);
 const pickBy = x => { const tot = MIX.reduce((a, m) => a + m[1], 0); let q = x * tot; for (const [id, w] of MIX) { q -= w; if (q < 0) return id; } return MIX[0][0]; };
 
-const cache = new Map();
+const cache = new WeakMap();
 const LAT = 1.9, KERB = 3.0, PACE = 11, OPEN_PACE = 15;
 // The town's drivers: each has a home on a street and goes about: to another street in town, or off
 // down a road out of town and back later, parking where they stop. A trip is a route through the
 // street graph, keeping right; each starts exactly where the last one ended. Pure in time.
 function roads(planet, s) {
   const ck = (planet.frontier || 0) + '|' + planet.universeSeed.join(':') + '|' + s.key;
-  if (cache.has(ck)) return cache.get(ck);
+  const cached = cache.get(s);
+  if (cached?.ck === ck) return cached.value;
   const adj = new Map(), link = (a, b, r) => (adj.get(a) || adj.set(a, []).get(a)).push({ to: b, r });
   s.roads.forEach((r, i) => { link(r.na, r.nb, i); link(r.nb, r.na, i); });
   const nodeW = n => s.toWorld(s.nodes[n].u, s.nodes[n].v);
@@ -24,7 +25,7 @@ function roads(planet, s) {
   const n = Math.max(14, Math.round(s.roads.length * 0.9)), cars = [];
   for (let k = 0; k < n; k++) { const h = j => hashInts(planet.universeSeed[1] ^ 0x77a1, [hashStr(6, s.key), k, j]) / 4294967296; cars.push({ k, id: `tr:${s.key}:${k}`, type: pickBy(h(1)), colour: Math.floor(h(2) * VEHICLE_COLOURS), period: 300 + 340 * h(3), off: h(4), home: Math.floor(h(5) * s.roads.length) }); }
   const G = { adj, outs, cars, nodeW };
-  cache.set(ck, G);
+  cache.set(s, { ck, value: G });
   return G;
 }
 const stopOf = (planet, s, G, car, n) => {

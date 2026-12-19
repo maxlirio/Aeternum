@@ -11,10 +11,11 @@ const FORMS = {
   commune: t => [`${t} Workers' Commune`, `${t} People's Militia`], syndicate: (t, n) => [`The ${n} Syndicate`, `Syndicate enforcers`],
 };
 
-const cache = new Map();
+const cache = new WeakMap();
 export function getPolity(planet, s) {
   const ck = (planet.frontier || 0) + '|' + planet.seed.join(':') + '|' + s.key;
-  if (cache.has(ck)) return cache.get(ck);
+  const cached = cache.get(s);
+  if (cached?.ck === ck) return cached.value;
   const rng = new Rng(derive(s.address.seed(planet.universeSeed), 'polity'));
   // the administration building nearest the centre houses Civic Security
   const offices = s.buildings.filter(b => b.type === 'office').map(b => [b, Math.hypot((b.rect[0] + b.rect[2]) / 2, (b.rect[1] + b.rect[3]) / 2)]).sort((a, c) => a[1] - c[1]);
@@ -46,7 +47,7 @@ export function getPolity(planet, s) {
   // the civic office belongs to the authority, not to whichever company the generator named
   const hq = s.buildings.find(b => b.key === polity.security);
   if (hq) hq.owner = polity.name;
-  cache.set(ck, polity);
+  cache.set(s, { ck, value: polity });
   return polity;
 }
 

@@ -39,7 +39,7 @@ export function deepZ(renderer, smooth = true, direct = false) {
   const plain = fn => { if (!rev) return fn(); rev = false; apply(); try { return fn(); } finally { rev = true; apply(); } };
   const sm = renderer.shadowMap, smRender = sm.render;
   sm.render = function (lights, scene, camera) { return plain(() => smRender.call(this, lights, scene, camera)); };
-  if (direct) { deep.on = true; deep.plain = plain; return true; }      // (?zscreen, for measuring: straight to the canvas, whose depth is too coarse for far things)
+  if (direct) { deep.on = true; deep.plain = plain; return true; }      // The lens already supplies float depth. Only its final flat pass goes to the canvas.
   // ---- the buffer the picture is drawn into: colour as the canvas has it, depth in 32-bit float, smoothed; and a plain one it's resolved to
   const samples = smooth ? Math.min(4, gl.getParameter(gl.MAX_SAMPLES)) : 0;
   const fb = gl.createFramebuffer(), col = gl.createRenderbuffer(), dep = gl.createRenderbuffer(), fb2 = gl.createFramebuffer(), col2 = gl.createRenderbuffer();

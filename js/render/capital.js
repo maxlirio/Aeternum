@@ -1,3 +1,4 @@
+import { cabinLight, releaseFittings } from './deck-kit.js';
 // Draws the fleet. Its model is a separate download, fetched once the game is running: nobody waits for it at the door.
 // At this size a tile says nothing, so the hull gets its plating here: panels of many sizes, each its own tone, with dark seams, from the ship's own coordinates.
 import * as THREE from 'three';
@@ -139,15 +140,51 @@ function skyview(day) {
   return m;
 }
 export class CapitalView {
-  constructor(scene, lib) { this.group = new THREE.Group(); this.group.name = 'fleet'; scene.add(this.group); this.lib = lib; this.models = {}; this.loading = false; this.day = { value: 1 }; }
+  constructor(scene, lib) { this.group = new THREE.Group(); this.group.name = 'fleet'; scene.add(this.group); this.lib = lib; this.models = {}; this.deckLoads = new Map(); this.loading = false; this.day = { value: 1 }; }
   load() {
     if (this.loading) return; this.loading = true; this.fetch('./assets/capital.glb'); this.fetch('./assets/harrow.glb');      // (the enemy's dreadnought is its own ship, in its own file)
   }
-  fetch(file) {
+  // A wreck and a live ship can use the same deck geometry. Retire it only
+  // when neither needs it. A generation token also handles late network replies.
+  needDeck(C, now) {
+    let entry = this.deckLoads.get(C.model);
+    if (entry?.retryAt && now >= entry.retryAt) entry = null;
+    if (!entry) {
+      entry = { users: new Set() };
+      this.deckLoads.set(C.model, entry);
+      this.fetch('./assets/decks-' + C.model + '.glb', C.model, entry);
+    }
+    entry.users.add(C);
+    entry.last = now;
+  }
+  detachDeck(C) {
+    if (!C.decks) return;
+    C.decks.removeFromParent();
+    for (const child of C.decks.children) {
+      if (child.isGroup) releaseFittings(child);
+      else child.material.dispose();
+    }
+    C.decks = C.interior = null;
+  }
+  trimDecks(now) {
+    for (const [model, entry] of this.deckLoads) {
+      if (now - entry.last < 12000) continue;
+      for (const C of entry.users) this.detachDeck(C);
+      const key = model + '_decks';
+      for (const part of this.models[key] || []) part.g.dispose();
+      delete this.models[key];
+      this.deckLoads.delete(model);
+    }
+  }
+  fetch(file, model, entry) {
     gltfLoader().load(file, gltf => {
+      if (entry && this.deckLoads.get(model) !== entry) return;
       gltf.scene.updateMatrixWorld(true);
-      gltf.scene.traverse(o => { if (!o.isMesh) return; let top = o; while (top.parent && top.parent !== gltf.scene) top = top.parent; const kind = top.userData.kind, list = this.models[kind] || (this.models[kind] = []), slot = o.material.name, g = bakedPart(o); list.push({ g, slot }); });
-    }, undefined, e => console.warn('fleet model', e?.message || e));
+      gltf.scene.traverse(o => { if (!o.isMesh) return; let top = o; while (top.parent && top.parent !== gltf.scene) top = top.parent; const kind = top.userData.kind, list = this.models[kind] || (this.models[kind] = []), slot = o.material.name, g = bakedPart(o, true); list.push({ g, slot }); });
+    }, undefined, e => {
+      if (entry && this.deckLoads.get(model) === entry) entry.retryAt = performance.now() + 12000;
+      console.warn('fleet model', e?.message || e);
+    });
   }
   // Each part is its own stuff. Only the hull's skin carries plating; a nozzle is burnt metal, a frame is steel, a heat tile is a tile.
   partMaterial(slot, C) {
@@ -165,6 +202,14 @@ export class CapitalView {
   // Inside, each ship in its own colours: naval grey, liner cream, yacht white, working yellow-grey. Walls are painted steel, the rest what it's made of.
   deckSurface(slot, C) {
     const plain = (col, rough, metal) => new THREE.MeshStandardMaterial({ color: new THREE.Color(...col), roughness: rough, metalness: metal, envMapIntensity: 0.6 });
+    if (!C.enemy && ['tint','paint','metal','heatshield','fabric','rubber'].includes(slot)) {
+      const m = this.lib.surface(slot === 'tint' ? 'paint' : slot).clone();
+      const liner = C.model === 'halcyon', habitat = C.model === 'meridian';
+      const colours = { tint: habitat ? [0.62,0.71,0.68] : DECK[C.model][0], paint: habitat ? [0.16,0.25,0.26] : DECK[C.model][1], metal: [0.52,0.57,0.61], fabric: liner ? [0.36,0.12,0.12] : habitat ? [0.08,0.31,0.30] : CARPET[C.model] || [0.13,0.22,0.28] };
+      if (colours[slot]) m.color.setRGB(...colours[slot]);
+      m.metalnessMap = null; m.metalness = slot === 'metal' ? .46 : .08; m.roughness = slot === 'fabric' ? .9 : .65;
+      return m;
+    }
     if (slot === 'tint') return plain(DECK[C.model]?.[0] || [0.36, 0.38, 0.4], 0.62, 0.12);
     if (slot === 'paint') return plain(DECK[C.model]?.[1] || [0.2, 0.22, 0.24], 0.55, 0.25);
     if (slot === 'metal') return plain([0.34, 0.35, 0.36], 0.5, 0.35);
@@ -177,7 +222,7 @@ export class CapitalView {
     if (slot === 'ceramic') return plain([0.82, 0.84, 0.82], 0.25, 0.05);
     if (slot === 'mirror') return skyview(this.day);
     if (slot === 'glass') return new THREE.MeshPhysicalMaterial({ color: 0xd6e8f2, roughness: 0.05, metalness: 0.1, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide, envMapIntensity: 0.8 });      // (a bridge's windows, a lift's shaft: looked through)
-    return this.lib.surface(slot);
+    return this.lib.surface(slot).clone();
   }
   // A ship brought down (gen/hulk.js): the same hull, its back broken (torn through at the break, the fore part thrown round from the aft), burnt out:
   // paint gone dark, glass gone, every light dead, and open at the tear so you see into it.
@@ -201,6 +246,7 @@ export class CapitalView {
     this.tornOf.set(g, out); return out;
   }
   update(fleet, toRender, cam, t = 0) {
+    const now = performance.now();
     for (const C of fleet) {
       if (!this.models[C.model]) continue;
       if (C.off) { if (C.mesh) C.mesh.visible = false; if (C.decks) C.decks.visible = false; continue; }      // (over another world, or between: gen/voyages.js)
@@ -218,8 +264,8 @@ export class CapitalView {
       { const j = Math.max(0, ((C.jump || 0) - 0.93) / 0.07), d = (C.drop || 0) ** 3, k = 60 * j * j + 45 * d, off = (j * j * 0.5 - d * 0.5) * 45 * C.length; C.mesh.scale.set(1, 1, 1 + k);
         if (off) { C.mesh.position.x += Math.sin(C.yaw) * off; C.mesh.position.z += Math.cos(C.yaw) * off; } }      // (a ship can leave its station: sim/fleetwar.js)
       // a wreck's decks: in the part of the hull they were built into, lying as it lies, everything that glowed gone dark
-      if (C.wreck) { if (C.dk) { const rp = C.mesh.position, far = Math.hypot(rp.x - cam.x, rp.y - cam.y, rp.z - cam.z), dk = this.models[C.deckModel], base = C.model;
-          if (far < 6000 && !(this.deckLoads ||= new Set()).has(base)) { this.deckLoads.add(base); this.fetch('./assets/decks-' + base + '.glb'); }
+      if (C.wreck) { if (C.dk) { const rp = C.mesh.position, far = Math.hypot(rp.x - cam.x, rp.y - cam.y, rp.z - cam.z), dk = this.models[C.deckModel];
+          if (far < 6000) this.needDeck(C, now);
           if (dk && !C.decks && far < 5000) { C.decks = new THREE.Group(); const black = new THREE.MeshStandardMaterial({ color: 0x060606, roughness: 0.9 }), mats = new Map();
             for (const { g, slot } of dk) { const glows = /^(glow|lamp|neon|nav|screen|mirror)/.test(slot); let mt = (mats.get('#dead') || mats.set('#dead', deadLit(black, 1, C.dk.bend)).get('#dead')); if (!glows) { mt = mats.get(slot); if (!mt) mats.set(slot, mt = deadLit(this.deckSurface(slot, C), 1, C.dk.bend)); }
               const m = new THREE.Mesh(g, mt); m.frustumCulled = false; m.castShadow = false; m.receiveShadow = false; C.decks.add(m); }
@@ -228,9 +274,10 @@ export class CapitalView {
         continue; }
       // the decks inside, once you're near enough to see in
       const dk = this.models[C.ship.model], at = C.ship.at, r = toRender(at.c[0], at.c[1], at.c[2]), far = Math.hypot(r[0] - cam.x, r[1] - cam.y, r[2] - cam.z);      // (from the eye: the render origin only follows you across the ground)
-      if ((far < 5000 || C.enemy) && !(this.deckLoads ||= new Set()).has(C.model)) { this.deckLoads.add(C.model); this.fetch('./assets/decks-' + C.model + '.glb'); }      // (each ship's insides are their own file)
-      if (dk && !C.decks && far < 900) { C.decks = new THREE.Group(); for (const { g, slot } of dk) { const b = this.deckSurface(slot, C), glows = /^(glow|lamp|neon|nav|screen|mirror|glass)/.test(slot), m = new THREE.Mesh(g, glows ? b : g.attributes.color ? bakedLit(b) : roomLit(b, 1, C.ship.layout?.rooms?.[0]?.rect?.[3] ?? C.hangarEnd ?? 47)); m.frustumCulled = false; m.castShadow = false; m.receiveShadow = false; if (slot === 'glass') m.renderOrder = 3; C.decks.add(m); } C.decks.rotation.y = at.facing; this.group.add(C.decks); }
+      if (far < 2200) this.needDeck(C, now);      // (each ship's insides are their own file)
+      if (dk && !C.decks && far < 900) { C.decks = new THREE.Group(); for (const { g, slot } of dk) { const b = this.deckSurface(slot, C), glows = /^(glow|lamp|neon|nav|screen|mirror|glass)/.test(slot), m = new THREE.Mesh(g, glows ? b : g.attributes.color ? (C.enemy ? bakedLit(b) : cabinLight(b,C.model,true)) : roomLit(b, 1, C.ship.layout?.rooms?.[0]?.rect?.[3] ?? C.hangarEnd ?? 47)); m.frustumCulled = false; m.castShadow = false; m.receiveShadow = false; if (slot === 'glass') m.renderOrder = 3; C.decks.add(m); } C.decks.rotation.y = at.facing; this.group.add(C.decks); }
       if (C.decks) { C.decks.visible = far < 1100; C.decks.rotation.y = at.facing; const L = C.deckW / 2, D = C.deckD / 2, c = Math.cos(at.facing), s = Math.sin(at.facing); C.decks.position.set(r[0] - (L * c + D * s), r[1], r[2] - (-L * s + D * c)); }
     }
+    this.trimDecks(now);
   }
 }

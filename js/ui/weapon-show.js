@@ -24,36 +24,6 @@ export function moveOf(id) {
 
 // Sound events follow the same clock as the action. No queued timers survive
 // a change of weapon. Use the game's existing mixer and spatial effects.
-function cue(sound, type, i, equipped) {
-  if (!sound.ok()) return;
-  const { t, g } = sound.chain(0, 0.08, 1, 1.15);
-  const ping = (d, len, f0, f1, vol) => sound.tone(t + d, { len, f0, f1, vol }, g);
-  const click = (d, len, f0, f1, vol) => sound.noise(t + d, { len, f0, f1, vol }, g);
-  const weight = type === 'heavy' || type === 'pump';
-  if (!i) {
-    click(0, 0.34, 240, 1400, 0.35);
-    ping(0.03, 0.37, weight ? 115 : 165, 48, 0.23);
-  } else if (i === 3) {
-    click(0.01, 0.16, 880, 140, 0.22);
-    ping(0, 0.56, 125, 46, 0.29);
-    if (equipped) for (const [j, h] of [392, 587.33, 784].entries()) ping(0.048 * j, 0.75, h * 1.012, h, 0.08);
-  } else if (type === 'energy') {
-    click(0, 0.41, 3100, 420, 0.21);
-    for (const n of [1, 1.49, 2.003]) ping(0, 0.63, 110 * n, i === 1 ? 747 * n : 68 * n, 0.112);
-  } else if (type === 'blade') {
-    click(0, 0.31, 2200, 91, 0.43);
-    for (const n of [730, 1300, 1940]) ping(0.07, 0.48, n, n * 0.925, 0.051);
-  } else {
-    const pull = i === 1,
-      h = weight ? 385 : type === 'sidearm' ? 990 : 670;
-    click(0, 0.085, 3700, 760, 0.38);
-    click(0.024, pull ? 0.23 : 0.09, pull ? 456 : 3600, pull ? 3160 : 323, 0.29);
-    ping(0.021, 0.132, h * 1.4, h, 0.113);
-    ping(0.034, 0.19, h * 0.53, h * 0.24, 0.14);
-    if (!pull) click(0.046, 0.074, 1520, 193, 0.33);
-  }
-}
-
 // Supplement the live two-hand pose. All angles act on the rigid firearm
 // before clearance and IK. The pump travels with the supporting hand.
 function action(type, t, beats) {
@@ -191,14 +161,14 @@ export function weaponShow(light, sound, root, ui) {
     ui.style.setProperty('--progress', (t / seconds) * 100 + '%');
     if (reduced) {
       if (!run.index) {
-        cue(sound, type, 3, equipped);
+        sound.equip(type, 3, equipped);
         run.index = 1;
       }
       return;
     }
     while (run.index < beats.length && t >= beats[run.index]) {
       if (type === 'blade' && run.index === 0) actor.melee(id);
-      cue(sound, type, run.index++, equipped);
+      sound.equip(type, run.index++, equipped);
     }
     run.shine ??= sweepOn(gun, type, equipped);
     run.pose = action(type, t, beats);

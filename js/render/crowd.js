@@ -48,6 +48,13 @@ export class CrowdView {
       l = { suit: r.pick(SUITS), pad: r.pick([0x2a2e33, 0x3a3530, 0x22262a, 0x4a4038]), skin: r.pick(SKIN), hair: r.pick(HAIR), accent: r.pick(ACCENT), scale: r.range(0.92, 1.06) };
       l.phase = r.range(0, 6.28);
       l.pace = r.range(0.9, 1.1);
+      // Colours and gait seeds regenerate from the id. Don't keep a record of
+      // every passer-by ever seen during a long flight across the planet.
+      if (this.looks.size >= MAX * 8) {
+        const first = this.looks.keys().next().value;
+        this.looks.delete(first);
+        this.gait.delete(first);
+      }
       this.looks.set(id, l);
     }
     return l;

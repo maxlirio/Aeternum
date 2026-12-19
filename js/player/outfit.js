@@ -11,11 +11,30 @@ import { addLining } from './lining.js';
 import { zoneOf } from '../game/outfits.js';
 
 const nameOf = (o) => o.userData?.name ?? o.name ?? '';
+// Outfits use the same content-addressed images. Coalesce even simultaneous loads,
+// but keep samplers, UV transforms and colour space local to each glTF texture.
+const sources = new Map();
+const outfitLoader = new GLTFLoader().register((parser) => {
+  const decode = parser.loadImageSource.bind(parser);
+  parser.loadImageSource = (index, loader) => {
+    const uri = parser.json.images[index].uri;
+    if (!uri?.startsWith('tex/')) return decode(index, loader);
+    const key = new URL(uri, new URL(parser.options.path, document.baseURI)).href;
+    let source = sources.get(key);
+    if (!source) {
+      source = decode(index, loader);
+      sources.set(key, source);
+      source.catch(() => sources.delete(key));
+    }
+    return source.then((texture) => texture.clone());
+  };
+  return { name: 'SharedOutfitImages' };
+});
 const files = new Map(); // url → the loaded file (one fetch however often it's put on)
 const load = (url) => {
   let p = files.get(url);
   if (!p) {
-    p = new GLTFLoader().loadAsync(url);
+    p = outfitLoader.loadAsync(url).then(({ scene }) => ({ scene }));
     files.set(url, p);
     p.catch(() => files.delete(url));
   }
@@ -136,6 +155,7 @@ export async function wear(root, look = {}) {
     }
     for (const [m] of S.on) {
       m.parent?.remove(m);
+      m.skeleton?.dispose();
       for (const q of [].concat(m.material)) q.dispose();
     }
     for (const [m, p] of S.base) {

@@ -16,13 +16,13 @@ import { doorstep } from '../gen/place.js';
 import { hash01, hashStr } from '../core/hash.js';
 import { EPOCH } from '../sim/clock.js';
 
-const lives = new WeakMap();      // store → Map(settlement key → live population)
+const lives = new WeakMap();      // store → WeakMap(settlement → live population)
 
 export function livePopulation(planet, s, store, t) {
   let m = lives.get(store);
-  if (!m) lives.set(store, m = new Map());
-  let pop = m.get(s.key);
-  if (!pop) { pop = { ...getPopulation(planet, s) }; pop.base = getPopulation(planet, s); pop.made = new Map(); m.set(s.key, pop); refreshLife(pop, store, t); }
+  if (!m) lives.set(store, m = new WeakMap());
+  let pop = m.get(s);
+  if (!pop) { pop = { ...getPopulation(planet, s) }; pop.base = getPopulation(planet, s); pop.made = new Map(); m.set(s, pop); refreshLife(pop, store, t); }
   return pop;
 }
 

@@ -4,7 +4,7 @@
 // it is ready, so the ground never has holes.
 import { deep } from './deepz.js';
 import * as THREE from 'three';
-import { CHUNK, MAX_LOD } from '../core/units.js';
+import { CHUNK, CHUNK_RES, MAX_LOD } from '../core/units.js';
 import { chunkData } from '../gen/chunk.js';
 import { texture } from './textures.js';
 import { groundTextures } from './materials.js';
@@ -248,13 +248,25 @@ export class TerrainStreamer {
     this.material = terrainMaterial(planet);
     this.tiles = new Map();          // key -> { mesh, lod, i, j }
     this.desired = new Set();
+    this.edited = new Set(); // save-specific terrain never goes into the shared generation cache
+    this.dirty = new Set();  // changed tiles still visible until their replacements arrive
     this.queue = [];
     this.lastSplit = null;
     this.cache = null; this.pre = new Map(); this.asked = new Map();      // (far tiles kept between visits: world/gencache.js)
   }
   useCache(c) { this.cache = c; }
+  async readTile(k) {
+    // A late disk read must not repopulate a retired area or replace a newer read on return.
+    const ticket = { start: performance.now() };
+    this.asked.set(k, ticket);
+    let data;
+    try { data = await this.cache.get('chunk', k); } catch { /* generate it instead */ }
+    if (this.asked.get(k) !== ticket) return;
+    this.asked.set(k, null);
+    if (data && !this.tiles.has(k) && !this.inflight?.has(k)) this.pre.set(k, data);
+  }
   // tiles built on background threads (gen/chunk-worker.js): the frame only turns what comes back into meshes. Without them (or if one
-  // fails) the tiles are built here, as before; the first ground at boot, and a crater's, always are.
+  // fails) the tiles are built here, as before; the first ground at boot always is.
   useWorkers(n = Math.min(3, Math.max(1, (navigator.hardwareConcurrency || 4) - 2))) {
     if (typeof Worker === 'undefined') return;
     try {
@@ -263,16 +275,37 @@ export class TerrainStreamer {
         w.onmessage = ({ data }) => this.landed(w, data); w.onerror = e => { console.warn('terrain thread', e.message); this.dropWorkers(); }; this.pool.push(w); }
     } catch (e) { console.warn('no terrain threads', e); this.dropWorkers(); }
   }
-  dropWorkers() { for (const w of this.pool || []) w.terminate(); for (const [k, J] of this.inflight || []) this.queue.unshift(J); this.pool = null; this.inflight = null; }
+  dropWorkers() {
+    for (const w of this.pool || []) w.terminate();
+    for (const [k, job] of this.inflight || []) {
+      if (job.replace && this.tiles.has(k)) this.dirty.add(k);
+      else this.queue.unshift(job);
+    }
+    this.pool = null;
+    this.inflight = null;
+  }
   send(w, J) {
     const P = this.planet, cr = P.craters?.length || 0; w.job = J; this.inflight.set(J.k, J);
-    w.postMessage({ frontier: P.frontier, universe: P.universeSeed, address: P.address.key, craters: w.crN !== cr ? (P.craters || []) : null, l: J.l, i: J.i, j: J.j }); w.crN = cr;
+    const beds = P.beds?.length || 0;
+    w.postMessage({ frontier: P.frontier, universe: P.universeSeed, address: P.address.key,
+      craters: w.crN !== cr ? (P.craters || []) : null, beds: w.bedN !== beds ? (P.beds || []) : null,
+      l: J.l, i: J.i, j: J.j });
+    w.crN = cr;
+    w.bedN = beds;
   }
   landed(w, d) {
     const J = w.job; w.job = null; if (!J || !this.inflight) return; this.inflight.delete(J.k);
-    if (this.tiles.has(J.k)) return;
-    if (J.stale) { if (this.desired.has(J.k)) this.queue.unshift(J); return; }     // (a crater fell on it while it was being built)
-    if (J.l >= FAR_KEEP && this.cache) this.cache.put('chunk', J.k, d);
+    const old = this.tiles.get(J.k);
+    if (J.stale) {
+      if (old) this.dirty.add(J.k);
+      else if (this.desired.has(J.k)) this.queue.unshift({ k:J.k, l:J.l, i:J.i, j:J.j });
+      return;
+    }
+    if (old) {
+      if (J.replace) this.replaceTile(old, d);
+      return;
+    }
+    if (J.l >= FAR_KEEP && this.cache && !this.edited.has(J.k)) this.cache.put('chunk', J.k, d);
     if (!this.desired.has(J.k)) return;
     this.tiles.set(J.k, { mesh: this.buildTile(J.l, J.i, J.j, false, d), lod: J.l, i: J.i, j: J.j });
   }
@@ -291,12 +324,16 @@ export class TerrainStreamer {
       if (l > 0 && d3 < size * SPLIT) { for (const [a, b] of [[0, 0], [1, 0], [0, 1], [1, 1]]) visit(l - 1, i * 2 + a, j * 2 + b); return; }
       const k = this.key(l, i, j);
       want.add(k);
-      if (!this.tiles.has(k)) { let dq = Infinity; for (const f of [0, 0.33, 0.67, 1]) { const qx = px + (lx - px) * f, qz = pz + (lz - pz) * f; dq = Math.min(dq, Math.hypot(Math.max(x0 - qx, 0, qx - (x0 + size)), Math.max(z0 - qz, 0, qz - (z0 + size)))); } queue.push({ k, l, i, j, dist: dq }); if (l >= FAR_KEEP && this.cache && !this.asked.has(k)) { this.asked.set(k, performance.now()); this.cache.get('chunk', k).then(d => { if (d && !this.tiles.has(k)) this.pre.set(k, d); this.asked.set(k, -1); }); } }
+      if (!this.tiles.has(k)) { let dq = Infinity; for (const f of [0, 0.33, 0.67, 1]) { const qx = px + (lx - px) * f, qz = pz + (lz - pz) * f; dq = Math.min(dq, Math.hypot(Math.max(x0 - qx, 0, qx - (x0 + size)), Math.max(z0 - qz, 0, qz - (z0 + size)))); } queue.push({ k, l, i, j, dist: dq }); if (l >= FAR_KEEP && this.cache && !this.edited.has(k) && !this.asked.has(k) && !this.inflight?.has(k)) this.readTile(k); }
     };
     const r0 = Math.floor((px - VIEW) / S), r1 = Math.floor((px + VIEW) / S), c0 = Math.floor((pz - VIEW) / S), c1 = Math.floor((pz + VIEW) / S);
     for (let i = r0; i <= r1; i++) for (let j = c0; j <= c1; j++) visit(MAX_LOD, i, j);
     queue.sort((a, b) => a.dist - b.dist || a.l - b.l);
     this.desired = want; this.queue = queue;
+    for (const k of this.asked.keys()) if (!want.has(k)) {
+      this.asked.delete(k);
+      this.pre.delete(k);
+    }
   }
 
   update(px, pz, budgetMs = 6, agl = 0, vx = 0, vz = 0) {
@@ -304,10 +341,24 @@ export class TerrainStreamer {
     const cell = Math.floor(px / 32) + ',' + Math.floor(pz / 32) + ',' + Math.floor(Math.log2(1 + Math.max(0, agl) / 50) * 4);
     if (cell !== this.lastSplit) { this.plan(px, pz, Math.max(0, agl), lx, lz); this.lastSplit = cell; }
     const t0 = performance.now();
+    // Coalesce repeated impacts. Only one replacement starts per frame so
+    // a barrage cannot consume all workers while the player is moving.
+    for (const k of this.dirty) {
+      const tile = this.tiles.get(k);
+      if (!tile) { this.dirty.delete(k); continue; }
+      if (this.inflight?.has(k)) continue;
+      if (this.pool) {
+        const worker = this.pool.find(w => !w.job);
+        if (!worker) break;
+        this.send(worker, { k, l: tile.lod, i: tile.i, j: tile.j, replace: true });
+      } else this.replaceTile(tile);
+      this.dirty.delete(k);
+      break;
+    }
     while (this.queue.length && performance.now() - t0 < budgetMs) {
       const q = this.queue.shift();
       if (this.tiles.has(q.k) || !this.desired.has(q.k)) continue;
-      const ask = this.asked.get(q.k); if (ask > 0 && performance.now() - ask < 1500) { this.queue.push(q); if (this.queue.every(x => this.asked.get(x.k) > 0)) break; continue; }     // (a far tile that may be on disk waits a moment for it)
+      const ask = this.asked.get(q.k); if (ask && performance.now() - ask.start < 1500) { this.queue.push(q); if (this.queue.every(x => this.asked.get(x.k))) break; continue; }     // (a far tile that may be on disk waits a moment for it)
       if (this.pool && !this.pre.has(q.k)) { if (this.inflight.has(q.k)) continue; const w = this.pool.find(w => !w.job); if (!w) { this.queue.unshift(q); break; } this.send(w, q); continue; }
       this.tiles.set(q.k, { mesh: this.buildTile(q.l, q.i, q.j), lod: q.l, i: q.i, j: q.j });
     }
@@ -326,8 +377,8 @@ export class TerrainStreamer {
     return true;
   }
   buildTile(l, i, j, fresh = false, given = null) {
-    const k = this.key(l, i, j); let d = given || (!fresh && this.pre.get(k)); this.pre.delete(k);
-    if (!d) { d = chunkData(this.planet, l, i, j); if (l >= FAR_KEEP && this.cache) this.cache.put('chunk', k, d); }
+    const k = this.key(l, i, j); let d = given || (!fresh && this.pre.get(k)); this.pre.delete(k); this.asked.delete(k);
+    if (!d) { d = chunkData(this.planet, l, i, j); if (l >= FAR_KEEP && this.cache && !this.edited.has(k)) this.cache.put('chunk', k, d); }
     if (!given && this.inflight?.has(k)) this.inflight.get(k).stale = true;     // (built here meanwhile: what the thread brings back is spare)
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(d.pos, 3));
@@ -347,12 +398,35 @@ export class TerrainStreamer {
     this.parent.add(mesh);
     return mesh;
   }
-  get pending() { return this.queue.length + (this.inflight?.size || 0); }
+  get pending() { return this.queue.length + (this.inflight?.size || 0) + this.dirty.size; }
   get count() { return this.tiles.size; }
-  // The ground changed under (x, z) within r (a crater): rebuild the tiles over it, in place.
-  refresh(x, z, r) {
-    for (const J of this.inflight?.values() || []) { const s = CHUNK * 2 ** J.l, x0 = J.i * s, z0 = J.j * s; if (!(x + r < x0 || x - r > x0 + s || z + r < z0 || z - r > z0 + s)) J.stale = true; }
-    for (const [k, t] of this.tiles) { const s = CHUNK * 2 ** t.lod, x0 = t.i * s, z0 = t.j * s; if (x + r < x0 || x - r > x0 + s || z + r < z0 || z - r > z0 + s) continue;
-      const mesh = this.buildTile(t.lod, t.i, t.j, true); this.parent.remove(t.mesh); t.mesh.geometry.dispose(); t.mesh = mesh; }
+  replaceTile(tile, data) {
+    const old = tile.mesh;
+    const next = this.buildTile(tile.lod, tile.i, tile.j, true, data);
+    next.position.y = old.position.y;
+    next.updateMatrix();
+    this.parent.remove(old);
+    old.geometry.dispose();
+    tile.mesh = next;
+  }
+  refresh(x, z, radius) {
+    // Match the sampling lattice including the three-sample normal/colour
+    // border. A small crater between two distant samples changes no vertices.
+    for (let l = 0; l <= MAX_LOD; l++) {
+      const size = CHUNK * 2 ** l, step = size / CHUNK_RES;
+      if (Math.hypot(x - Math.round(x/step)*step, z - Math.round(z/step)*step) > radius) continue;
+      const r = radius + 3 * step;
+      for (let i = Math.floor((x-r)/size); i <= Math.floor((x+r)/size); i++) {
+        for (let j = Math.floor((z-r)/size); j <= Math.floor((z+r)/size); j++) {
+          const k = this.key(l, i, j);
+          this.edited.add(k);
+          this.asked.delete(k);
+          this.pre.delete(k);
+          const job = this.inflight?.get(k);
+          if (job) job.stale = true;
+          if (this.tiles.has(k)) this.dirty.add(k);
+        }
+      }
+    }
   }
 }

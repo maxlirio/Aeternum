@@ -1,3 +1,4 @@
+import { Loops, preload } from './acoustics.js';
 // Both live and offline rendering take the same inputs, in SI units.
 const unit = x => Math.min(1,Math.max(0,x));
 export function motorState(ride, flight, inside=false, armor=null) {
@@ -15,58 +16,50 @@ export function motorState(ride, flight, inside=false, armor=null) {
   }
   if (!ride || ride.dead) return null;
   const speed=unit(Math.abs(ride.speed)/ride.T.top);
-  if(ride.T.kind==='boat')return {boat:true,inside,speed,size:ride.T.W/5,load:unit(.15+.62*speed+ride.transfer*.11),wind:speed,scrub:speed**.65};
-  return { ship:false, inside, speed, size:unit(ride.T.L/9), load:unit((ride.transfer||0)/8),
+  if(ride.T.kind==='boat')return {boat:true,inside,speed,size:unit(ride.T.W/5),load:unit(.15+.62*speed+(ride.transfer||0)*.11),wind:speed,scrub:speed**.65};
+  return { ship:false, bike:ride.T.kind==='bike', inside, speed, size:unit(ride.T.L/9), load:unit((ride.transfer||0)/8),
     wind:speed, scrub:ride.air || ride.v.fly ? 0 : unit(Math.hypot(...ride.slide)/3 + Math.max(0,-ride.transfer/18))*speed };
 }
+
+// Pitch follows the drive or turbine. Independent layers follow hull
+// speed, water, airflow and steering, including when coasting.
 export class Motor {
-  constructor(ctx, out) {
+  constructor(ctx,out) {
     this.ctx=ctx;
-    const gain = source => {
-      const g=ctx.createGain(); g.gain.value=0;
-      source.connect(g); g.connect(out); return g.gain;
-    };
-    this.tones=[1,2.01,3.98,8.05].map(ratio=>{
-      const osc=ctx.createOscillator(), level=gain(osc);
-      osc.start();
-      return {ratio,level,hz:osc.frequency};
-    });
-    const noise=ctx.createBufferSource(), buffer=ctx.createBuffer(1,ctx.sampleRate*3,ctx.sampleRate);
-    const values=buffer.getChannelData(0);
-    for (let i=0;i<values.length;i++) values[i]=2*Math.random()-1;
-    noise.buffer=buffer; noise.loop=true; noise.start();
-    const links=ctx.createOscillator();links.type='triangle';
-    this.links={hz:links.frequency,level:gain(links)};links.start();
-    this.bands=['lowpass','bandpass','bandpass'].map(type=>{
-      const filter=ctx.createBiquadFilter(); filter.type=type; filter.Q.value=.78;
-      noise.connect(filter); return {level:gain(filter), hz:filter.frequency};
-    });
+    this.mix=new Loops(ctx,out);
+    this.ready=preload('motors');
   }
-  update(state, t=this.ctx.currentTime) {
-    if (!state && !this.active) return;
+  update(state,t=this.ctx.currentTime) {
+    if(!this.active && !state)return;
+    const m=this.mix;
     this.active=!!state;
-    const {ship,boat,tracked,inside,speed=0,load=0,size=0,wind=0,scrub=0}=state||{};
-    const trim=state ? inside ? .56 : 1 : 0;
-    const set=(param,value,tau=.09)=>param.setTargetAtTime(value,t,tau);
-    // Tyre noise follows road speed. Engine pitch drops on an upshift.
-    const revs=speed*4.3;
-    const gear=Math.min(4,Math.floor(revs+.06));
-    const base=boat ? 32+speed*58+load*19 : tracked ? 39+speed*23+load*29 : ship ? 39+34*load+12*speed :
-      29+12*gear+(revs-gear)*27+15*load;
-    const surge=Math.min(1,Math.abs(load-(this.previousLoad??load))*6);
-    this.previousLoad=load;
-    this.tones.forEach(({level,hz,ratio},i)=>{
-      set(hz,base*(1.14-size*.31)*ratio,.145);
-      set(level,trim*(.38+load*.62)*(tracked?[.179,.114,.063,.017]:ship?[.085,.052,.021,.006]:[.105,.057,.025,.008])[i]);
-    });
-    set(this.links.hz,33+speed*86,.06);
-    set(this.links.level,tracked?(.037+.036*scrub)*speed*trim:0,.065);
-    const gains=[.09+.42*load+.25*surge,
-      (ship?.13:.09)*wind*wind+(ship?.035*load:.085*speed),
-      .13*scrub+.035*surge];
-    this.bands.forEach(({level,hz},i)=>{
-      set(hz,[145+load*(ship?390:125),440+wind*680,boat ? 660+speed*1120 : 1450+scrub*670][i]);
-      set(level,gains[i]*trim);
-    });
+    m.begin(t);
+    if(state){
+      const {tracked,ship,boat,bike,inside,speed=0,load=0,size=0,wind=0,scrub=0}=state;
+      const air=inside?.42:1, hull=inside?.81:1;
+      const outside=inside?1760:12000;
+      const power=(.87+.34*load+.37*speed)*(1.2-size*.45);
+      if(tracked){
+        m.add('armour','diesel',(.27+.27*load)*hull,.6+load*.32+speed*.104,inside?990:3200,0,.12);
+        m.add('tracks','tread',(.57*speed+.34*scrub)*air,.48+1.36*speed,outside,-.18,.087);
+        m.add('weight','track',.48*speed*hull,.45+.61*speed,1310,.09);
+      }else if(boat){
+        m.add('outboard','boat',(.18+.43*load)*hull,power*.84,outside);
+        m.add('wash','foam',scrub*.31*air,.68+.54*speed,8900,.17);
+        m.add('keel','diesel',.18*(.38+load)*size,.56+.21*speed,655);
+      }else if(ship){
+        m.add('drive','jet',hull*(.16+.52*load),power*.47,inside?1130:7200,-.16,.36);
+        m.add('hull','fan',(.155+.23*load)*hull,.59+load*.33+speed*.16,900,.21,.26);
+        m.add('reactor','diesel',(.073+.13*load)*hull,.39+speed*.13,270,.14,.45);
+        m.add('buffet','track',scrub*.39,.78+wind*.21,1450);
+      }else{
+        m.add('lift','fan',hull*(.17+.29*load),power*(bike?1.18:.89),inside?1240:4100,-.12);
+        m.add('thrust','jet',air*(.045+load*.25+speed*.18),power*.83,outside,.11,.18);
+        m.add('vanes','track',air*scrub*.22,.83+speed*.5,2060);
+        if(!bike)m.add('chassis','diesel',(.075+.091*load)*size*hull,power*.57,405);
+      }
+      m.add('flow','air',wind*air*(bike?.37:.225),.82+wind*.66,inside?2060:7400,.05,.26);
+    }
+    m.end(.11);
   }
 }

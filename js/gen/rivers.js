@@ -93,9 +93,17 @@ function townRiver(planet, out, s) {
   const rng = new Rng(derive(planet.seed, 'town-river', [s.rx, s.rz])), far = (x, z) => { const q = settlementNear(planet, x, z); return !(q && Math.hypot(...q.toLocal(x, z)) < q.R + 320); };
   // Any town but the first has fewer goes at it, and its river is no longer than the ones that rise on their own: this runs for every town on the way, and a river that could reach further than the next cell would turn up only once you'd found where it rises.
   const home = !s.rx && !s.rz, tries = home ? 40 : 14, runLen = home ? LONGEST : MAXLEN, lows = new Map(), lowOf = (r, i) => { const k = r.id * 100000 + i; let h = lows.get(k); if (h === undefined) lows.set(k, h = rawHeight(planet, r.pts[i][0], r.pts[i][1])); return h; };
+  const candidates = routes.map(r => {
+    const spots = [];
+    for (let i = r.lead + 2; i < r.pts.length - 2; i++) {
+      const d = Math.hypot(r.pts[i][0] - s.cx, r.pts[i][1] - s.cz) - s.R;
+      if (d > 430 && d < 900) spots.push(i);
+    }
+    return spots.sort((p, q) => lowOf(r, p) - lowOf(r, q));
+  });
   for (let t = 0; t < tries; t++) {
-    const r = routes[t % routes.length], spots = []; for (let i = r.lead + 2; i < r.pts.length - 2; i++) { const d = Math.hypot(r.pts[i][0] - s.cx, r.pts[i][1] - s.cz) - s.R; if (d > 430 && d < 900) spots.push(i); } if (!spots.length) continue;
-    spots.sort((p, q) => lowOf(r, p) - lowOf(r, q));     // where the road's lowest: water finds the same places
+    const r = routes[t % routes.length], spots = candidates[t % routes.length];
+    if (!spots.length) continue;
     const i = spots[Math.min(spots.length - 1, Math.floor(t / 2) * 3)], [cx, cz] = r.pts[i], tx = r.pts[i + 1][0] - r.pts[i - 1][0], tz = r.pts[i + 1][1] - r.pts[i - 1][1], tl = Math.hypot(tx, tz) || 1, nx = tz / tl, nz = -tx / tl;
     // Walk up from the crossing, straight off the road at first and then up the easiest rise (a valley, not a cliff), and the river comes back down that same way, so nothing on its way down is uphill.
     const side = (t % 4 < 2) === (rawHeight(planet, cx + nx * 300, cz + nz * 300) > rawHeight(planet, cx - nx * 300, cz - nz * 300)) ? 1 : -1, up = []; let ux = cx, uz = cz, ua = Math.atan2(nx * side, nz * side), uh = rawHeight(planet, cx, cz);
@@ -105,10 +113,47 @@ function townRiver(planet, out, s) {
     const need = path.length + 10, T = trace(planet, src[0], src[1], 0, rng, path, runLen, 42, need); if (!T || T.pts.length < 15) continue;
     for (let n = T.pts.length - 2; n >= 0; n--) T.pts[n].y = +Math.min(T.pts[n].y, T.pts[n + 1].y + 5).toFixed(2);     // no chutes: where the land drops away the water has cut back into it, like water does
     // A crossing, not a causeway: short spans over the road, and not down a gorge.
-    let spans = 0, longest = 0, high = 0; for (const e of routes) { let run = 0; for (let g = e.lead + 1; g <= e.pts.length; g++) { let wet = false, wy = 0; if (g < e.pts.length) { const [gx, gz] = e.pts[g]; for (let n = 0; n + 1 < T.pts.length && !wet; n++) { const A = T.pts[n], C = T.pts[n + 1], ex = C.x - A.x, ez = C.z - A.z, f = Math.max(0, Math.min(1, ((gx - A.x) * ex + (gz - A.z) * ez) / (ex * ex + ez * ez || 1))); if (Math.hypot(A.x + ex * f - gx, A.z + ez * f - gz) < 16) { wet = true; wy = A.y; } } if (wet) high = Math.max(high, e.h[g] - wy); } if (wet) run++; else { if (run) { spans++; longest = Math.max(longest, run); } run = 0; } } }
-    if (spans > 2 || !spans || longest > 22 || high > 20) continue;
+    if (!shortCrossing(T.pts, routes)) continue;
     out.push([T, 28]); return;
   }
+}
+// Index the 16 m corridor of each river segment first. A road sample
+// only checks segments in its bin, still in the original upstream order.
+function shortCrossing(points, routes) {
+  const bins = new Map();
+  for (let n = 0; n + 1 < points.length; n++) {
+    const a = points[n], b = points[n + 1];
+    const x1 = Math.floor((Math.max(a.x, b.x) + 16) / CELL);
+    const z1 = Math.floor((Math.max(a.z, b.z) + 16) / CELL);
+    for (let x = Math.floor((Math.min(a.x, b.x) - 16) / CELL); x <= x1; x++)
+      for (let z = Math.floor((Math.min(a.z, b.z) - 16) / CELL); z <= z1; z++) {
+        const key = x * 200003 + z;
+        if (!bins.has(key)) bins.set(key, []);
+        bins.get(key).push(n);
+      }
+  }
+  let spans = 0;
+  for (const road of routes) {
+    let run = 0;
+    for (let i = road.lead + 1; i < road.pts.length; i++) {
+      const [x, z] = road.pts[i];
+      const near = bins.get(Math.floor(x / CELL) * 200003 + Math.floor(z / CELL));
+      let wet = false;
+      if (near) for (const n of near) {
+        const a = points[n], b = points[n + 1], dx = b.x - a.x, dz = b.z - a.z;
+        const f = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz || 1)));
+        if (Math.hypot(a.x + dx * f - x, a.z + dz * f - z) < 16) {
+          if (road.h[i] - a.y > 20) return false;
+          wet = true;
+          break;
+        }
+      }
+      if (!wet) { run = 0; continue; }
+      if (run === 0 && ++spans > 2) return false;
+      if (++run > 22) return false;
+    }
+  }
+  return spans > 0;
 }
 // Every region a river near here could have started in has been worked out, once
 function ensure(planet, x, z) {

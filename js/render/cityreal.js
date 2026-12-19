@@ -2,7 +2,7 @@
 // (shell with real openings, floors, stairs, rooms, furniture) and joins the collision
 // world as a structure; its stand-in box in the city's instanced mesh is hidden meanwhile.
 // Built a couple per frame as you approach, dropped when you're far.
-import { share } from './share.js';
+import { share, releaseView } from './share.js';
 import * as THREE from 'three';
 import { MeshBuilder } from './meshbuilder.js';
 import { buildBuilding } from './building-mesh.js';
@@ -25,7 +25,7 @@ export class CityInteriors {
   // Its furniture, built only when you're close (a few draw calls per building you might walk into).
   decor(L, pos) {
     const rec = L.rec, near = pos && rec.decor && Math.hypot(pos[0] - this.s.toWorld((rec.rect[0] + rec.rect[2]) / 2, (rec.rect[1] + rec.rect[3]) / 2)[0], pos[2] - this.s.toWorld((rec.rect[0] + rec.rect[2]) / 2, (rec.rect[1] + rec.rect[3]) / 2)[1]) < 35;
-    if (!near) { if (L.items) { for (const m of L.items) { this.group.remove(m); m.dispose(); } L.items = null; } return; }
+    if (!near) { if (L.items) { for (const m of L.items) { this.group.remove(m); releaseView(m); } L.items = null; } return; }
     if (L.items) return;
     L.items = [];
     const [o, ex, ez] = this.frame(rec), X = new THREE.Vector3(...ex), Z = new THREE.Vector3(...ez), Y = new THREE.Vector3(0, 1, 0), base = new THREE.Matrix4().makeBasis(X, Y, Z), M = new THREE.Matrix4(), col = new THREE.Color();

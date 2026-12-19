@@ -32,11 +32,14 @@ const JOB = {
   hangar: { work: { title: 'Ground crew', hours: [[6, 14], [14, 22]] }, head: 'Hangar chief' },
 };
 
-const cache = new Map();
+const cache = new WeakMap();
 export function getPopulation(planet, s) {
   const ck = (planet.frontier || 0) + '|' + planet.universeSeed.join(':') + '|' + s.key;
-  if (!cache.has(ck)) cache.set(ck, generate(planet, s));
-  return cache.get(ck);
+  const cached = cache.get(s);
+  if (cached?.ck === ck) return cached.value;
+  const value = generate(planet, s);
+  cache.set(s, { ck, value });
+  return value;
 }
 
 function generate(planet, s) {

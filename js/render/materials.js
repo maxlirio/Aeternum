@@ -37,11 +37,19 @@ export async function loadGround() {
   if (!SURF || GROUND_LAYERS.some(k => !SURF[k]?.mean)) return null;
   const read = async (suffix, size) => {
     const c = new OffscreenCanvas(size, size), x = c.getContext('2d', { willReadFrequently: true }), data = new Uint8Array(size * size * 4 * GROUND_LAYERS.length);
-    await Promise.all(GROUND_LAYERS.map(async (k, i) => {
-      const bmp = await groundImage(k, suffix, size);
-      GROUND_LAYERS._bmp = GROUND_LAYERS._bmp || {}; (GROUND_LAYERS._bmp[suffix] = GROUND_LAYERS._bmp[suffix] || [])[i] = bmp;
-    }));
-    GROUND_LAYERS._bmp[suffix].forEach((bmp, i) => { x.clearRect(0, 0, size, size); x.drawImage(bmp, 0, 0); data.set(x.getImageData(0, 0, size, size).data, i * size * size * 4); bmp.close(); });
+    // Copy each decoded layer immediately. Never hold all sixteen full-size bitmaps.
+    let next = 0;
+    async function fill() {
+      while (next < GROUND_LAYERS.length) {
+        const i = next++, bmp = await groundImage(GROUND_LAYERS[i], suffix, size);
+        try {
+          x.clearRect(0, 0, size, size);
+          x.drawImage(bmp, 0, 0);
+          data.set(x.getImageData(0, 0, size, size).data, i * size * size * 4);
+        } finally { bmp.close(); }
+      }
+    }
+    await Promise.all([fill(), fill(), fill(), fill()]);
     const t = new THREE.DataArrayTexture(data, size, size, GROUND_LAYERS.length);
     t.format = THREE.RGBAFormat; t.type = THREE.UnsignedByteType; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = aniso; t.needsUpdate = true;
     t.onUpdate = () => { t.image = { width: size, height: size, depth: GROUND_LAYERS.length, data: null }; t.onUpdate = null; };   // (the GPU has it now: don't keep a second copy in memory)
@@ -54,14 +62,38 @@ export async function loadGround() {
 }
 export const groundTextures = () => GROUND;
 export const surfaceMeans = () => Object.fromEntries(Object.entries(SURF || {}).filter(([, v]) => v.mean).map(([k, v]) => [k, v.mean]));
+// Props and buildings share the same files at different scales. Only the
+// sampler wrapper needs a different repeat. Three can reuse the GPU source.
+const surfaceImages = new Map();
+export function surfaceTexture(url, srgb, tile, anisotropy) {
+  let base = surfaceImages.get(url);
+  if (!base) {
+    const pending = new Set();
+    const texture = new THREE.TextureLoader().load(url, () => {
+      for (const t of pending) t.needsUpdate = true;
+      pending.clear();
+    }, undefined, () => surfaceImages.delete(url));
+    base = { texture, pending };
+    surfaceImages.set(url, base);
+  }
+  const t = new THREE.Texture();
+  t.source = base.texture.source;
+  if (t.image) t.needsUpdate = true;
+  else base.pending.add(t);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(1 / tile, 1 / tile);
+  t.anisotropy = anisotropy;
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
 const cache = new Map();
 // { map, normalMap, roughnessMap, metalnessMap, aoMap } for a baked surface, tiled at its own size (or `metres`)
 export function baked(name, metres) {
   if (!SURF?.[name]) return null;
   const key = name + '@' + (metres || SURF[name].tile);
   if (cache.has(key)) return cache.get(key);
-  const tile = metres || SURF[name].tile, tl = new THREE.TextureLoader();
-  const t = (f, srgb) => { const x = tl.load(BASE + name + f); x.wrapS = x.wrapT = THREE.RepeatWrapping; x.repeat.set(1 / tile, 1 / tile); x.anisotropy = aniso; if (srgb) x.colorSpace = THREE.SRGBColorSpace; return x; };
+  const tile = metres || SURF[name].tile;
+  const t = (f, srgb) => surfaceTexture(BASE + name + f, srgb, tile, aniso);
   const orm = t('_orm.webp', false);
   const out = { map: t('_c.webp', true), normalMap: t('_n.webp', false), roughnessMap: orm, metalnessMap: orm, aoMap: orm };
   cache.set(key, out);

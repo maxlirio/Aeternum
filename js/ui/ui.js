@@ -1,7 +1,6 @@
-// DOM overlays: title, loading, HUD, prompts, toasts, pause menu, leave dialog,
-// "while you were away" report. Plain DOM, no framework.
+// DOM overlays: title, loading, HUD, prompts, toasts, pause menu and leave dialog. Plain DOM, no framework.
 import { ACTIVITIES } from '../sim/processes/character.js';
-import { formatDuration, formatHour, solarHour, dayNumber } from '../sim/clock.js';
+import { formatHour, solarHour, dayNumber } from '../sim/clock.js';
 import { address, townOfKey } from '../gen/settlement.js';
 import { SKILLS, titleOf, roleFor, wageOf, assess } from '../gen/careers.js';
 import { LIFE_EVENTS } from '../sim/processes/life.js';
@@ -24,6 +23,7 @@ export class UI {
         <div class="bar"><span>Hunger</span><i><b class="hunger"></b></i></div>
         <div class="bar"><span>Fitness</span><i><b class="fitness"></b></i></div>
         <div class="credits"></div><div class="job"></div><div class="law"></div><div class="way"></div></div>
+      <div class="field-kit" hidden></div><div class="field-dot" hidden></div>
       <div class="debug hidden"></div>`;
     this.prompt = el('div', 'prompt hidden'); this.root.append(this.prompt);
     this.toasts = el('div', 'toasts'); this.root.append(this.toasts);
@@ -71,7 +71,7 @@ export class UI {
     });
   }
   // the war table: the zones of the war (each a front, a town under threat, the skies over home), and how you go in. → { zone, kind } or null (not today)
-  warTable({ nation, world, zones, home, caps = [], last = null }) {
+  warTable({ nation, world, zones, home, caps = [], last = null, recruit, life }) {
     const e = esc; let sel = zones.find(z => z.hot) || zones[0], kind = null;
     const pts = [home, ...zones, ...caps], x0 = Math.min(...pts.map(p => p.x)), x1 = Math.max(...pts.map(p => p.x)), z0 = Math.min(...pts.map(p => p.z)), z1 = Math.max(...pts.map(p => p.z));
     const span = Math.max(x1 - x0, z1 - z0, 4000) * 1.5, mx = (x0 + x1) / 2, mz = (z0 + z1) / 2, X = x => 150 + (x - mx) / span * 300, Y = z => 110 - (z - mz) / span * 300;      // (north up)
@@ -86,11 +86,11 @@ export class UI {
           ${zones.filter(z => z.id !== 'home').map(z => `<g class="zone${z === sel ? ' sel' : ''}" data-z="${e(z.id)}"><circle cx="${X(z.x).toFixed(1)}" cy="${Y(z.z).toFixed(1)}" r="${z === sel ? 8 : 6}" fill="${tone(z)}"/></g>`).join('')}</svg>`;
         const list = zones.map(z => `<button data-z="${e(z.id)}" class="zone${z === sel ? ' sel' : ''}${z.hot ? ' hot' : ''}"><b>${e(z.name)}</b><small>${e(z.sub)}</small>${z.hold != null ? `<i><b style="width:${Math.round(z.hold)}%;background:${tone(z)}"></b></i>` : ''}</button>`).join('');
         const kinds = sel.kinds.map(k => `<button data-k="${k.key}" class="kind${k.key === kind ? ' sel' : ''}" ${k.ok ? '' : 'disabled'}><b>${e(k.name)}</b><small>${e(k.ok ? k.say : k.why)}</small></button>`).join('');
-        p.querySelector('.card').innerHTML = `<div class="war"><p class="fine">${e(world)} · ${e(nation)}</p><h2>The war</h2>${last ? `<p class="lede warlast">${last}</p>` : ''}
+        p.querySelector('.card').innerHTML = `<div class="war"><p class="fine">${e(world)} · ${e(nation)}</p><h2>The war</h2><p class="fine">${recruit ? 'Deploy as ' + e(recruit) : 'New soldier on each deployment'} · Your fitted loadout</p>${last ? `<p class="lede warlast">${last}</p>` : ''}
           <div class="warcols"><div>${map}<div class="zones">${list}</div></div>
           <div><h3>${e(sel.name)}</h3>${sel.hold != null ? `<div class="standing"><b style="color:${tone(sel)}">${Math.round(sel.hold)}% ours</b> <span>${e(sel.holdSay)}${sel.level ? ` · thrown back ${sel.level === 1 ? 'once' : sel.level + ' times'}` : ''}</span><i><b style="width:${Math.round(sel.hold)}%;background:${tone(sel)}"></b></i></div>` : ''}
             <p class="lede">${e(sel.say)}</p><h3>How you go in</h3>${kinds}
-            <button data-a="go" class="primary" ${kind ? '' : 'disabled'}>Deploy</button><button data-a="no" class="ghost">Not today: stay in ${e(home.name)}</button></div></div></div>`;
+            <button data-a="go" class="primary" ${kind ? '' : 'disabled'}>Deploy</button><button data-a="no" class="ghost">Return to LIFE${life ? " · " + e(life) : ""}</button></div></div></div>`;
       };
       const p = this.panel('', 'title wide family wartable'); draw();
       p.addEventListener('click', ev => {
@@ -108,7 +108,7 @@ export class UI {
       const p = this.panel(`<p class="fine">${e(sub || '')}</p><h2>${e(title)}</h2>
         <ul class="deeds tally">${parts.map(([l, n]) => `<li>${e(l)} <span>+${n}</span></li>`).join('')}<li class="sum"><b>Standing</b> <span>+${total}</span></li>${pay ? `<li class="sum"><b>Pay</b> <span>+${pay} cr</span></li>` : ''}</ul>
         ${after ? `<div class="standing"><b>${e(after.name)}</b> <span>${record.renown} standing${after.next ? ` · ${after.toNext} to ${e(after.next.name)}` : ''}</span><i><b style="width:${Math.round(after.frac * 100)}%"></b></i>${before && after.i > before.i ? `<small class="rose">Your name is ${e(after.name.toLowerCase())} now. ${e(after.say)}</small>` : ''}</div>` : ''}
-        ${alive ? `<button data-a="again" class="primary">${e(again)}</button><button data-a="stay">Stay in the world</button>` : ''}
+        ${alive ? `<button data-a="again" class="primary">${e(again)}</button><button data-a="stay">Return to LIFE</button>` : ''}
         <button data-a="family">Back to the armoury</button>`, 'title debrief');
       p.addEventListener('click', ev => { const a = ev.target.closest('button')?.dataset.a; if (a) res(a); });
     });
@@ -131,6 +131,21 @@ export class UI {
     $('.ltext', this.current).textContent = text;
     $('.progress b', this.current).style.width = Math.round(frac * 100) + '%';
   }
+  fieldKit(tools, visible) {
+    const row = this.kitRow ||= $('.field-kit', this.hud);
+    const dot = this.kitDot ||= $('.field-dot', this.hud);
+    if (row.hidden === visible) row.hidden = dot.hidden = !visible;
+    if (!visible) return;
+    const { grapple, smoke, breach } = tools.cool;
+    const state = [grapple,smoke,breach].map(Math.ceil).join('/') + !!tools.rope + Math.ceil(tools.charge?.fuse || 0);
+    if (state === this.kitState) return;
+    this.kitState = state;
+    row.innerHTML = [grapple, smoke, breach].map((t,i) => {
+      const live = i===0 && tools.rope || i===2 && tools.charge;
+      const label = live ? i===0 ? 'Release' : 'Armed '+Math.ceil(tools.charge.fuse)+'s' : ['Grapple','Smoke','Breach'][i];
+      return '<span class="'+(live ? 'armed' : t ? 'cool' : '')+'"><kbd>'+(4+i)+'</kbd> '+label+(t && !live ? ' '+Math.ceil(t)+'s' : '')+'</span>';
+    }).join('');
+  }
   showHud(on) { this.hud.classList.toggle('hidden', !on); }
 
   updateHud(g) {
@@ -142,7 +157,7 @@ export class UI {
     if (g.cityAt && !located?.b) { $('.place', this.hud).textContent = g.cityAt.label; $('.where .sub', this.hud).textContent = `${g.cityAt.city} · ${planet.name}`; }
     $('.time', this.hud).textContent = formatHour(h);
     $('.clock .sub', this.hud).textContent = `Day ${dayNumber(planet, t)} · ${(planet.dayLength / 3600).toFixed(1)} h day${g.weather ? ' · ' + g.weather.label : ''}`;
-    $('.who', this.hud).textContent = `${player.name}, ${player.age}`;
+    $('.who', this.hud).textContent = `${player.deployment ? "WAR · " : ""}${player.name}, ${player.age}`;
     $('.fatigue', this.hud).style.width = Math.round(player.fatigue * 100) + '%';
     const hb = $('.health', this.hud); hb.style.width = Math.round(player.hp ?? 100) + '%'; hb.style.background = (player.hp ?? 100) < 35 ? '#e0675a' : '';
     $('.fitness', this.hud).style.width = Math.round(player.fitness * 100) + '%';
@@ -182,6 +197,7 @@ export class UI {
         <details class="controls"><summary>Controls</summary><p>Mouse look · WASD move · Shift run · Space jump, grab a wall, vault · E use, talk, take, get in or on · I inventory · L light · J work · C you<br><br>
 <b>Body</b>: Z or Ctrl crouch (at a full run: slide) · X lie down, X again to get up (or move off)<br>
 <b>Fighting</b>: click or hold R fire, strike · aim: hold right click, or hold Alt, or tap right click / V to keep the gun up (same again to lower it) · G grenade · Q launcher · F force, hotwire<br>
+<b>Field kit</b> · 4 grapple to an exposed floor or roof edge within 34 m, tap 4 or Space to release · 5 throw smoke to break sightlines · 6 plant a timed charge on the exterior wall in your sights within 16 m. Stand clear. The kit recharges automatically.<br>
 <b>Trackpad</b>: two-finger tap puts the gun up and leaves it up, then click to fire; or V to aim and R to fire<br><br>
 On a wall: WASD climb · Shift faster · Space leap · Q let go<br>Vehicles and tanks: V driver view · W/S throttle · A/D steer · E exit<br><b>Boats</b> · E board or leave · WASD throttle and steer · Shift full power · Space stop · V helm view<br>At the water’s edge or swimming, B launches a Tern 8 and Shift+B launches a Cormorant 12.<br>Tank sight: right click or Alt · Space machine gun<br>Hover vehicles: Shift boost · Space/Q up and down when airborne<br>Flying: W/S thrust · mouse stick · A/D rudder · Space/Q lift · B brakes · X assist · V view · hold click guns · F missile · G flares</p></details>`, 'menu');
       p.addEventListener('click', e => { const a = e.target.dataset.a; if (a) res(a); });
@@ -200,20 +216,6 @@ On a wall: WASD climb · Shift faster · Space leap · Q let go<br>Vehicles and 
       <p>Saved. You can close this tab; time keeps passing at its usual pace.</p>
       <button data-a="return" class="primary">Return now</button>`, 'left');
     p.addEventListener('click', e => { if (e.target.dataset.a === 'return') location.reload(); });
-  }
-  away(r, planet) {
-    return new Promise(res => {
-      const pct = v => Math.round(v * 100) + '%';
-      const evs = r.events.filter(e => e.type !== 'shift_worked' && (!LIFE_EVENTS.includes(e.type) || e.rel)).map(e => `<li>${describeEvent(e, planet)}</li>`).join('') || '<li class="none">Nothing that touches you changed in town.</li>';
-      const p = this.panel(`<h2>While you were away</h2>
-        <p class="lede">${formatDuration(r.elapsed)} passed${r.activity && r.activity !== 'idle' ? ` · ${esc(ACTIVITIES[r.activity]?.label || r.activity)}` : ''}.</p>
-        ${r.notes.map(n => `<p>${esc(n)}</p>`).join('')}
-        ${shiftSummary(r.events)}
-        <p>Fatigue ${pct(r.body.fatigue[0])} → ${pct(r.body.fatigue[1])} · Fitness ${pct(r.body.fitness[0])} → ${pct(r.body.fitness[1])}${r.body.hunger ? ` · Hunger ${pct(r.body.hunger[0])} → ${pct(r.body.hunger[1])}` : ''}</p>
-        <h3>In town</h3><ul class="events">${evs}</ul>${townSummary(r.events)}
-        <button data-a="ok" class="primary">Carry on</button>`, 'away');
-      p.addEventListener('click', e => { if (e.target.dataset.a === 'ok') { this.closePanel(); res(); } });
-    });
   }
   log(events, planet) {
     return new Promise(res => {
@@ -323,12 +325,6 @@ export function townSummary(events) {
     [n(['household_left', 'moved_away', 'children_left']), 'household left town', 'households left town'], [n(['household_moved', 'left_home']), 'move within town', 'moves within town']]
     .filter(([c]) => c).map(([c, a, b]) => `${c} ${c === 1 ? a : b}`);
   return parts.length ? `<p class="fine">Elsewhere in town: ${parts.join(' · ')}. <small>The civic office keeps the town register.</small></p>` : '';
-}
-
-function shiftSummary(events) {
-  const w = events.filter(e => e.type === 'shift_worked');
-  if (!w.length) return '';
-  return `<p>Worked <b>${w.length} shift${w.length > 1 ? 's' : ''}</b> at ${esc(w[0].employer)} — earned <b>${w.reduce((n, e) => n + e.pay, 0)} cr</b>.</p>`;
 }
 
 // The work panel: your job, your applications, and whatever openings are posted here.

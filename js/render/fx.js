@@ -56,6 +56,25 @@ export class FX {
   glass(p, n = 14) { for (let k = 0; k < n; k++) { const a = Math.random() * 6.28, s = 1.5 + Math.random() * 3.5; this.put(this.glow, p[0], p[1], p[2], Math.cos(a) * s, 1 + Math.random() * 3, Math.sin(a) * s, 0.4 + Math.random() * 0.5, 0.025, 0, 0.8, 0.95, 1, 0.8, 0.3, 9.8); } }
   flame(p, size, w = [0, 0]) { const j = size * 0.45; this.put(this.glow, p[0] + (Math.random() - 0.5) * j, p[1] + Math.random() * size * 0.2, p[2] + (Math.random() - 0.5) * j, w[0] * 0.12 + (Math.random() - 0.5) * 0.5, 1.3 + Math.random() * 1.8 * size, w[1] * 0.12 + (Math.random() - 0.5) * 0.5, 0.35 + Math.random() * 0.4, size * (0.7 + Math.random() * 0.55), -size * 0.65, 1.05, 0.34 + Math.random() * 0.2, 0.05, 0.5, 0.4, -1.2); }
   smoke(p, size, w = [0, 0], shade = 0.06, a = 0.5) { this.put(this.dark, p[0] + (Math.random() - 0.5) * size * 0.5, p[1], p[2] + (Math.random() - 0.5) * size * 0.5, w[0] * 0.3 + (Math.random() - 0.5) * 0.4, 1.4 + Math.random() * 1.3, w[1] * 0.3 + (Math.random() - 0.5) * 0.4, 2.4 + Math.random() * 2.4, size * 0.7, size * 0.65, shade, shade, shade * 1.02, a, 0.3, -0.25); }
+  // A short pulse of masonry dust. No sustained fire or additional shake.
+  masonry(p, radius, flash=true) {
+    const k=Math.min(2.6,.32+.35*radius);
+    if (flash) {
+      const L=this.lights.find(q=>q.v<1) || this.lights[0];
+      L.at=p.slice(); L.v=74*k; L.decay=20; L.l.position.set(...p);
+      L.l.color.setHex(0xffc387); L.l.distance=7*k;
+      for (let j=0;j<7;j++) {
+        const a=Math.random()*6.28;
+        this.put(this.glow,...p,Math.cos(a)*4,.2+Math.random()*3,Math.sin(a)*4,
+          .09+Math.random()*.13,1.7*k,1.8,1.9,1.1,.53,.77,2,0);
+      }
+    }
+    for(let i=0;i<24;i++) {
+      const a=i*2.4, v=(1.2+Math.random()*5.4)*k, shade=.26+.21*Math.random();
+      this.put(this.dark,...p,Math.sin(a)*v,(Math.random()-.28)*v,Math.cos(a)*v,
+        .78+Math.random()*1.28,.73*k,1.7,shade,shade*.91,shade*.81,.47,3,.2);
+    }
+  }
   blast(p, R) {
     const k = Math.min(1.6, R / 12);
     // the fireball: fast out, hanging a moment, then lifting

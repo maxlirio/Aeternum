@@ -292,7 +292,7 @@ export class StreetCast {
     const candidates = [];
     for (const agent of list) {
       if (!agent.person || agent.age < 18 || (agent.clip && !this.clips.has(agent.clip.id)) ||
-          agent.uniform || (!agent.task && (agent.pose === 'lie' || agent.pose === 'sit' || agent.bKey))) continue;
+          (agent.uniform && !agent.deckRole) || (!agent.task && (agent.pose === 'lie' || agent.pose === 'sit' || agent.bKey))) continue;
       const distance = Math.hypot(agent.pos[0] - eye.x, agent.pos[1] - eye.y, agent.pos[2] - eye.z);
       const existing = this.assigned.has(agent.id);
       if (agent.dialogue || agent.duel || distance < (existing ? 17 : 13)) candidates.push([agent.dialogue ? -120 : agent.duel ? -100 : distance - (existing ? 2 : 0), agent]);
@@ -307,7 +307,7 @@ export class StreetCast {
       let slot = this.assigned.get(agent.id);
       if (!slot) {
         const gender=genderOf(agent.person);
-        const preferred=wardrobe(agent.person);
+        const preferred=agent.workwear || wardrobe(agent.person);
         const matching=this.pool.filter(item=>item.gender===gender && item.outfit===preferred);
         slot=matching.find(candidate=>!candidate.actor.visible);
         if(!slot) {

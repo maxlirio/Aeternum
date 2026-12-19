@@ -1,0 +1,49 @@
+# Aeternum sound sources
+
+All source clips below were published on Freesound under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). The local banks contain edited selections from the high-quality previews. Edits include trimming, frequency shaping, level matching, resampling and crossfading for looping. Some sounds stand in for other materials or machines. The runtime combines and spatializes the layers.
+
+- [carbine single.wav by cognito perceptu](https://freesound.org/people/cognito%20perceptu/sounds/46655/) · carbine
+- [.22rifle gunside.mp3 by cedarstudios](https://freesound.org/people/cedarstudios/sounds/148835/) · rim
+- [gun_9mm_15m_in_front_m10.wav by johanwestling](https://freesound.org/people/johanwestling/sounds/377789/) · pistol
+- [Gunshots by elricadavis](https://freesound.org/people/elricadavis/sounds/764601/) · range
+- [shotgun Gunshot.mp3 by ONgiaunbg](https://freesound.org/people/ONgiaunbg/sounds/687399/) · gauge
+- [Mag reload by SamsterBirdies](https://freesound.org/people/SamsterBirdies/sounds/363167/) · slide
+- [Pistol - Reload, cock, shoot sound effects. by Stepper321](https://freesound.org/people/Stepper321/sounds/317659/) · bolt
+- [Object_Bullet_Shell_Concrete.wav by Nox_Sound](https://freesound.org/people/Nox_Sound/sounds/490309/) · case
+- [Brass bullet shell casing drop onto concrete, multiple takes by GrayJoy](https://freesound.org/people/GrayJoy/sounds/210102/) · pin
+- [Explosion large by SamsterBirdies](https://freesound.org/people/SamsterBirdies/sounds/587886/) · blast
+- [Large explosion by SamsterBirdies](https://freesound.org/people/SamsterBirdies/sounds/592000/) · roll
+- [Concrete Breaks Several Denoised by loganzsound](https://freesound.org/people/loganzsound/sounds/843339/) · rock
+- [breaking_concrete by zatar](https://freesound.org/people/zatar/sounds/755522/) · concrete
+- [Bricks/Stones/Rocks/Gravel Falling by iwanPlays](https://freesound.org/people/iwanPlays/sounds/567249/) · rubble
+- [Glass Break by unfa](https://freesound.org/people/unfa/sounds/221528/) · glass
+- [Fly-by whiz SFX (subsonic) by modusmogulus](https://freesound.org/people/modusmogulus/sounds/789222/) · whiz
+- [Stick - Whooshes (Multi-take 2) by Sadiquecat](https://freesound.org/people/Sadiquecat/sounds/802469/) · swing
+- [rustling cloth by ezerito](https://freesound.org/people/ezerito/sounds/877851/) · cloth
+- [Face Punch, Body Impact, 4x by Kinoton](https://freesound.org/people/Kinoton/sounds/503277/) · punch
+- [Impact: Smack Body by Sheyvan](https://freesound.org/people/Sheyvan/sounds/540752/) · slap
+- [Sword Clash by loudernoises](https://freesound.org/people/loudernoises/sounds/334169/) · steel
+- [Sword_Clash (52).wav by JohnBuhr](https://freesound.org/people/JohnBuhr/sounds/326802/) · steel
+- [Concrete Footsteps by SoftDistortionFX](https://freesound.org/people/SoftDistortionFX/sounds/465299/) · stone
+- [Footsteps on dirt/gravel (Louder) by Trollarch2](https://freesound.org/people/Trollarch2/sounds/333625/) · grit
+- [Walking on pebbles and grass by LukaCafuka](https://freesound.org/people/LukaCafuka/sounds/752867/) · soil
+- [Footsteps down stairs by msimmonsvoice](https://freesound.org/people/msimmonsvoice/sounds/719623/) · wood
+- [Steps boots on metal surface by RFCaldas](https://freesound.org/people/RFCaldas/sounds/749711/) · metal
+- [Splashing Footsteps Shallow Water by ChristopherJngs](https://freesound.org/people/ChristopherJngs/sounds/861369/) · water
+- [hydraulicdoorsnd.wav by Jedimichael](https://freesound.org/people/Jedimichael/sounds/83887/) · open, shut
+- [Zapping - High Voltage Electricity Buzz Isolated by el_boss](https://freesound.org/people/el_boss/sounds/740198/) · spark
+- [metal whistle.wav by strongbot](https://freesound.org/people/strongbot/sounds/568995/) · whistle
+- [AirRaid.ogg by egomassive](https://freesound.org/people/egomassive/sounds/536727/) · siren
+- [Truck_Idle.ogg by FreeCarSoundsGaming](https://freesound.org/people/FreeCarSoundsGaming/sounds/535044/) · diesel
+- [Tank Tread by 77Pacer](https://freesound.org/people/77Pacer/sounds/425271/) · tread
+- [speed boat outboard motor medium high gear +waves splash.flac by kyles](https://freesound.org/people/kyles/sounds/454199/) · boat
+- [Machinery Hum by Jerimee](https://freesound.org/people/Jerimee/sounds/521777/) · fan
+- [Jet Flyby 1 by unfa](https://freesound.org/people/unfa/sounds/168079/) · jet
+- [Ambiance_Wind_Trees_Strong_Loop_Stereo.wav by Nox_Sound](https://freesound.org/people/Nox_Sound/sounds/544853/) · air
+- [interior train other train passes 1.wav by Anya_Media](https://freesound.org/people/Anya_Media/sounds/650709/) · track
+- [River Rapids by Breviceps](https://freesound.org/people/Breviceps/sounds/573585/) · foam
+- [Ambiance_Wind_Forest_Trees_Loop_01.wav by Nox_Sound](https://freesound.org/people/Nox_Sound/sounds/530908/) · breeze
+- [Silent forest by ZHRØ](https://freesound.org/people/ZHR%C3%98/sounds/753418/) · forest
+- [R20-08-City Traffic Near and Far.wav by craigsmith](https://freesound.org/people/craigsmith/sounds/479562/) · town
+- [Rain ambience by trezz77](https://freesound.org/people/trezz77/sounds/546678/) · rain
+- [Water-lap-against-rocks-lake.wav by salilnair](https://freesound.org/people/salilnair/sounds/524688/) · shore

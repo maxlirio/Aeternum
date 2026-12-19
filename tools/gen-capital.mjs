@@ -319,12 +319,89 @@ out.meridian_decks = ship('meridian', 124, 76, 18, 100, 13, 50, T('arrivals bay'
   S.put('counter', TERM, xc - 15, zb + 5, xc - 11, zb + 5.8, 1.05, 2); S.post(TERM, xc - 13, zb + 4.4, 0, 'stand', 'steward');
   S.round(TERM, [[xc - 3, zb + 3], [xc - 3, tz1 - 3], [xc + 3, tz1 - 3], [xc + 3, zb + 3]], 'guest', 8); S.round(TERM, [[xc + 5, tz1 - 2.5], [xc - 12, tz1 - 2.5]], 'guest', 12); S.round(TERM, [[tx0 + 3, zb + 16, UP], [tx0 + 3, tz1 - 3, UP], [tx1 - 3, tz1 - 3, UP], [tx1 - 3, zb + 16, UP]], 'keeper', 12);
   for (let z = zb + 6; z < tz1; z += 12) for (const dx of [-12, 0, 12]) S.lamp(TERM, xc + dx, TH - 1, z, 13, 'warm', 1.1);
-  // off the terminal, below: where you wait and where your bags go; above, off the balcony: the ring control and the lounge, both looking out over the bay
-  const below = [['lobby', 'arrivals lounge', 'hall', 2, tx0, 1], ['storage', 'baggage hall', 'store', tx1, W - 2, 3]], above = [['office', 'ring control', null, 2, tx0, 1], ['living', 'observation lounge', 'lounge', tx1, W - 2, 3]];
-  for (const [purpose, label, kind, a, b, face] of below) { const rm = S.room(purpose, label, [a, zb, b, tz1], deck, 6.6); S.slab(deck, [a, zb, b, tz1]); S.door(TERM, rm, face === 1 ? tx0 : tx1, zb + 26, 4, 2.8, 'z'); S.lampGrid(rm, 9, 7.5, 'warm', 0.9, 0.4); S.sign(label.toUpperCase(), face === 1 ? tx0 + 0.14 : tx1 - 0.14, deck + 3.5, zb + 26, face, 0.36); fit(S, rm, kind); }
+  // The spoke lifts stay on the axis. Dirty cargo and intake processing go
+  // one way, residents and the medical team the other. Two through passages
+  // serve the cabins and the machinery without opening into the port.
+  const split = (purpose, label, rect, connects, x, z, width, axis = 'x', glass = []) => {
+    const id = S.room(purpose, label, rect, deck, 6.6, { glass });
+    S.slab(deck, rect);
+    S.door(connects, id, x, z, width, 2.8, axis);
+    S.lampGrid(id, 6, 6.8, purpose === 'bedroom' ? 'warm' : 'cool', .84, .5);
+    return id;
+  };
+  const hub = split('living','resident commons',[12,93,40,109],TERM,40,103,4,'z');
+  const depot = split('storage','harvest depot',[84,96,122,109],TERM,84,103,4,'z');
+  S.sign('COMMONS DECK',40.16,4.5,103,1,.38);
+  S.sign('HARVEST DEPOT',83.84,4.5,103,3,.38);
+  const clinic = split('office','intake clinic',[12,77,29,93],hub,20,93,3);
+  const mess = split('kitchen','resident galley',[29,77,40,93],hub,34,93,3);
+  const aft = split('corridor','quiet passage',[2,77,12,109],hub,12,101,3,'z');
+  for (let k=0;k<6;k++) {
+    const lx = 2+k*38/6, cx=lx+38/12;
+    const rm=split('bedroom','transit cabin 0'+(k+1),[lx,109,lx+38/6,119],k<2?aft:hub,cx,109,1.68);
+    S.sign('0'+(k+1),cx,4.23,108.82,0,.48);
+    S.put('bed',rm,lx+.33,116.95,lx+2.53,118.46,2.18,0);
+    S.put('locker',rm,lx+.24,112.9,lx+.95,115,2.3,1);
+    S.put('sofa',rm,lx+3.65,117.4,lx+5.96,118.55,.94,0);
+    S.station(rm,lx+4.5,114.1,1,'guest',2,k===3||k===5);
+  }
+  for(const x of [5,9])for(const z of [82,89,96]) S.put('planter',aft,x-.7,z-.7,x+.7,z+.7,2);
+  S.round(aft,[[7,80],[7,106]],'steward',4);
+  for(const [x,z] of [[16,96],[25,96],[33,98],[21,105],[29,106]]) {
+    S.put('sofa',hub,x-1.5,z-1.1,x+1.5,z-.18,.95,2);
+    S.put('table',hub,x-1,z+.13,x+1,z+1.03,.5);
+    S.put('armchair',hub,x+1.35,z+.35,x+2.35,z+1.35,.95,3);
+    if(x!==33) S.post(hub,x-.3,z-.58,0,'sit','guest');
+  }
+  S.round(hub,[[14,101.95],[37,101.95]],'guest',5);
+  for(const x of [14.8,19.5,24.2]) {
+    S.station(clinic,x,80,0,'keeper');
+    S.put('counter',clinic,x-1.4,83,x+1.4,83.8,.93);
+    S.put('sofa',clinic,x-1.25,85.9,x+1.25,86.8,.95);
+    S.put('cabinet',clinic,x-1.25,77.3,x+1.25,77.93,2.2,2);
+  }
+  S.round(clinic,[[14,89],[26,89]],'keeper',7);
+  for(const x of [30,33,36]) S.put('counter',mess,x,77.35,x+2.68,78.4,.93,2);
+  for(const z of [81,85,89]) {
+    S.put('table',mess,31,z,34,z+1.2,.76);
+    S.put('bench',mess,31,z-.65,34,z-.15,.45,2);
+    S.post(mess,32,z-.4,0,'sit','guest');
+    S.put('fridge',mess,38.55,z,39.65,z+1.2,2,3);
+  }
+  S.post(mess,34,78.95,Math.PI,'stand','steward');
+  S.rooms[depot].open=['z0']; // Both labs supply the shared glass wall.
+  const beds=split('shopfloor-workshop','propagation nursery',[84,77,110,96],depot,96,96,4,'x',['z1']);
+  const filters=split('shopfloor-workshop','water recovery',[110,77,122,96],depot,116,96,3,'x',['z1']);
+  const seed=split('storage','seed archive',[84,109,122,119],depot,104,109,3);
+  for(const x of [88,93,99,105])for(const z of [81,86.5,92]){
+    S.put('counter',beds,x-1.8,z-.65,x+1.8,z+.65,.92);
+    if(z===86.5||x===88)S.post(beds,x,z-1.05,0,'stand','keeper');
+  }
+  S.round(beds,[[86,83.15],[108,83.15]],'keeper',4);
+  for(const x of [112.4,119.6])for(const z of [80.5,85.5,90.5]){
+    S.put('machine',filters,x-1.3,z-1.25,x+1.3,z+1.25,1.7);
+    S.post(filters,x,z-1.84,0,'stand','fitter');
+  }
+  for(let x=86;x<121;x+=3.3) for(const z of [111.8,116.7])S.put('rack',seed,x-1.23,z-.48,x+1.23,z+.48,2.36);
+  S.round(seed,[[86,114],[120,114]],'keeper',4);
+  for(const x of [93,101,109,117]) {
+    S.put('pallet',depot,x-1.42,97.5,x+1.42,100,1.3);
+    S.put('rack',depot,x-1.1,106.3,x+1.1,107.5,2.3);
+  }
+  S.station(depot,119,103,1,'handler');
+  S.round(depot,[[91,102],[116,102]],'handler',4);
+  // Observation deck and operations share the balcony above the terminal.
+  const above = [['office','ring control',null,2,tx0,1],['living','sky garden','garden',tx1,W-2,3]];
+
   let BR = 0;
   for (const [purpose, label, kind, a, b, face] of above) { const rm = S.room(purpose, label, [a, zb, b, tz1], UP, UP + 5, { glass: ['z0'], ...(kind ? {} : { bridge: 'meridian' }) }); S.slab(UP, [a, zb, b, tz1]); S.slab(UP + 5.2, [a, zb, b, tz1], true); S.door(TERM, rm, face === 1 ? tx0 : tx1, zb + 30, 3, 2.8, 'z'); S.sign(label.toUpperCase(), face === 1 ? tx0 + 0.14 : tx1 - 0.14, UP + 3.4, zb + 30, face, 0.36);
-    if (kind) { S.lampGrid(rm, 9, 7.5, 'warm', 0.9, 0.4); fit(S, rm, kind); } else BR = rm; }
+    if (kind) { S.lampGrid(rm, 9, 7.5, 'warm', 0.9, 0.4); for(const x of [89,98,108,117])for(const z of [82,92,102,113]) {
+      const dz=Math.sin(x+z)*1.5;
+      S.put('planter',rm,x-1.3,z-1.2+dz,x+1.3,z+1.2+dz,2.5);
+      if(S.put('sofa',rm,x-1.4,z+1.6+dz,x+1.4,z+2.6+dz,1,2)&&x===98)S.post(rm,x,z+2.15+dz,0,'sit','guest');
+    }
+    S.round(rm,[[103,79],[103,116]],'keeper',4);
+    } else BR = rm; }
   S.wall(2, zb, tx0, zb, UP + 5.3, HH, BAY, { high: true }); S.wall(tx1, zb, W - 2, zb, UP + 5.3, HH, BAY, { high: true });
   BRIDGE.meridian(S, BR);
 });

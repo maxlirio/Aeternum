@@ -101,7 +101,8 @@ export function registerWorkJobs(sched) {
     if (!pj || pj.id !== job.data.job) return;
     const { t0, t1 } = job.data, len = t1 - t0;
     let present = pl.shift?.t0 === t0 ? pl.shift.present : 0;
-    const off = ctx.offline;
+    // The civilian keeps going to work while the player is deployed.
+    const off = store.deployment ? { activity: 'work', tFrom: store.deployment.since, tTo: job.at } : ctx.offline;
     if (off && off.activity === 'work') { const a = Math.max(t0, off.tFrom), b = Math.min(t1, off.tTo); if (b > a) present += b - a - inCustody(pl, a, b); }
     present = Math.min(len, present);
     const h = planetHours(planet, present), frac = present / len;

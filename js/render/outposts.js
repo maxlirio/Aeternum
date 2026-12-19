@@ -1,7 +1,7 @@
 // The country's farms, mines, masts and ruins near you (gen/outposts.js), from the shared kit.
 // Rebuilt when you've moved a way; far ones are simply not there yet, past the haze.
 import { cultureOf } from '../gen/culture.js';
-import { share } from './share.js';
+import { share, releaseView } from './share.js';
 import * as THREE from 'three';
 import { sitesNear } from '../gen/outposts.js';
 import { gallery } from './gallery.js';
@@ -66,7 +66,7 @@ export class OutpostView {
     if (agl > R * 1.5) return;     // (sites are things you see from near them: from higher up they wait till you come down)
     if (spd > 120) { const now = performance.now(); if (now - (this.fastAt || 0) < 400) return; this.fastAt = now; }
     if (this.at && Math.hypot(this.at[0] - x, this.at[1] - z) < 120) return; this.at = [x, z];
-    this.group.traverse(o => { if (o.isInstancedMesh) o.dispose(); else if (o.name === 'lanes' || o.name === 'ridge') o.geometry.dispose(); }); this.group.clear();
+    this.group.traverse(o => { if (o.isInstancedMesh) releaseView(o); else if (o.name === 'lanes' || o.name === 'ridge') o.geometry.dispose(); }); this.group.clear();
     const by = new Map(); let n = 0; this.where.clear();
     sitesNear(this.planet, x, z, R, s => { const d = Math.hypot(s.x - x, s.z - z); if (d > R) return;
       if (s.kind === 'gallery') {

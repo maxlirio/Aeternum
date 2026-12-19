@@ -1,6 +1,6 @@
 // What a shop actually has: the stock in its shelves (sim/processes/use.js contents) drawn on them,
 // each item its own model at true size. Buy the last one and it's gone from the shelf.
-import { share } from './share.js';
+import { share, releaseView } from './share.js';
 import * as THREE from 'three';
 import { usablesOf, contents } from '../sim/processes/use.js';
 import { kitTint } from './city.js';
@@ -15,7 +15,7 @@ export class Goods {
     if (b && b.type !== 'ship' && !this.gone?.(b)) for (const u of usablesOf(this.planet, this.s, b)) if (u.verbs.includes('buy') && u.pr.k === (loc.k ?? 0) && u.box && !this.lost?.(b, u.pr)) list.push(u);
     const sig = (b?.key || '') + '|' + list.map(u => contents(this.store, this.planet, b, u, t).map(i => i.id + i.n).join()).join(';');
     if (sig === this.key) return; this.key = sig;
-    this.group.traverse(o => { if (o.isInstancedMesh) o.dispose(); }); this.group.clear();
+    this.group.traverse(o => { if (o.isInstancedMesh) releaseView(o); }); this.group.clear();
     if (!list.length) return;
     const s = this.s, rot = ([u, v]) => new THREE.Vector3(u * s.cos - v * s.sin, 0, u * s.sin + v * s.cos), O = rot(b.O), ex = rot(b.ex), ez = rot(b.ez), base = this.world.baseOf(b), up = new THREE.Vector3(0, 1, 0);
     const places = new Map();

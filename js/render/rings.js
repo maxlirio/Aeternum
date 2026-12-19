@@ -53,7 +53,7 @@ export class RingView {
     fetch('./assets/ships/ring-plants.json').then(r => r.ok ? r.json() : {}).then(j => { this.plants = j; }).catch(() => { this.plants = {}; });
     gltfLoader().load('./assets/rings.glb', gltf => {
       gltf.scene.updateMatrixWorld(true); const M = {};
-      gltf.scene.traverse(o => { if (!o.isMesh) return; let top = o; while (top.parent && top.parent !== gltf.scene) top = top.parent; const k = top.userData.kind; (M[k] ||= []).push({ g: bakedPart(o), slot: o.material.name }); });
+      gltf.scene.traverse(o => { if (!o.isMesh) return; let top = o; while (top.parent && top.parent !== gltf.scene) top = top.parent; const k = top.userData.kind; (M[k] ||= []).push({ g: bakedPart(o, true), slot: o.material.name }); });
       // (the Commons' terraces are real buildings now, render/ringreal.js: what the model drew of them is taken out of it)
       for (const g of RINGS) { const list = M['ring_' + g.key], L = ringLayout(g), occ = [new Uint8Array(Math.ceil(L.C * 2) + 2), new Uint8Array(Math.ceil(L.C * 2) + 2)], barns = L.items.filter(it => it.t === 'barn'); if (!list) continue;
         for (const it of L.items) if (it.t === 'house') for (let k = Math.floor(it.s0 * 2); k <= Math.ceil(it.s1 * 2); k++) occ[it.side][k] = 1;

@@ -1,7 +1,7 @@
 // End-to-end check in the real browser with the real IndexedDB backend:
 //   new life → walk to a locked building → E (refused) → hold F (forced) → walk inside →
 //   save → reload (continue) → door still broken, incident in the log, player inside →
-//   simulate 2 days away (rewind realTime) → reload → door repaired, away report lists it.
+//   simulate 2 days away (rewind realTime) → reload → resume directly with the door repaired.
 import { spawn } from 'node:child_process';
 import { preflight, guardBrowser } from './guard.mjs';
 import { rmSync } from 'node:fs';
@@ -95,14 +95,8 @@ try {
   console.log('[two days away]');
   // pretend the player left two (planet) days ago, resting
   await ev(`(async () => { const s = ORBIS.store; await ORBIS.save(); s.player.activity = 'rest'; s.meta.realTime -= 2 * ORBIS.planet.dayLength * 1000; s.touchPlayer(); s.dirty.meta = true; await s.flush(); })()`);
-  await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/?slot=${slot}&auto=continue` });
-  let report = '';
-  for (let i = 0; i < 120 && !report; i++) { await sleep(500); report = await ev(`document.querySelector('.panel.away')?.textContent || ''`).catch(() => ''); }
-  check(report.includes('While you were away'), 'away report shown');
-  check(/repaired/.test(report), 'report lists the repair the owner made');
-  check(/\d+(\.\d)? (h|days) passed/.test(report), 'report states the elapsed time');
-  await ev(`document.querySelector('.panel.away button').click(), 1`);
-  for (let i = 0; i < 40; i++) { await sleep(250); if (await ev('document.title') === 'READY') break; }
+  check(await load('auto=continue'), 'resume directly after resting offline');
+  check(await ev(`!document.querySelector('.panel.away')`), 'no return dialog blocks play');
   check(!(await ev(`!!ORBIS.store.getDelta('${target0.key}/door:${target0.door}')?.broken`)), 'door is repaired in the world state');
   check(await ev(`ORBIS.store.player.fatigue < 0.05`), 'resting two days left the character rested');
   console.log('[law]');
@@ -194,12 +188,8 @@ try {
     check(at.present >= 2 && /on shift/.test(at.hud), `attendance counts while you are there (${at.present.toFixed(1)} s, "${at.hud}")`);
     const c0 = await ev(`ORBIS.store.player.credits`);
     await ev(`(async () => { const s = ORBIS.store; await ORBIS.save(); s.player.activity = 'work'; s.meta.realTime -= 3 * ORBIS.planet.dayLength * 1000; s.touchPlayer(); s.dirty.meta = true; await s.flush(); })()`);
-    await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/?slot=${slot}&auto=continue` });
-    let rep = '';
-    for (let i = 0; i < 120 && !rep; i++) { await sleep(500); rep = await ev(`document.querySelector('.panel.away')?.textContent || ''`).catch(() => ''); }
-    check(/Worked \d+ shifts? at .* earned \d+ cr/.test(rep), 'three days of routine: the away report sums the shifts (' + (rep.match(/Worked[^.]*/)?.[0] || rep.slice(0, 80)) + ')');
-    await ev(`document.querySelector('.panel.away button').click(), 1`);
-    for (let i = 0; i < 40; i++) { await sleep(250); if (await ev('document.title') === 'READY') break; }
+    check(await load('auto=continue'), 'resume directly after working offline');
+    check(await ev(`!document.querySelector('.panel.away')`), 'no return dialog blocks play');
     check(await ev(`ORBIS.store.player.credits`) > c0, 'and the wages are in your credits');
   }
   console.log('[arrest]');

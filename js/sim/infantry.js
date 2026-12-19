@@ -397,7 +397,9 @@ export class Infantry {
   local(p) { const dx = p[0] - this.F.x, dz = p[2] - this.F.z, ux = Math.sin(this.dir), uz = Math.cos(this.dir); return [dx * ux + dz * uz, dx * -uz + dz * ux]; }
   near(p, q) { return Math.hypot(p[0] - q[0], p[2] - q[2]); }
   // the ground in the way? sampled along the line at chest height
-  sees(a, b, Ma = null, Mb = null) { for (let k = 1; k < 6; k++) { const f = k / 6, x = a[0] + (b[0] - a[0]) * f, z = a[2] + (b[2] - a[2]) * f, y = a[1] + 1.4 + (b[1] - a[1]) * f; if (this.ground(x, z) > y - 0.3) return false; }
+  sees(a, b, Ma = null, Mb = null) {
+    if (this.hooks.obscured?.(a,b,1.4,1.15)) return false;
+    for (let k = 1; k < 6; k++) { const f = k / 6, x = a[0] + (b[0] - a[0]) * f, z = a[2] + (b[2] - a[2]) * f, y = a[1] + 1.4 + (b[1] - a[1]) * f; if (this.ground(x, z) > y - 0.3) return false; }
     if (!this.town && this.hooks.cityLos) return this.citySees([a[0], a[1] + 1.4, a[2]], [b[0], b[1] + 1.15, b[2]]);      // (among the megacity's towers: they're in the way)
     if (!this.town || !this.hooks.los) return true;
     // in a town, what's built is in the way too (hooks.los: eye to chest past its buildings, through a window or over a roof); asked once for each pair of places

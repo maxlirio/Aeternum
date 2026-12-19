@@ -79,7 +79,7 @@ export class ThrustView {
   }
   jet(holder, q) {
     const g = new THREE.Group(); g.position.copy(q.p); g.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), q.dir);
-    const layers = LAYERS.map(([rr, ll, core, edge, al, dia, tint], k) => { const m = new THREE.Mesh(CONE, jetMaterial(core, edge, al, dia, tint)); m.frustumCulled = false; m.renderOrder = 4 + k; m.userData = { rr, ll }; g.add(m); return m; });
+    const layers = LAYERS.map(([rr, ll, core, edge, al, dia, tint], k) => { const m = new THREE.Mesh(CONE, jetMaterial(core, edge, al, dia, tint)); m.frustumCulled = true; m.renderOrder = 4 + k; m.userData = { rr, ll }; g.add(m); return m; });
     holder.add(g); return { g, layers, r: q.r, q };
   }
   // list: entries as given to ShipView, with { thrust 0..2, hover 0..1, heat 0..1, vac 0..1, ground (m below), landed, id } for those that fly
@@ -97,7 +97,14 @@ export class ThrustView {
       // from the pilot's seat the hull ahead of you is cut away (render/ships.js drawCockpit): the jets under the nose would show through it, glaring
       // in the windscreen, where a pilot sees only the nose; their light on the ground and the steam they raise still show
       const ck = this.ships.cock?.id === s.id ? this.ships.cock.eye[2] - 0.5 : Infinity;
-      for (const J of E.main) J.g.visible = J.q.p.z < ck; for (const J of E.lift) J.g.visible = J.q.p.z < ck;
+      // Idle nozzles used to submit all three transparent layers at
+      // zero opacity. A distant jet only resolves to its bright core.
+      const eye = this.ships.viewer;
+      const d = eye ? Math.hypot(eye[0]-s.c[0],eye[1]-s.c[1],eye[2]-s.c[2]) : 0;
+      for (const jets of [E.main,E.lift]) for (const J of jets) {
+        J.g.visible = J.q.p.z < ck && (jets === E.main ? s.thrust > .02 : s.hover > 0);
+        J.layers[0].visible = J.layers[2].visible = d < 700 + J.r*600;
+      }
       const spread = 1 + 1.8 * (s.vac || 0), P = Math.min(2, s.thrust), H = s.hover || 0;
       for (const J of E.main) for (const m of J.layers) { const u = m.material.uniforms; u.uPower.value = Math.min(1, 0.25 + 0.75 * Math.min(1, P)) * (P > 0.02 ? 1 : 0); u.uHeat.value = s.heat || 0; u.uTime.value = this.t; const len = Math.max(J.r * (11 + 24 * P), 2.5 + 7 * P) * m.userData.ll * (1 + 0.4 * (s.vac || 0)); m.scale.set(J.r * m.userData.rr * spread * (1 + 0.15 * P), len, J.r * m.userData.rr * spread * (1 + 0.15 * P)); m.visible = P > 0.02; }
       for (const J of E.lift) for (const m of J.layers) { const u = m.material.uniforms; u.uPower.value = Math.min(1, H * 1.4); u.uHeat.value = 0; u.uTime.value = this.t; m.scale.set(J.r * m.userData.rr * (1 + H * 0.3), Math.max(J.r * (6 + 12 * H), 1.2 + 3.5 * H) * m.userData.ll, J.r * m.userData.rr * (1 + H * 0.3)); m.visible = H > 0.04; }

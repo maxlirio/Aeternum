@@ -2,7 +2,7 @@
 // floors, stairs, rooms and furniture, and joins the collision world; its model in the outposts' view
 // is hidden meanwhile. Outside it looks the same as the model it stands in for (one design, one plan).
 // A few at a time, nearest first, built one per frame as you approach.
-import { share } from './share.js';
+import { share, releaseView } from './share.js';
 import * as THREE from 'three';
 import { MeshBuilder } from './meshbuilder.js';
 import { buildBuilding } from './building-mesh.js';
@@ -61,7 +61,7 @@ export class SiteInteriors {
       const dr = L.rec.plan.doors[L.rec.plan.entrance], lx = dr.x, u = L.rec.worldO, c = Math.cos(L.it.rot), sn = Math.sin(L.it.rot), x = u[0] + c * lx + sn * dr.z, z = u[1] - sn * lx + c * dr.z;
       if (Math.abs(pos[1] - L.rec.base) > 1.4) continue;
       const d = Math.hypot(x - pos[0], z - pos[2]) - dr.width / 2 + 0.5;
-      if (d < 2.2 && (!best || d < best.d)) best = { b: L.rec, door: dr, d };
+      if (d < 2.2 && (!best || d < best.d)) best = { b: L.rec, door: dr, d, pos:[x, L.rec.base + dr.height / 2, z] };
     }
     return best;
   }
@@ -92,7 +92,16 @@ export class SiteInteriors {
   }
   isOpen(rec) { const dr = rec.plan.doors[rec.plan.entrance], st = doorState(this.store, this.planet, rec, dr, this.now); return st.open || (rec.design.access === null); }
   drop(key, L) {
-    this.group.remove(L.g); L.g.traverse(o => { if (o.isInstancedMesh) o.dispose(); else if (o.isMesh && !o.userData.shared) o.geometry?.dispose(); });
+    this.group.remove(L.g);
+    L.pv.group.removeFromParent();
+    L.pv.release();
+    L.g.traverse(o => {
+      if (o.isInstancedMesh && o !== L.leaf) releaseView(o);
+      else if (o.isMesh && !o.userData.shared) {
+        if (o.isInstancedMesh) o.dispose();
+        o.geometry.dispose();
+      }
+    });
     for (const g of L.parts) g.dispose();
     const rec = L.rec; this.world.removeStructure(rec); this.world.cols.delete(rec.key); if (rec.stoop) { this.world.removeStructure(rec.stoop); this.world.cols.delete(rec.stoop.key); }
     L.it.live = false; this.view.hide(L.it, false); this.live.delete(key);

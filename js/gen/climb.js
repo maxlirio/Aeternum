@@ -9,14 +9,16 @@ import { formCloses, formFor } from './forms.js';
 
 // its rails: half the width between them up to the top rung, above it (you step through there), and how far they go on up past the wall's top
 export const RAIL = 0.24, RAIL_WIDE = 0.37, RAIL_UP = 1.0;
-const cache = new Map();
+const cache = new WeakMap();
 const OUT = 0.42;                 // ladder centreline, out from the wall face (m)
 
 export function ladderOf(planet, s, b) {
   const ck = (planet.frontier || 0) + '|' + planet.universeSeed.join(':') + '|' + b.key;
-  if (cache.has(ck)) return cache.get(ck);
-  cache.set(ck, b.type === 'house' || (planet.genome && formCloses(planet, b.key, b.type)) ? null : place(planet, s, b));     // (no ladder up to a roof its form closes over)
-  return cache.get(ck);
+  const cached = cache.get(b);
+  if (cached?.ck === ck) return cached.value;
+  const value = b.type === 'house' || (planet.genome && formCloses(planet, b.key, b.type)) ? null : place(planet, s, b);     // (no ladder up to a roof its form closes over)
+  cache.set(b, { ck, value });
+  return value;
 }
 export function laddersIn(planet, s) { return s.buildings.map(b => ladderOf(planet, s, b)).filter(Boolean); }
 

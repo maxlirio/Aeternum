@@ -69,14 +69,15 @@ export class RockView {
     this._m = new THREE.Matrix4(); this._c = new THREE.Color(); this._p = new THREE.Vector3(); this._q = new THREE.Quaternion(); this._s = new THREE.Vector3(); this._e = new THREE.Euler(); this._n = new THREE.Vector3(); this._q2 = new THREE.Quaternion();
   }
   set(rock, shape, v, hi) {
-    const k = rock + shape + v + (hi === 2 ? 'm' : hi ? 'h' : 'l'); let S = this.sets.get(k); if (S) return S;
-    const geo = rockGeometry(hashInts(this.seed, [hashStr(5, rock + shape), v]), shape, rock, hi === 2 ? 6 : hi ? 9 : 4);
+    const k = rock + shape + v + (hi === 2 ? 'm' : hi === 3 ? 'f' : hi ? 'h' : 'l'); let S = this.sets.get(k); if (S) return S;
+    const geo = rockGeometry(hashInts(this.seed, [hashStr(5, rock + shape), v]), shape, rock, hi === 2 ? 6 : hi === 3 ? 1 : hi ? 9 : 3);
     const mat = this.mats[rock] || (this.mats[rock] = rockMaterial(LAYER[rock]));
-    S = { geo, mat, list: [], im: null, hi }; this.sets.set(k, S);
+    S = { geo, mat, list: [], im: null, hi: hi === true || hi === 2 }; this.sets.set(k, S);
     return S;
   }
   update(x, z, agl = 0, spd = 0) {
     if (!this.ok) return;
+    this.group.visible = agl <= FAR;
     if (agl > FAR) return;     // (from higher than they reach, there's nothing of them to see: they wait till you come down)
     if (spd > 120) { const now = performance.now(); if (now - (this.fastAt || 0) < 250) return; this.fastAt = now; }     // (going this fast they blur past: four times a second is plenty)
     const moved = !this.at || Math.hypot(x - this.at[0], z - this.at[1]) > 24;
@@ -100,21 +101,25 @@ export class RockView {
       for (const q of list) {
         const d = Math.hypot(q.x - x, q.z - z), big = q.size > 2.5;
         if (d > (big ? FAR : q.size > 1.1 ? NEAR_BIG : NEAR_SMALL)) continue;
-        this.set(q.rock, q.shape, q.v, d < (big ? 300 : 45)).list.push(q);
+        // Always retain the collision-matched detail in reach. At distance
+        // screen size matters more than the absolute size of the boulder.
+        const near = d < Math.max(47, Math.min(300, q.size * 16));
+        this.set(q.rock, q.shape, q.v, near ? true : d > Math.max(90,q.size * 64) ? 3 : false).list.push(q);
       }
     }
     // the rock standing out of the steep ground around you
     { const R = Math.ceil(LEDGE / TILE), ti = Math.floor(x / TILE), tj = Math.floor(z / TILE), t0 = performance.now();
       for (let a = -R; a <= R; a++) for (let b = -R; b <= R; b++) { const key = (ti + a) + ',' + (tj + b); let L = this.ledgeTiles.get(key); if (!L) { if (performance.now() - t0 > 6) { this.pending = true; continue; } L = ledgeTile(this.planet, ti + a, tj + b); this.ledgeTiles.set(key, L); if (this.ledgeTiles.size > 80) this.ledgeTiles.delete(this.ledgeTiles.keys().next().value); }
-        for (const q of L) { const d = Math.hypot(q.x - x, q.z - z); if (d < LEDGE) this.set(q.rock, q.shape, q.v, d < 110 ? 2 : false).list.push(q); } } }
+        for (const q of L) { const d = Math.hypot(q.x - x, q.z - z); if (d < LEDGE) this.set(q.rock, q.shape, q.v, d < 65 ? 2 : false).list.push(q); } } }
     for (const S of this.sets.values()) {
       const n = S.list.length;
+      if (!n) { if (S.im) S.im.count = 0; continue; }
       if (!S.im || S.im.instanceMatrix.count < n) {
-        if (S.im) { this.group.remove(S.im); S.im.dispose(); }
+        if (S.im) { this.group.remove(S.im); S.im.dispose(); S.im.geometry.dispose(); }
         const cap = Math.max(32, Math.ceil(n * 1.5));
-        S.im = new THREE.InstancedMesh(S.geo, S.mat, cap); S.im.frustumCulled = false; S.im.castShadow = S.hi; S.im.receiveShadow = S.hi;
+        S.im = new THREE.InstancedMesh(S.geo, S.mat, cap); S.im.frustumCulled = true; S.im.castShadow = S.hi; S.im.receiveShadow = S.hi;
         S.im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
-        S.moss = new THREE.InstancedBufferAttribute(new Float32Array(cap), 1); S.geo = S.geo.clone(); S.geo.setAttribute('aMoss', S.moss); S.im.geometry = S.geo;
+        S.moss = new THREE.InstancedBufferAttribute(new Float32Array(cap), 1); S.geo.setAttribute('aMoss', S.moss);
         this.group.add(S.im);
       }
       S.list.forEach((q, i) => {
@@ -125,7 +130,7 @@ export class RockView {
         const col = this.colour[q.rock], k = (0.82 + 0.34 * q.tint) * (q.gx !== undefined ? 0.78 : 1); S.im.setColorAt(i, this._c.setRGB(col[0] * k, col[1] * k, col[2] * k));
         S.moss.setX(i, q.moss);
       });
-      S.im.count = n; S.im.instanceMatrix.needsUpdate = true; S.im.instanceColor.needsUpdate = true; S.moss.needsUpdate = true;
+      S.im.count = n; S.im.computeBoundingSphere(); S.im.instanceMatrix.needsUpdate = true; S.im.instanceColor.needsUpdate = true; S.moss.needsUpdate = true;
     }
   }
 }

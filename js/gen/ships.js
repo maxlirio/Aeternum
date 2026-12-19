@@ -73,10 +73,11 @@ function customPlan(model, L) {
 }
 
 // The ships parked in a town at the epoch: one per pad.
-const cache = new Map();
+const cache = new WeakMap();
 export function shipsAt(planet, s) {
   const ck = (planet.frontier || 0) + '|' + planet.universeSeed.join(':') + '|' + s.key;
-  if (cache.has(ck)) return cache.get(ck);
+  const cached = cache.get(s);
+  if (cached?.ck === ck) return cached.value;
   const rng = new Rng(derive(planet.universeSeed, 'ships', [hashStr(9, s.key)]));
   const firms = s.buildings.filter(b => (b.type === 'hangar' || b.type === 'workshop' || b.type === 'store') && b.owner);
   // pad 0: something for sale; the pad nearest the civic office: their patrol ship; the rest: firms' shuttles and couriers
@@ -106,7 +107,7 @@ export function shipsAt(planet, s) {
   if (rng.chance(0.55)) field('yacht', { owner: 'dealer', ownerName: 'a private seller', forSale: true });
   if (rng.chance(0.7)) field(rng.pick(Object.keys(FIGHTERS)), { owner: 'dealer', ownerName: 'a surplus dealer', forSale: true });          // an ex-military fighter, for sale
   for (let k = rng.int(2, 3); k > 0; k--) { const f2 = firms.length ? rng.pick(firms) : null; field(rng.pick(FIELD_DESIGNS), f2 && rng.chance(0.75) ? { owner: 'firm:' + f2.key, ownerName: f2.owner, firmB: f2.key } : { owner: 'dealer', ownerName: 'a private seller', forSale: true }); }
-  cache.set(ck, out);
+  cache.set(s, { ck, value: out });
   return out;
 }
 

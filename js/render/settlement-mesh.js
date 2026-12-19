@@ -7,10 +7,11 @@ import { share } from './share.js';
 import { outRoutes } from '../gen/highways.js';
 import { linksOfTown } from '../gen/network.js';
 import { ladderOf, RAIL, RAIL_WIDE, RAIL_UP } from '../gen/climb.js';
+import { spalls } from './fracture.js';
 import * as THREE from 'three';
 import { MeshBuilder } from './meshbuilder.js';
-import { snapshot, ruinPass, breakPanes, collapsePass, fallStep } from './ruin.js';
-import { structureOf } from '../gen/structure.js';
+import { snapshot, ruinPass, breakPanes, collapsePass, fallStep, markSections } from './ruin.js';
+import { structureOf, doorLost } from '../gen/structure.js';
 import { materials } from './materials.js';
 import { buildBuilding, facadeOf, emitForm, formOfBuilding } from './building-mesh.js';
 import { buildingPlan } from '../gen/building.js';
@@ -19,6 +20,8 @@ import { terrainTime, terrainWind } from './terrain.js';
 import { frontages } from './frontages.js';
 
 import { PLINTH } from '../core/units.js';
+
+const cutPlan = (plan,F) => ({...plan, fracture:F, props:plan.props.filter(p=>!F.lostProp(p))});
 export { PLINTH };
 const CELL = 128, SIDEWALK = 2.5;
 
@@ -47,6 +50,7 @@ function addPennants(group, poles, town) {
   ink.fillText(town.toUpperCase(), 128, 409, 218);
   for (let stitch = 0; stitch < 28; stitch++) ink.fillRect(2 + stitch * 9, 486, 5, 3);
   const cloth = new THREE.CanvasTexture(canvas);
+  cloth.userData.townPrint = true;
   cloth.colorSpace = THREE.SRGBColorSpace;
   cloth.anisotropy = 4;
   const fabric = new THREE.MeshStandardMaterial({ map: cloth, roughness: 0.94, side: THREE.DoubleSide });
@@ -251,6 +255,15 @@ export async function buildSettlementMesh(planet, s, onProgress = () => {}, prop
   if (streets) group.add(...buildStreets(planet, s));
 
   // ---- buildings
+  // Keep the same surviving furniture on first impact and on reload.
+  // A ruined building has no shop stock or room dressing to fracture.
+  const damagedPlan = (plan, S, gone, down) => {
+    if (down) return { ...plan, props: [], stripped: true };
+    const lost = gone.map(i => S.nodes[i]).filter(n => n.solid);
+    const props = plan.props.filter(p => !lost.some(n =>
+      p.x1 > n.box[0]-.7 && p.x0 < n.box[3]+.7 && p.z1 > n.box[2]-.7 && p.z0 < n.box[5]+.7));
+    return { ...plan, props };
+  };
   const doors = [], spans = new Map(), ruins = new Map(), falls = [];
   const isGlass = mat => mat === M.glass || mat === M.pane || mat.transparent || !!mat.userData?.glassy;
   const t0 = performance.now();
@@ -264,22 +277,23 @@ export async function buildSettlementMesh(planet, s, onProgress = () => {}, prop
     const cu = (b.rect[0] + b.rect[2]) / 2, cv = (b.rect[1] + b.rect[3]) / 2;
     const frame = buildingFrame(s, b);
     // st: true burnt (sim/planetwar.js), or as it's been hit: 'shot' its glass out, 'down' most of it fallen, 'flat'; HL: which of its parts are down (gen/structure.js)
-    const st = ruin?.(b), HL = st && st !== true ? holes?.(b) : null, broken = !!HL && (HL.flat || HL.gone.length > 0), burnt = st === true || st === 'down' || st === 'flat', mbB = cellFor(cu, cv), snap = snapshot(mbB), sink = mbB.propSink; if (burnt) mbB.propSink = null;
+    const st = ruin?.(b), HL = st && st !== true ? holes?.(b) : null, broken = !!HL && (!!HL.fracture || HL.flat || HL.gone.length > 0), burnt = st === true || st === 'down' || st === 'flat', mbB = cellFor(cu, cv), snap = snapshot(mbB), sink = mbB.propSink; if (burnt) mbB.propSink = null;
     // Only its shell, unless it's been hit: a building's inside is made when someone goes in (insides, below). One that's burnt, down or has glass out is open to the street, and is built whole.
     const whole = !!st || !!panes?.(b)?.length;
     if (propView) { propView.live ||= new Set(); propView.owner = b.key; if (whole) propView.live.add(b.key); }
-    buildBuilding(mbB, plan, b, frame, planet, whole ? null : 'shell');
-    if (!st && dress) dress(mbB, b, plan, frame, i);
-    if (broken) { collapsePass(mbB, snap, frame, b, plan, structureOf(b, plan), { gone: HL.gone, flat: HL.flat, glass: new Set([M.glass, M.pane]) });
+    if (broken && !HL.fracture) markSections(mbB, snap);
+    buildBuilding(mbB, HL?.fracture ? cutPlan(plan,HL.fracture) : broken ? damagedPlan(plan, structureOf(b,plan), HL.gone, burnt) : plan, b, frame, planet, whole ? null : 'shell');
+    if ((!st || HL?.fracture) && dress) dress(mbB, b, plan, frame, i, HL?.fracture);
+    if (broken) { if (HL.fracture) spalls(mbB,M,frame,b,plan,HL.fracture); else collapsePass(mbB, snap, frame, b, plan, structureOf(b, plan), { gone: HL.gone, flat: HL.flat, glass: new Set([M.glass, M.pane]) });
       const P = panes?.(b); if (P?.length) for (const [mat, g] of mbB.groups) if (isGlass(mat)) breakPanes(g.idx, g.p, snap.get(mat)?.i ?? 0, g.idx.length, frame, P); }
     else if (st === true) ruinPass(mbB, snap, frame, b, new Set([M.glass, M.pane]), plan.F * plan.H, {});
     else if (st) ruinPass(mbB, snap, frame, b, new Set([M.glass, M.pane]), plan.F * plan.H, { glassOnly: true });
     if (burnt) mbB.propSink = sink;      // (and its doors gone)
     else { const lad = ladderOf(planet, s, b);
       if (lad) ladderMesh(cellFor(cu, cv), lad, frame, M);
-      for (const dr of plan.doors) doors.push({ b, plan, door: dr, frame }); }
+      for (const dr of plan.doors) if (!broken || (HL.fracture ? !HL.fracture.brokenDoors.has(dr.id) : !doorLost(structureOf(b,plan), HL.gone, dr))) doors.push({ b, plan, door: dr, frame }); }
     // where this building's own geometry lies in its block's, by material: so it can be taken out again when it's hit (setState, below)
-    { const at = new Map(); for (const [mat, g] of mbB.groups) { const i0 = snap.get(mat)?.i ?? 0; if (g.idx.length > i0) at.set(mat, [i0, g.idx.length]); } spans.set(b.key, { mb: mbB, at, plan, frame, b, st: st === true ? undefined : st || undefined, lazy: !whole }); }
+    { const at = new Map(); for (const [mat, g] of mbB.groups) { const i0 = snap.get(mat)?.i ?? 0; if (g.idx.length > i0) at.set(mat, [i0, g.idx.length]); } spans.set(b.key, { i, mb: mbB, at, plan, frame, b, st: st === true ? undefined : st || undefined, lazy: !whole }); }
     { const P = !st && panes?.(b); if (P?.length) for (const [mat, [i0, i1]] of spans.get(b.key).at) if (isGlass(mat)) breakPanes(mbB.groups.get(mat).idx, mbB.groups.get(mat).p, i0, i1, frame, P); }      // (panes shot out before now)
     { const left = toCome.get(mbB) - 1; toCome.set(mbB, left); if (!left) { const made = mbB.build(); if (made.length) group.add(...made); } }
     if (slice) { if (performance.now() - lastBreath > slice) await breathe(); }
@@ -340,29 +354,34 @@ export async function buildSettlementMesh(planet, s, onProgress = () => {}, prop
     if (S.st) return false;
     for (const [mat, [i0, i1]] of S.at) { if (!isGlass(mat)) continue; const mesh = S.mb.meshOf?.get(mat); if (!mesh) continue; const k = breakPanes(mesh.geometry.index.array, mesh.geometry.attributes.position.array, i0, i1, S.frame, boxes); if (k) { mesh.geometry.index.needsUpdate = true; n += k; } }
     return n > 0; };
-  // st as above; HL: { gone, flat } the parts of it now down; fresh: a Set of those coming down this moment (they're seen to fall)
-  const setState = (b, st, HL = null, fresh = null) => {
-    const S = spans.get(b.key); if (!S) return false; const broken = !!HL && (HL.flat || HL.gone.length > 0), isG = mat => mat === M.glass || mat === M.pane || mat.transparent;
+  // Rebuild just this building. Fresh identifies the new impact and any
+  // faces that already shed fragments during its initial wall failure.
+  const setState = (b, st, HL = null, fresh = null, times = null, onChange = null) => {
+    const S = spans.get(b.key); if (!S) return false; const broken = !!HL && (!!HL.fracture || HL.flat || HL.gone.length > 0), isG = mat => mat === M.glass || mat === M.pane || mat.transparent;
     if (broken) { if (S.in) goOut(S); S.lazy = false; propView?.live?.add(b.key); } else S.open = true;      // (what's left of it is built whole, below; with only its glass out, its inside is kept up from now on)
     if (!broken) { if (S.st) return false; S.st = st; for (const [mat, [i0, i1]] of S.at) { if (!isG(mat)) continue; const mesh = S.mb.meshOf?.get(mat); if (!mesh) continue; const ix = mesh.geometry.index; ix.array.fill(0, i0, i1); ix.needsUpdate = true; } return true; }
     S.st = st; const before = ruins.get(b.key) || null, carry = new Map();
-    for (let k = falls.length - 1; k >= 0; k--) if (falls[k].key === b.key) { const A0 = falls[k].A; if (!falls[k].press) A0.pieces.forEach((P, i) => { if (P && A0.t < P.t0 + P.T) carry.set(A0.node[i], P.t0 - A0.t); }); falls.splice(k, 1); }      // (what's still in the air goes on falling)
+    for (let k = falls.length - 1; k >= 0; k--) if (falls[k].key === b.key) { const A0 = falls[k].A; A0.pieces.forEach((P, i) => { if (P && A0.t < P.t0 + P.T) carry.set(A0.node[i], P.t0 - A0.t); }); falls.splice(k, 1); }      // (what's still in the air goes on falling)
     if (before) { for (const m of before) group.remove(m); ruins.delete(b.key); }
     else if (!S.out) for (const [mat, [i0, i1]] of S.at) { const mesh = S.mb.meshOf?.get(mat); if (!mesh) continue; const ix = mesh.geometry.index; ix.array.fill(0, i0, i1); ix.needsUpdate = true; }
     S.out = true;      // (it's out of the block it was built into, and stands on its own from now on)
-    const St = structureOf(b, S.plan), mb = new MeshBuilder(), snap = snapshot(mb); buildBuilding(mb, S.plan, b, S.frame, planet);
-    const A = collapsePass(mb, snap, S.frame, b, S.plan, St, { gone: HL.gone, flat: HL.flat, glass: new Set([M.glass, M.pane]), fresh, carry, anim: true });
+    const St = HL.fracture ? null : structureOf(b, S.plan), mb = new MeshBuilder(), snap = snapshot(mb); if (!HL.fracture) markSections(mb, snap);
+    buildBuilding(mb, HL.fracture ? cutPlan(S.plan,HL.fracture) : damagedPlan(S.plan, St, HL.gone, HL.flat || st === 'down'), b, S.frame, planet);
+    if (HL.fracture && dress) dress(mb,b,S.plan,S.frame,S.i,HL.fracture);
+    const A = HL.fracture ? spalls(mb,M,S.frame,b,S.plan,HL.fracture,fresh,carry) : collapsePass(mb, snap, S.frame, b, S.plan, St, { gone: HL.gone, flat: HL.flat, glass: new Set([M.glass, M.pane]), fresh, carry, times, anim: true });
     { const P = panes?.(b); if (P?.length) for (const [mat, g] of mb.groups) if (isGlass(mat)) breakPanes(g.idx, g.p, 0, g.idx.length, S.frame, P); }      // (the panes already out of it)
     const meshes = mb.build(); for (const m of meshes) m.frustumCulled = false; group.add(...meshes); ruins.set(b.key, meshes);
-    // seen coming down: every part that's only now gone falls from where it stood to where it lies; a heap pressed flat goes from how it lay
-    if (A) { const pos = mat => meshes.find(m => m.material === mat)?.geometry.attributes.position, F = { key: b.key, A, pos, press: null };
-      if (before && HL.flat) { F.press = meshes.map(m => { const old = before.find(q => q.material === m.material), to = m.geometry.attributes.position.array; return old && old.geometry.attributes.position.array.length === to.length ? { m, from: old.geometry.attributes.position.array.slice(), to: to.slice() } : null; }).filter(Boolean); F.t = 0; }
-      else fallStep(A, 0, mat => pos(mat)?.array);
-      for (const m of meshes) m.geometry.attributes.position.needsUpdate = true; falls.push(F); }
+    if (A) {
+      const pos = mat => meshes.find(m => m.material === mat)?.geometry.attributes.position;
+      A.onChange = onChange;
+      fallStep(A, 0, mat => pos(mat)?.array);
+      for (const m of meshes) m.geometry.attributes.position.needsUpdate = true;
+      if (A.T > 0) falls.push({ key: b.key, A, pos });
+    }
     for (const m of before || []) m.geometry.dispose();
     // what stood in it: all of it gone with a building that's down; else whatever stood on a floor that's fallen or against a wall that has
     const [o, ex, ez] = S.frame, down = HL.flat || st === 'down' || st === 'flat', lost = HL.gone.map(i => St.nodes[i]).filter(N => N.solid);
-    propView?.clearIn((x, z) => { const dx = x - o[0], dz = z - o[2], lx = dx * ex[0] + dz * ex[2], lz = dx * ez[0] + dz * ez[2]; if (lx < -0.5 || lz < -0.5 || lx > b.w + 0.5 || lz > b.d + 0.5) return false; return down || lost.some(N => lx > N.box[0] - 0.7 && lx < N.box[3] + 0.7 && lz > N.box[2] - 0.7 && lz < N.box[5] + 0.7); });
+    propView?.clearIn((x, z) => { const dx = x - o[0], dz = z - o[2], lx = dx * ex[0] + dz * ex[2], lz = dx * ez[0] + dz * ez[2]; if (lx < -0.5 || lz < -0.5 || lx > b.w + 0.5 || lz > b.d + 0.5) return false; return !!HL.fracture || down || lost.some(N => lx > N.box[0] - 0.7 && lx < N.box[3] + 0.7 && lz > N.box[2] - 0.7 && lz < N.box[5] + 0.7); });
     return true;
   };
   // A building's inside: made when it's wanted and taken down a while after it isn't. want: the keys of the buildings someone's in or whose door is open
@@ -374,10 +393,16 @@ export async function buildSettlementMesh(planet, s, onProgress = () => {}, prop
     if (S.open || want.has(key)) { S.seen = now; if (!S.in) goIn(S); } else if (S.in && now - (S.seen || 0) > 15) goOut(S);
     if (S.in) n++; } return n; };
   // (main.js, each frame: whatever's coming down goes on coming down)
-  const tick = dt => { for (let k = falls.length - 1; k >= 0; k--) { const F = falls[k]; let on;
-      if (F.press) { F.t += dt; const f = Math.min(1, F.t / 0.5); for (const { m, from, to } of F.press) { const a = m.geometry.attributes.position.array; for (let i = 0; i < a.length; i++) a[i] = from[i] + (to[i] - from[i]) * f; m.geometry.attributes.position.needsUpdate = true; } on = f < 1; }
-      else { on = fallStep(F.A, dt, mat => F.pos(mat)?.array); for (const g of F.A.groups) { const at = F.pos(g.mat); if (at) at.needsUpdate = true; } }
-      if (!on) falls.splice(k, 1); } };
+  const tick = dt => {
+    for (let k = falls.length - 1; k >= 0; k--) {
+      const F = falls[k], on = fallStep(F.A, dt, mat => F.pos(mat)?.array);
+      for (const g of F.A.groups) {
+        const at = F.pos(g.mat);
+        if (at) at.needsUpdate = true;
+      }
+      if (!on) falls.splice(k, 1);
+    }
+  };
   return { group, doors, lampPosts:poolMesh, lamps: lamps.length, setState, breakGlass, tick, insides, spans };
 }
 

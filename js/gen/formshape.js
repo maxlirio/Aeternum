@@ -23,8 +23,11 @@ export function formShape(F, top, door, key = null) {
   G = build(F, top, door); cache.set(k, G); return G;
 }
 
-function build(F, top, door) {
-  const by = drawForm(F, top, door, 1); let n = 0; for (const B of Object.values(by)) n += B.pos.length / 9;
+export function damagedFormShape(F, top, door, fracture) {
+  return build(F,top,door,fracture);
+}
+function build(F, top, door, fracture) {
+  const by = drawForm(F, top, door, 1, fracture); let n = 0; for (const B of Object.values(by)) n += B.pos.length / 9;
   const P = new Float32Array(n * 9), NY = new Float32Array(n); let t = 0, x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity, y1 = -Infinity;
   for (const B of Object.values(by)) for (let i = 0; i < B.pos.length; i += 9, t++) {
     for (let j = 0; j < 9; j++) P[t * 9 + j] = B.pos[i + j];
@@ -45,7 +48,7 @@ export function shapeOfTris(key, P) {
   const n = P.length / 9, NY = new Float32Array(n); let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity, y1 = -Infinity;
   for (let t = 0; t < n; t++) { const o = t * 9, ax = P[o + 3] - P[o], ay = P[o + 4] - P[o + 1], az = P[o + 5] - P[o + 2], bx = P[o + 6] - P[o], by = P[o + 7] - P[o + 1], bz = P[o + 8] - P[o + 2], nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
     NY[t] = Math.abs(ny) / (Math.hypot(nx, ny, nz) || 1); for (let j = 0; j < 9; j += 3) { x0 = Math.min(x0, P[o + j]); x1 = Math.max(x1, P[o + j]); z0 = Math.min(z0, P[o + j + 2]); z1 = Math.max(z1, P[o + j + 2]); y1 = Math.max(y1, P[o + j + 1]); } }
-  G = n ? gridOf(P, NY, { x0, z0, x1, z1, y1 }, null, -Infinity) : null; cache.set(key, G); return G;
+  G = n ? gridOf(P, NY, { x0, z0, x1, z1, y1 }, null, -Infinity) : null; if (key != null) cache.set(key, G); return G;
 }
 function gridOf(P, NY, B, F, top) {
   let { x0, z0, x1, z1, y1 } = B, t = 0; const n = NY.length;

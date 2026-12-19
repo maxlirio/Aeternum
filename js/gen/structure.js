@@ -1,3 +1,4 @@
+// Legacy numbered-section saves. New hits use gen/fracture.js.
 // What holds a building up. Its plan (gen/building.js) taken as parts: every wall in panels (a couple of metres along, half a storey
 // high), every floor and the roof in squares, and whatever stands over the roof (a dome, a spire) in the squares above those. Each part
 // knows what bears it: the panel under it, the walls of the storey below a floor, the square below a piece of dome; and what it can
@@ -8,10 +9,10 @@ import { hashStr } from '../core/hash.js';
 
 const rnd = (key, k) => hashStr(k * 7919 + 13, key) / 4294967296;
 export const cellOf = (cuts, v) => { let i = 0; while (i < cuts.length && v > cuts[i]) i++; return i; };
-const cache = new Map();
+const cache = new WeakMap();
 
 export function structureOf(b, plan) {
-  let S = cache.get(b.key); if (S && S.plan === plan) return S;
+  let S = cache.get(b); if (S && S.plan === plan) return S;
   const R = k => rnd(b.key, k), H = plan.H, F = plan.F, TOP = F + 6;
   const walls = plan.walls.map((wl, wi) => { const alongX = wl.z0 === wl.z1, a0 = Math.min(alongX ? wl.x0 : wl.z0, alongX ? wl.x1 : wl.z1), a1 = Math.max(alongX ? wl.x0 : wl.z0, alongX ? wl.x1 : wl.z1), cuts = [];
     for (let a = a0 + 1.2 + 1.4 * R(900 + wi), n = 0; a < a1 - 0.8; a += 1.7 + 1.6 * R(1000 + wi * 13 + ++n)) cuts.push(a);
@@ -42,7 +43,7 @@ export function structureOf(b, plan) {
   // (the parts there's certainly something of: the walls, and the floors and roof over the plot; an eave's square or one over the roof may be empty air)
   for (const N of nodes) N.solid = N.real && (!!N.wall || N.lvl <= F && N.box[0] < b.w && N.box[3] > 0 && N.box[2] < b.d && N.box[5] > 0);
   S.count = nodes.filter(N => N.solid).length;
-  cache.set(b.key, S); return S;
+  cache.set(b, S); return S;
 }
 // how far each standing part is from something that bears it (0: borne; 99: by nothing), with the parts in `gone` out. lim: held to how far each may
 // hang. weak: counted from the partitions inside only (which hold up what's on them and one part beside, no more); else from the outer walls
@@ -70,4 +71,14 @@ export function strike(S, gone, p, r) {
   if (!hit.length) return { hit, fell: [] };
   const after = new Set(gone); for (const i of hit) after.add(i);
   return { hit, fell: settle(S, after) };
+}
+
+export function doorLost(S,gone,door) {
+  for (const i of gone) {
+    const n = S.nodes[i];
+    if (!n.wall || n.k !== door.k) continue;
+    const b = n.box;
+    if (door.x>=b[0]-.01 && door.x<=b[3]+.01 && door.z>=b[2]-.01 && door.z<=b[5]+.01) return true;
+  }
+  return false;
 }

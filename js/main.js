@@ -1,3 +1,11 @@
+import { solidIn } from './gen/formshape.js';
+import { FieldTools, obscured, TOOLS } from './sim/field-tools.js';
+import { ToolView } from './render/field-tools.js';
+import { grapplePose } from './player/moves.js';
+import { enclosedDeck, renderInside } from './render/deck-visibility.js';
+import { lineCrew } from './gen/work-decks.js';
+import { deskAction, manifest, transact } from './sim/deck-shift.js';
+import { fitInterior } from './render/ship-interiors.js';
 import { opticLimits } from './gen/weapon-options.js';
 import { FireControl, links } from './sim/special-rounds.js';
 import { RoundTrails } from './render/round-trails.js';
@@ -23,8 +31,9 @@ import { HarbourView } from './render/harbour.js';
 import { FleetWar } from './sim/fleetwar.js';
 import { marketOf, priceAt, holdSize, goodName } from './gen/trade.js';
 import { townSociety, nationsOf, relationOf } from './gen/society.js';
-import { pileBoxes, pileTris } from './render/ruin.js';
-import { structureOf as partsOf, strike as breakIn, cellOf as partCell } from './gen/structure.js';
+import { piles, pileBoxes, pileTris } from './render/ruin.js';
+import { impactAt, fractureOf, alreadyOpen, throughCut, looseSpan, oldScars } from './gen/fracture.js';
+import { structureOf as partsOf, cellOf as partCell } from './gen/structure.js';
 import { TownNav } from './sim/townnav.js';
 import { PlanetWar, enemyOf as warEnemyOf, beamAt, burnAt, shipAt, shipPoint, ruinFloor, ruinKeep, FIRE as PW_FIRE, DONE as PW_DONE, GONE as PW_GONE, ARRIVE as PW_ARRIVE, AWAY as PW_AWAY, MODEL as PW_MODEL, LANCE as PW_LANCE, BEAM_R, HANG, VENTS, VENT_HP, VENT_R, GUNS as PW_GUNS } from './sim/planetwar.js';
 import { Boarding, FUSE } from './sim/boarding.js';
@@ -54,6 +63,7 @@ import { starChart, jumpOf, addressOf } from './gen/stars.js';
 import { buildingPlan } from './gen/building.js';
 import { newCharacter } from './gen/character.js';
 import { MemorialView } from './render/memorials.js';
+import { deploySoldier, payService } from './game/deployment.js';
 import { recordOf, tierOf, addDeed, AREAS, skyRenown, groundRenown, payOf, kitOf, buy as buyKit, fit as fitKit, fitted, itemsOf, SLOTS, CATALOGUE } from './game/service.js';
 import { SkySortie, WAVES as SKY_WAVES } from './game/sky.js';
 import { campaignOf, frontOf, pressure, gainOf, apply as warApply, wavesFor, strikeEvery, holdSay, KINDS as GO_KINDS, battleNow, decide as battleDecide, battleSay } from './game/campaign.js';
@@ -124,6 +134,7 @@ import { ShipDamage } from './render/damage.js';
 import { FlightHud } from './ui/flighthud.js';
 import { CombatHud } from './ui/combathud.js';
 import { Sound } from './render/sound.js';
+import { WorldAudio } from './render/world-audio.js';
 import { Voices } from './render/voices.js';
 import { Motor, motorState } from './render/motor.js';
 import { tremor } from './sim/tremor.js';
@@ -216,6 +227,11 @@ boot().catch(e => { console.error(e); ui.panel(`<h2>Something broke</h2><pre>${S
 async function boot() {
   const has = await store.open();
   let choice = params.get('auto') || null;
+  if (params.has('resumeLife')) {
+    choice = 'continue';
+    params.delete('resumeLife');
+    history.replaceState(null, '', location.pathname + (params.size ? '?' + params : ''));
+  }
   if (!choice) {      // the front door (game/service.js): who you are, your armoury and what you're fitted out with, where you go next
     const P = store.player, hasSave = has && !!P, rec = hasSave ? recordOf(store.meta, P.name) : null, K = () => kitOf(hasSave ? store.meta : (boot.blank ??= {}), P?.inventory);
     const saveKit = async () => { if (!hasSave) return; store.dirty.meta = true; store.touchPlayer(); try { await store.flush(); } catch (e) { console.warn('saving the armoury', e); } };
@@ -252,6 +268,7 @@ function newUniverse() {
   const words = fixed ? null : crypto.getRandomValues(new Uint32Array(2));
   const hex = fixed ? seedHex(seedFromHex(fixed.padStart(16, '0').slice(0, 16))) : seedHex(makeSeed(words[0], words[1]));
   store.create(hex, EPOCH, Date.now());
+  if (boot.blank?.kit) store.meta.kit = structuredClone(boot.blank.kit);
   store.meta.frontier = CIVIC_VERSION;
   store.meta.nextCharacter = 1;
   return { fresh: true };
@@ -264,9 +281,21 @@ async function start(fresh) {
   // ---- renderer (first: coming out of FTL, the tunnel's drawn with it from the start), and the built models, loading while the world's worked out
   const deepOK = !params.has('slowz') && !params.has('nologz') && deepSupported();
   const renderer = new THREE.WebGLRenderer({ antialias: !params.has('noaa') && (!deepOK || params.has('zscreen')), logarithmicDepthBuffer: !params.has('nologz'), powerPreference: 'high-performance' });
-  if (deepOK) deepZ(renderer, !params.has('noaa'), params.has('zscreen'));      // (hidden pixels are thrown away before they're shaded: render/deepz.js)
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2) > 1.4 && !params.has('auto') ? Math.min(devicePixelRatio, 2) * 0.75 : Math.min(devicePixelRatio, 2));      // (a high-density screen starts at three quarters of its own grain; the frame rate then says whether it can have more: see the end of frame())
-  renderer.setSize(innerWidth, innerHeight);
+  // The lens pass already draws the scene into its own floating-point depth
+  // target. Multisampling its final full-screen rectangle only duplicates memory.
+  const lens = !params.has('nofinish') && renderer.extensions.has('EXT_color_buffer_float');
+  if (deepOK) deepZ(renderer, !lens && !params.has('noaa'), lens || params.has('zscreen'));
+  // Bound framebuffer allocations even before adaptive resolution gets a frame
+  // sample, and resize the canvas and render targets in one step on Retina screens.
+  const pixelLimit = () => Math.min(devicePixelRatio, 2, Math.sqrt(2600000 / Math.max(1, innerWidth * innerHeight)));
+  let resolution = Math.min(pixelLimit(), devicePixelRatio > 1.4 && !params.has('auto') ? 1.5 : 2);
+  const fitScreen = () => {
+    resolution = Math.min(resolution, pixelLimit());
+    renderer.setDrawingBufferSize(innerWidth, innerHeight, resolution);
+    renderer.domElement.style.width = innerWidth + 'px';
+    renderer.domElement.style.height = innerHeight + 'px';
+  };
+  fitScreen();
   renderer.lazyPrograms = params.has('lazyshaders');      // (vendor/three: leaves a thing out while the driver's still building its shader, not stopping for it. Off: it left things unlit once they did appear)
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -299,7 +328,6 @@ async function start(fresh) {
       pl.hunger ??= 0.25; pl.skills ??= startingSkills(U, pl.serial || 1, pl.age); pl.applications ??= []; pl.career ??= []; pl.job ??= null; pl.fines ??= []; pl.warrant ??= null; pl.custody ??= null; } }
 
   if (store.player) scheduleLife(store, planet, s, store.meta.gameTime);   // saves from before residents' lives moved on
-  let report = null;
   if (fresh) {
     const serial = store.meta.nextCharacter++, t0 = store.meta.heir ? store.meta.gameTime : EPOCH;
     ui.loading('Finding where you begin…', 0.02); await tick();
@@ -319,11 +347,21 @@ async function start(fresh) {
     const home = s.buildings.find(b => b.key === store.player.home);
     ctx.homeDoorstep = doorstep(s, home, buildingPlan(planet, s, home)).pos;
     ctx.nearestRoadPoint = (x, z) => nearestRoadPoint(s, x, z);
-    report = catchUp(ctx, tFrom, tTo, store.player.activity || 'idle');
+    catchUp(ctx, tFrom, tTo, store.player.activity || 'idle');
     store.meta.gameTime = tTo; store.meta.realTime = Date.now();
     await store.flush();
   }
   const clock = new GameClock(store.meta.gameTime, Date.now());
+  const startInWar = ['war', 'sky', 'ground'].includes(AREA) || params.get('auto') === 'line';
+  function enlist() {
+    const soldier = deploySoldier(store, U, planet, homeS, homeCtx.pop, clock.now());
+    const house = homeS.buildings.find(b => b.key === soldier.home);
+    const start = doorstep(homeS, house, buildingPlan(planet, homeS, house));
+    soldier.pos = start.pos.slice();
+    soldier.facing = start.facing;
+    return soldier;
+  }
+  if (startInWar) enlist();
   if (params.has('hour')) { // screenshot/dev hook: jump to a local hour (counted as real elapsed time)
     const want = Number(params.get('hour')), cur = solarHour(planet, clock.now());
     clock.advance(((want - cur + 24) % 24) / 24 * planet.dayLength);
@@ -332,7 +370,7 @@ async function start(fresh) {
   // ---- renderer & scene
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.1, 60000);
-  addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+  addEventListener('resize', () => { fitScreen(); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
   const root = new THREE.Group(); scene.add(root);   // world content; offset = floating origin
   const origin = [0, 0, 0];
   const toRender = (x, y, z) => [x - origin[0], y - origin[1], z - origin[2]];
@@ -344,7 +382,7 @@ async function start(fresh) {
 
   const sky = new SkySystem(renderer, scene, planet);
   const lightStreet = streetLighting(scene);
-  const finish = worldOptics(renderer, !params.has('nofinish'));
+  const finish = worldOptics(renderer, lens);
   const weatherView = new WeatherView(scene, planet);
   const terrain = new TerrainStreamer(planet, root);
   // furniture from the built asset library; the box furniture remains the fallback if it can't load
@@ -367,16 +405,25 @@ async function start(fresh) {
   const flora = new FloraView(propLib, planet, renderer); root.add(flora.group);      // (world coordinates, under the floating origin)
   const ringView = new RingView(scene, propLib, planet, flora);
   const grass = new GrassField(planet); root.add(grass.group);
-  // what shellfire's done to a building (hit/<key>: { d: damage taken }): its windows out ('shot'), or knocked down to broken walls ('down')
-  // A building that's been hit (hit/<key> in the save): g, the parts of it that are down (gen/structure.js part numbers, in the order they fell), gf how
-  // much of it that is; w, the panes shot out of it one by one; flat, driven over. How it stands follows from what's left holding it up, not from a count
-  // of damage: 'shot' its glass out (and perhaps a hole in it), 'down' most of it fallen, 'flat' nothing of it over knee height.
+  // New saves record impact centres and extents. Retain the readers for
+  // numbered sections (g/gf) and older flattened shells (d).
   const hpOf = b => 130 + b.w * b.d * 0.8, fallen = st => st === 'down' || st === 'flat', bPanes = b => store.getDelta('hit/' + b.key)?.w || null;
-  const bState = b => { const D = store.getDelta('hit/' + b.key); if (!D) return null; if (D.flat) return 'flat'; if (D.gf >= 0.55) return 'down'; if (D.g?.length) return 'shot';
+  const bState = b => { const D = store.getDelta('hit/' + b.key); if (!D) return null; if (D.flat) return 'flat'; if (D.scars?.length) return 'shot'; if (D.gf >= 0.55) return 'down'; if (D.g?.length) return 'shot';
     return !(D.d > 0) ? null : D.d >= hpOf(b) ? 'flat' : 'shot'; };      // (the last: a save from before buildings had parts)
-  const structOf = b => { let q; try { q = world.townOf(b); } catch { q = s; } return partsOf(b, buildingPlan(planet, q, b)); }, goneMemo = new Map();
+  const planOf = b => { let q; try { q = world.townOf(b); } catch { q = s; } return buildingPlan(planet,q,b); }, goneMemo = new Map();
   const bGone = b => { const g = store.getDelta('hit/' + b.key)?.g; if (!g?.length) return null; let M = goneMemo.get(b.key); if (!M || M.g !== g) goneMemo.set(b.key, M = { g, set: new Set(g) }); return M.set; };
-  const bHoles = b => { const st = bState(b); if (!st) return null; const flat = st === 'flat', g = store.getDelta('hit/' + b.key)?.g || []; if (!flat && !g.length) return null; return { S: structOf(b), gone: g, set: bGone(b) || new Set(), flat }; };
+  const emptyParts = new Set(), settling = new Map();
+  const bHoles = b => {
+    const st = bState(b);
+    if (!st) return null;
+    const D = store.getDelta('hit/'+b.key), flat = st==='flat';
+    if (!flat && D.scars?.length) {
+      const plan = planOf(b);
+      return {S:plan, gone:[], set:emptyParts, flat:false, fracture:fractureOf(plan,D.scars,!!settling.get(b.key)?.early)};
+    }
+    if (!flat && !D.g?.length) return null;
+    return {S:partsOf(b,planOf(b)), gone:D.g||[], set:bGone(b)||emptyParts, flat};
+  };
   let town = await buildSettlementMesh(planet, s, f => ui.loading(`Building ${s.name}…`, 0.1 + 0.6 * f), propView, { ruin: bState, panes: bPanes, holes: bHoles });
   root.add(town.group);
   const cityView = new CityView(planet, propLib); root.add(cityView.group);   // the megacity on the horizon (gen/city.js)
@@ -426,7 +473,7 @@ async function start(fresh) {
   const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 120, 12, 1, true).translate(0, 60, 0), new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0.35, depthWrite: false, side: THREE.DoubleSide, fog: false }));
   beam.visible = false; scene.add(beam);          // (not 'water': that's the plant-watering action)
 
-  const player = store.player;
+  let player = store.player;
   player.credits ??= 500; player.record ??= [];        // saves from before money existed
   const ctrl = new Controller(world, player.pos);
   ctrl.facing = player.facing || 0;
@@ -595,6 +642,15 @@ async function start(fresh) {
       }
       return;
     }
+    if (TOOLS[e.code] && !e.repeat && !e.metaKey && !e.ctrlKey && canUseTools()) {
+      fieldTools.use(TOOLS[e.code], ctrl, fromRender(...camera.position.toArray()), camera.getWorldDirection(new THREE.Vector3()).toArray());
+      if (fieldTools.rope) { crouched = proned = aimHeld = aimStick = false; wantShot = false; }
+      return;
+    }
+    if (fieldTools.rope) {
+      if (e.code === 'Space') fieldTools.detach(ctrl);
+      if (e.code !== 'Escape') return;
+    }
     if (e.code === 'Space' && !flight && !tankV) { jumpQueued = true; crouched = false; }
     if ((e.code === 'KeyZ' || e.code === 'ControlLeft') && !e.repeat && !flight && !ride && !tankV && ctrl.mode === 'walk') {      // (down at a full run: a slide, then crouched where it stops)
       if (!crouched && ctrl.grounded && ctrl.speed > 5.2 && !proned) { crouched = true; slideQueued = true; } else crouched = !crouched; proned = false; }
@@ -638,6 +694,15 @@ async function start(fresh) {
 
   const save = async () => {
     if (dying) return;
+    if (store.deployment) {
+      // Do not park an issued craft or write a front-line spawn over LIFE.
+      fleetClock.keep();
+      store.meta.gameTime = clock.now();
+      store.meta.realTime = Date.now();
+      store.dirty.meta = true;
+      await store.flush();
+      return;
+    }
     player.helming=atHelm()?ride.v.id:null;
     if(atHelm()){moorings.keep(ride.mooring());player.pos=ride.pos.slice();}
     else if (ride) { park(store, ride.v, ride.pos, ride.facing); player.pos = ride.dismountSpot(); }
@@ -722,8 +787,23 @@ async function start(fresh) {
     ctrl.pos = [x, c.h + CITY_CURB + q.y + 0.05, z]; ctrl.vel = [0, 0, 0];
     ui.toast(`The lift ${q.y > st.y ? 'climbs' : 'drops'} ${Math.round(Math.abs(q.y - st.y))} m. <small>${q.label}</small>`, '', 3500);
   }
+  function deckDesk() {
+    if (flight || ride || ctrl.mode !== 'walk' || jumping) return null;
+    const b = ctrl.where?.b, D = b?.plan?.work;
+    if (!D || Math.abs(ctrl.pos[1] - b.base - D.y) > .68) return null;
+    const C = fleet.find(q => q.ship.id === b.key);
+    if (!C || C.off || C.wreck) return null;
+    const [x,z] = world.toB(b,ctrl.pos[0],ctrl.pos[2]), state = manifest(D,fleetClock.now(),player,C);
+    const action = deskAction(D,state,x,z);
+    return action && { action, D, state };
+  }
   function interact() {
     if(railTrip)return;
+    const desk = deckDesk();
+    if (desk) {
+      ui.toast(esc(transact(desk.D,desk.state,player,desk.action.type)),'',5600);
+      store.touchPlayer(); return;
+    }
     const stop=metroEntrance();
     if(stop){boardMetro(stop);return;}
     if(atHelm()){leaveBoat();return;}
@@ -753,20 +833,22 @@ async function start(fresh) {
     const i = nearestDoor(), u = usableAhead(), sd = siteRooms?.doorNear(ctrl.pos);
     if (sd && (i < 0 || sd.d < doorDist) && (!u || sd.d < u.d)) {       // a door out in the country works as any other
       const t = clock.now(), st = doorState(store, planet, sd.b, sd.door, t);
-      if (st.open) { closeDoor(store, sd.b.key, sd.door); return; }
+      if (st.open) { sound.door(sd.pos,false); closeDoor(store, sd.b.key, sd.door); return; }
       const res = canOpen(store, planet, player, sd.b, sd.door, t);
-      if (res.ok || insideBuilding(sd.b)) { openDoor(store, sched, sd.b.key, sd.door, t); if (res.key) ui.toast('Unlocked with your key.'); } else ui.toast(`${res.why}. `, 'warn');
+      if (res.ok || insideBuilding(sd.b)) { sound.door(sd.pos,true); openDoor(store, sched, sd.b.key, sd.door, t); if (res.key) ui.toast('Unlocked with your key.'); } else ui.toast(`${res.why}. `, 'warn');
       return;
     }
     if (u && (i < 0 || u.d < doorDist)) { useThing(u); return; }
     if (i < 0) return;
     const { b, door } = town.doors[i], t = clock.now();
     const st = doorState(store, planet, b, door, t);
-    if (st.open) { closeDoor(store, b.key, door); doorView.refresh(store, planet, t); return; }
+    const c=doorView.centre(i), at=[c[0]+s.cx,c[1],c[2]+s.cz];
+    if (st.open) { sound.door(at,false); closeDoor(store, b.key, door); doorView.refresh(store, planet, t); return; }
     const res = canOpen(store, planet, player, b, door, t);
     const egress = door.kind !== 'interior' && insideBuilding(b);
     if (res.ok || egress) {
       openDoor(store, sched, b.key, door, t);
+      sound.door(at,true);
       if (res.key) ui.toast('Unlocked with your key.');
       doorView.refresh(store, planet, t);
     } else ui.toast(`${res.why}. `, 'warn');
@@ -1056,7 +1138,7 @@ async function start(fresh) {
     world.carBoxes = out;
   }
   let rideCamY = null;
-  let lastTraffic = [], waterTick = 0, shadowTick = 0, rezT = 0, rezN = 0, rezUp = 0, rezCap = 9, rezCapT = 0, resolution = Math.min(devicePixelRatio, 2) > 1.4 && !params.has('auto') ? Math.min(devicePixelRatio, 2) * 0.75 : Math.min(devicePixelRatio, 2);
+  let lastTraffic = [], waterTick = 0, shadowTick = 0, rezT = 0, rezN = 0, rezUp = 0, rezCap = 9, rezCapT = 0;
   // Things you can hit that aren't walls: parked vehicles, the road's and the city's traffic
   function rideBumps(t) {
     if (!ride) return; const me = ride.pos, T = ride.T, R0 = Math.max(T.L, T.W) * 0.5;
@@ -1088,6 +1170,7 @@ async function start(fresh) {
       const dir = C.ground ? [0, 1, 0] : C.dir, at = C.ground ? [0, 0.05, 0] : C.at, r = wrecks.hit(D, C.dv, at, dir); ride.dead = D.dead;
       if (!r.none) {
         const p = [ride.pos[0] + Math.sin(ride.facing) * at[0] - Math.cos(ride.facing) * at[2], ride.pos[1] + T.H * 0.5, ride.pos[2] + Math.cos(ride.facing) * at[0] + Math.sin(ride.facing) * at[2]];
+        sound.collision(p,C.dv);
         fx.sparks(p, Math.min(60, Math.round(C.dv * 3)), Math.min(13, 3 + C.dv * 0.4), [C.nx || 0, 0, C.nz || 0]); if (C.dv > 8) fx.dust(p, Math.min(24, Math.round(C.dv)));
         fx.shake = Math.max(fx.shake, Math.min(0.9, C.dv * 0.03));
         const hurt = C.dv > 7 ? (C.dv - 7) ** 1.5 * (T.kind === 'bike' ? 1.8 : 0.72) : 0; if (hurt) hurtPlayer(Math.min(150, hurt), `a crash at ${Math.round(C.dv * 3.6)} km/h`);
@@ -1110,6 +1193,7 @@ async function start(fresh) {
     wrecks.step(dt);
     for (const e of wrecks.drain()) {
       if (e.type === 'blast') {
+        sound.boom(e.pos,e.R);
         fx.blast(e.pos, e.R); wreckView.throwBits(e.D, [0, e.D.H * 0.6, 0], [0, -0.3, 0], 40, 15, wreckView.items.get(e.D.id)?.paint || [0.2, 0.2, 0.2]);
         // what's on the road when it goes up goes with it
         for (const v of trafficNear(planet, s, t, e.pos[0], e.pos[2], e.R * 1.4, cityTraffic.life.delayOf)) { if (v.parked || trafficGone.has(v.id) || Math.hypot(v.pos[0] - e.pos[0], v.pos[2] - e.pos[2]) > e.R * 1.2) continue; trafficGone.add(v.id); crashRec(v.id, v, typeOf(v)); }
@@ -1140,10 +1224,10 @@ async function start(fresh) {
     if (!flight) return;
     const sh = flight.ship, id = 'ship:' + sh.id, L = flight.L, D = wrecks.of(id, { kind: 'ship', model: sh.model, L: L.D, W: L.W, H: L.H ?? (L.ceiling + 1), type: null, colour: sh.colour || 0, pos: [flight.pos[0], flight.pos[1], flight.pos[2]], facing: flight.facing, pitch: flight.pitch, roll: flight.roll });
     if (flight.felled) { store.patchDelta('felled', { list: [...felledOf(planet).entries()] }); flora.at = null; fx.dust([flight.pos[0], flight.pos[1], flight.pos[2]], 18, [0.3, 0.27, 0.2]); }      // (trees it went through stay down: player/flight.js)
-    D.steering = steering(ride); D.ride = true; D.pos = [flight.pos[0], flight.pos[1] - (L.gear ?? 0), flight.pos[2]]; D.facing = flight.facing; D.pitch = flight.pitch; D.roll = flight.roll; flight.dead = D.dead;
+    D.ride = true; D.pos = [flight.pos[0], flight.pos[1] - (L.gear ?? 0), flight.pos[2]]; D.facing = flight.facing; D.pitch = flight.pitch; D.roll = flight.roll; flight.dead = D.dead;
     if (flight.impact > 3) {
       const v = flight.vel, sp = Math.hypot(...v) || 1, r = flight.belly ? wrecks.hit(D, flight.impact, [(Math.random() - 0.5) * L.D * 0.5, 0.2, (Math.random() - 0.5) * L.W * 0.3], [0, 1, 0]) : wrecks.hit(D, flight.impact, [L.D * 0.42, (L.H ?? 3) * 0.4, 0], [-1, 0, 0]);
-      if (!r.none) { fx.sparks(flight.pos, Math.min(90, Math.round(flight.impact * 3)), 14); fx.shake = Math.max(fx.shake, Math.min(1, flight.impact * 0.03)); if (flight.impact > 15) hurtPlayer(Math.min(120, (flight.impact - 15) ** 1.4 * 0.6), `a crash at ${Math.round(flight.impact * 3.6)} km/h`); }
+      if (!r.none) { sound.collision(flight.pos,flight.impact,true); fx.sparks(flight.pos, Math.min(90, Math.round(flight.impact * 3)), 14); fx.shake = Math.max(fx.shake, Math.min(1, flight.impact * 0.03)); if (flight.impact > 15) hurtPlayer(Math.min(120, (flight.impact - 15) ** 1.4 * 0.6), `a crash at ${Math.round(flight.impact * 3.6)} km/h`); }
     }
     // down and dead on the ground, or blown apart: you're out of it
     if (D.exploded || (D.dead && flight.onGround && Math.hypot(...flight.vel) < 3)) {
@@ -1300,7 +1384,7 @@ async function start(fresh) {
   const vesperStreets = vesper ? new VesperStreets(planet, homeS, world, propLib, cityView, vesper, vesperCity()) : null; if (vesperStreets) root.add(vesperStreets.group);
   capitalView.onMesh = C => { if (C.model !== 'vesper') return; if (vesperStreets) C.mesh.add(vesperStreets.farGroup()); const V = vesperCity(), set = plantSet(planet).filter(sp => flora.kinds?.[sp]); if (!set.length) return;
     const spots = V.trees.map(([x, z], i) => ({ sp: set[i % set.length], x, y: V.DY + 0.2, s: z, h: 9, k: i * 7919 })).concat(V.parkTrees.map(([x, z, h, k]) => ({ sp: set[k % set.length], x, y: V.DY + 1.5, s: z, h, k })));
-    const g = plantGroup(flora, spots, (it, q) => { q.identity(); return new THREE.Vector3(it.x, it.y, it.s); }); if (g) C.mesh.add(g); };
+    const g = plantGroup(flora, spots, (it, q) => { q.identity(); return new THREE.Vector3(it.x, it.y, it.s); }); if (g) { C.grove = g; C.mesh.add(g); } };
   if (vesperB) { world.owner.set(vesperB, homeS); world.loose.push({ b: vesperB, x: vesper.x, z: vesper.z, r: 2800 }); }
   const VC = vesper ? vesperCity() : null;
   function vesperLift() {
@@ -1386,7 +1470,7 @@ async function start(fresh) {
   async function deployFlow(foot = false, back = 150, pick = null) {
     const S = player.soldier, nat = townSociety(planet, s)?.nation; if (!S || !nat) return;
     const Fs = frontsOf(planet, nat); if (!Fs.length) { ui.toast('Nowhere to send you: there\'s no fighting on our borders today.', 'warn'); return; }
-    if (foot) {      // a transport sets you down at your side's rally point, behind the sandbags, with an issued carbine
+    if (foot) {      // a transport sets you down at your side's rally point, behind the sandbags, with your fitted gear
       const F = pick || Fs.find(onLand) || Fs[0], ux = Math.sin(F.dir), uz = Math.cos(F.dir), x = F.x - ux * back, z = F.z - uz * back;
       if (cloudW || landY(x, z) <= planet.seaLevel + 0.5) { ui.toast('The line here is over water: there\'s no fighting on foot. You could fly.', 'warn'); return; }
       arm(); player.footDuty = { x: F.x, z: F.z, rx: F.x - ux * 150, rz: F.z - uz * 150 }; store.touchPlayer();      // (rx, rz: the rally point, where the medics bring you and you're resupplied)
@@ -1394,7 +1478,7 @@ async function start(fresh) {
         for (let R = 0, k = 0; R <= 60 && inB(px, pz); k++) { if (k % 10 === 0) R += 3; px = x + Math.cos(k * 0.628 + R) * R; pz = z + Math.sin(k * 0.628 + R) * R; }      // (in a town: set down in the street, not in somebody's kitchen)
         ctrl.mode = 'walk'; ctrl.pos = [px, landY(px, pz) + 0.1, pz]; ctrl.vel = [0, 0, 0]; ctrl.facing = F.dir; cam.yaw = F.dir; }
       if(params.get('assault')==='mixed' && params.get('auto')==='line')return;
-      ui.toast(`<b>On the line.</b> A transport drops you ${back < 120 ? 'just behind the sandbags of the' : 'at the'} ${esc(nat.name)} ${back < 120 ? 'line' : 'rally point'} with a carbine and a squad. Three objectives stand on the border with ${esc(F.b.name)}: hold ours, take theirs.`, '', 11000); return;
+      ui.toast(`<b>On the line.</b> A transport drops you ${back < 120 ? 'just behind the sandbags of the' : 'at the'} ${esc(nat.name)} ${back < 120 ? 'line' : 'rally point'} with your squad and your fitted gear. Three objectives stand on the border with ${esc(F.b.name)}: hold ours, take theirs.`, '', 11000); return;
     }
     const F = Fs[0], sh = { id: 'issued:' + Math.floor(clock.now()), model: ['interceptor', 'striker', 'warden'][S.rank % 3], name: `${nat.name} ${RANKS[S.rank]} ${player.name.split(' ').pop()}`, colour: 4 };
     const x = F.x - Math.sin(F.dir) * 6000, z = F.z - Math.cos(F.dir) * 6000, y = Math.max(world.groundAt(x, z, 1e5).h, planet.seaLevel) + 900;
@@ -1470,7 +1554,7 @@ async function start(fresh) {
   }
   const homeR = townR(homeS);
   const worldUrl = (to, hand) => { const q = new URLSearchParams(); for (const k of ['seed', 'hour', 'store']) if (params.has(k)) q.set(k, params.get(k)); if (!(to.system === 0 && to.body === 3)) { q.set('planet', to.body); q.set('system', to.system); } q.set('auto', 'arrive'); return location.pathname + '?' + q.toString() + hand; };
-  const carryOf = P => ({ name: P.name, given: P.given, family: P.family, age: P.age, credits: P.credits, inventory: P.inventory, weapon: P.weapon, skills: P.skills, hp: P.hp, fatigue: P.fatigue, hunger: P.hunger, soldier: P.soldier ? { ...P.soldier, world: P.soldier.world || WORLD.key } : null, worlds: [...new Set([...(P.worlds || []), WORLD.key])] });
+  const carryOf = P => ({ name: P.name, given: P.given, family: P.family, age: P.age, credits: P.credits, inventory: P.inventory, deckOrders: P.deckOrders || {}, weapon: P.weapon, skills: P.skills, hp: P.hp, fatigue: P.fatigue, hunger: P.hunger, soldier: P.soldier ? { ...P.soldier, world: P.soldier.world || WORLD.key } : null, worlds: [...new Set([...(P.worlds || []), WORLD.key])] });
   const ashore = () => { const hq = pop.buildingByKey.get(polity.security), at = hq ? b2w(hq, hq.w / 2, 0, -2) : [s.cx, s.h, s.cz]; return [at[0], s.h + 0.1, at[2]]; };      // (where you'd be on this world if you came back to it some other way)
   // the ship you're aboard goes into FTL, and you with it: the tunnel, and out of it over the world it's bound for, standing where you stood
   async function shipJump(C, B, bay) {
@@ -1526,9 +1610,10 @@ async function start(fresh) {
     if (pick) await ftlJump(pick);
   }
   async function ftlJump(to) {
+    if (store.deployment) { ui.toast('Return to LIFE to travel between worlds.', 'warn'); return; }
     const chart = starChart(U), J = jumpOf(chart, HERE, to), dest = chart[to.system], sh = flight.ship;
     try {
-      const P = player, carry = { name: P.name, given: P.given, family: P.family, age: P.age, credits: P.credits, inventory: P.inventory, weapon: P.weapon, skills: P.skills, hp: P.hp, fatigue: P.fatigue, hunger: P.hunger, soldier: P.soldier ? { ...P.soldier, world: WORLD.key } : null, worlds: [...new Set([...(P.worlds || []), WORLD.key])] };
+      const P = player, carry = { name: P.name, given: P.given, family: P.family, age: P.age, credits: P.credits, inventory: P.inventory, deckOrders: P.deckOrders || {}, weapon: P.weapon, skills: P.skills, hp: P.hp, fatigue: P.fatigue, hunger: P.hunger, soldier: P.soldier ? { ...P.soldier, world: WORLD.key } : null, worlds: [...new Set([...(P.worlds || []), WORLD.key])] };
       var hand = ftlStash({ at: Date.now(), universe: store.meta.universe, frontier: planet.frontier, from: WORLD.key, fromName: planet.name, to, player: carry, ship: { id: sh.id, model: sh.model, name: sh.name, colour: sh.colour } });
     } catch (e) { console.error('FTL', e); ui.toast(`The FTL drive won't spool: ${esc(e.message || e)}.`, 'bad', 6000); return; }
     // the jump starts the moment you engage it; what's left behind is saved while the stars stretch (and can't hold you here if the save is slow or fails)
@@ -1551,7 +1636,7 @@ async function start(fresh) {
   // out of FTL: high over this world's first town, in the ship you came in
   async function arrival() {
     const H = ftlHandoff(); if (!H || H.to.system !== HERE.system || H.to.body !== HERE.body) { if (ftl) ftlOut = { t: 0, say: '' }; return; } ftlClear();
-    const C = H.player; for (const k of ['name', 'given', 'family', 'age', 'credits', 'inventory', 'weapon', 'skills', 'hp', 'fatigue', 'hunger', 'worlds']) if (C[k] !== undefined) player[k] = C[k];
+    const C = H.player; for (const k of ['name', 'given', 'family', 'age', 'credits', 'inventory', 'deckOrders', 'weapon', 'skills', 'hp', 'fatigue', 'hunger', 'worlds']) if (C[k] !== undefined) player[k] = C[k];
     if (H.aboard) { player.soldier = C.soldier && C.soldier.world === WORLD.key ? C.soldier : player.soldier?.world === WORLD.key ? player.soldier : null; return arriveAboard(H); }
     player.soldier = C.soldier && C.soldier.world === WORLD.key ? C.soldier : player.soldier?.world === WORLD.key ? player.soldier : (C.soldier ? null : player.soldier);     // (enlistment is with a nation of the world you enlisted on)
     let sh = shipById(H.ship.id);
@@ -1567,7 +1652,7 @@ async function start(fresh) {
     const say = `<b>Out of FTL</b> over <b>${esc(planet.name)}</b>${H.to.system !== 0 || H.fromName ? `, from ${esc(H.fromName)}` : ''}. ${esc(townSociety(planet, homeS)?.nation?.name || 'Its people')} have a town below.`;
     if (ftl) { paused = true; keys.clear(); ftlOut = { t: 0, say }; } else ui.toast(say, '', 10000);
   }
-  function soldierKill() { const S = player.soldier; S.kills = (S.kills || 0) + 1; const pay = 120 + 40 * S.rank; player.credits = (player.credits ?? 0) + pay; if (S.kills % 5 === 0 && S.rank < RANKS.length - 1) { S.rank++; ui.toast(`Promoted: <b>${RANKS[S.rank]}</b>.`, '', 7000); } store.touchPlayer(); if (onLine()) chud.log(`+${pay} cr`, 'you'); else ui.toast(`Kill confirmed. <b>${pay} cr</b>.`, '', 3000); }
+  function soldierKill() { const S = player.soldier; S.kills = (S.kills || 0) + 1; const pay = 120 + 40 * S.rank; payService(store, pay); if (S.kills % 5 === 0 && S.rank < RANKS.length - 1) { S.rank++; ui.toast(`Promoted: <b>${RANKS[S.rank]}</b>.`, '', 7000); } store.touchPlayer(); if (onLine()) chud.log(`+${pay} cr`, 'you'); else ui.toast(`Kill confirmed. <b>${pay} cr</b>.`, '', 3000); }
   function endDeployment() {
     leaveWar(); flight = null; cam.dist = camDist; ctrl.mode = 'walk';
     const hq = pop.buildingByKey.get(polity.security), at = hq ? b2w(hq, hq.w / 2, 0, -2) : [s.cx, s.h, s.cz]; ctrl.pos = [at[0], s.h + 0.1, at[2]]; ctrl.vel = [0, 0, 0];
@@ -1762,7 +1847,10 @@ async function start(fresh) {
         if (crew && player.gang === crew.id) opts.push({ a: 'leave', label: `Walk away from ${crew.name}` });
         const pj = p.job && pop.jobById.get(p.job), natHere = townSociety(planet, s)?.nation, atWar = natHere && frontsOf(planet, natHere).length;
         if (pj?.title === 'Security chief' && atWar && !player.soldier) opts.push({ a: 'enlist', label: `Enlist with ${natHere.name}`, note: `At war with ${frontsOf(planet, natHere).map(F => F.b.name).join(' and ')}. Paid for every kill.` });
-        if (pj?.title === 'Security chief' && player.soldier) { opts.push({ a: 'deploy', label: 'Report for duty: to the front, in a fighter', note: `${RANKS[player.soldier.rank]} · ${player.soldier.kills || 0} kills` }); opts.push({ a: 'deployfoot', label: 'Report for duty: to the line, on foot', note: 'A carbine and a place in the line. Take the objectives.' }); }
+        if (pj?.title === 'Security chief' && player.soldier && !store.deployment) {
+          opts.push({ a: 'deploy', label: 'WAR · Fly a fighter', note: 'Deploy as a new pilot with your loadout.' });
+          opts.push({ a: 'deployfoot', label: 'WAR · Join an infantry squad', note: 'Deploy as a new soldier with your loadout.' });
+        }
         const r = await ui.choose({ conversation:true, title: met ? p.name : nameFor(p)[0].toUpperCase() + nameFor(p).slice(1), sub: `${p.age} · ${esc(a.activity)}${relation(p.id) ? ' · ' + relation(p.id) : ''}${said.length ? '<div class="talk">' + said.slice(-1).join('') + '</div>' : ''}`, options: opts });
         if (r.a === 'close') break;
         if (r.a==='follow' && question) { answer(question[1]); continue; }
@@ -1777,7 +1865,7 @@ async function start(fresh) {
         }
         const reticent = !met && r.a !== 'intro' && r.a !== 'chat' && r.a !== 'way';
         if (r.a === 'enlist') { player.soldier = { nation: natHere.id, rank: 0, kills: 0, since: t }; store.touchPlayer(); store.log({ t, type: 'enlisted', who: player.id, nation: natHere.name }); say(p.given, `Welcome to the ${natHere.name} forces, ${RANKS[0].toLowerCase()}. Report to me when you're ready to go to the front.`); continue; }
-        if (r.a === 'deploy') { deployAfter = true; break; }
+        if (r.a === 'deploy') { deployAfter = 'air'; break; }
         if (r.a === 'deployfoot') { deployAfter = 'foot'; break; }
         if (r.a === 'join') { if (!met || (player.credits ?? 0) < 50) { say(p.given || 'They', !met ? 'Who are you? Get lost.' : 'Come back with something to show. Fifty, say.'); continue; } player.credits -= 50; player.gang = crew.id; player.gangName = crew.name; player.gangDay = null; store.touchPlayer(); store.log({ t, type: 'joined_gang', who: player.id, gang: crew.name, town: s.name }); say(p.given, `Fifty. Fine. You're with ${crew.name} now. Our corner's your corner.`); continue; }
         if (r.a === 'leave') { player.gang = null; store.touchPlayer(); say(p.given, 'Your choice. Don\'t come round the corner after dark.'); continue; }
@@ -1799,7 +1887,12 @@ async function start(fresh) {
       voices.stop();
       voices.quietUntil=clock.now()+8;
     }
-    if (deployAfter) deployFlow(deployAfter === 'foot');      // (reporting for duty: off to the front, sim/front.js; on foot, sim/infantry.js)
+    if (deployAfter) {
+      const zone = warZones().zones.find(z => z.kind === 'front' && z.kinds.some(k => k.key === deployAfter && k.ok));
+      if (!zone) return ui.toast('No front is available for this assignment.', 'warn');
+      await changeSoldier();
+      startMission({ zone, kind: deployAfter });
+    }
   }
 
 
@@ -1813,7 +1906,7 @@ async function start(fresh) {
     flash.position.set(...toRender(...from)); flash.intensity = 25;
   }
   function scare(at, t) { const witness=agents.find(a=>a.person && !a.bKey && a.pose!=='lie' && !fleeing.has(a.id) && Math.hypot(a.pos[0]-ctrl.pos[0],a.pos[2]-ctrl.pos[2])<14 && Math.hypot(a.pos[0]-at[0],a.pos[2]-at[2])<40);
-    if (witness && t>=voices.nextWarning) { voices.play(witness.person,'get_down',.7); voices.nextWarning=t+8; }
+    if (witness && t>=voices.nextWarning) { voices.play(witness.person,'get_down',.7,witness.pos); voices.nextWarning=t+8; }
     for (const a of agents) { if (String(a.id).startsWith('tr:') || a.pose === 'lie') continue; if (Math.hypot(a.pos[0] - at[0], a.pos[2] - at[2]) < 40 && !fleeing.has(a.id)) fleeing.set(a.id, { pos: a.pos.slice(), until: t + 25 + Math.random() * 15 }); } }
   function hurtPlayer(dmg, by, from = null) {
     if (tankV) { armor.damage(tankV, dmg * 2.5, by, from ? [tankV.pos[0] - from[0], 0, tankV.pos[2] - from[2]] : null); return; }      // (in your tank, it takes it)
@@ -1850,17 +1943,26 @@ async function start(fresh) {
     // how you go down (the recorded takes): shot from in front, from behind, or anything else (a blast, a crash)
     { let kind = 'dying'; if (from && !/blast|explosion|grenade|shell|crash|fall|landing|fire/i.test(by || '')) { const a = Math.atan2(from[0] - ctrl.pos[0], from[2] - ctrl.pos[2]) - ctrl.facing; kind = Math.cos(a) > 0 ? 'death_front' : 'death_back'; }
       proned = false; crouched = false; avatar.die?.(kind); }
-    const t = clock.now(), P = player, here = currentTown?.s || s, rec = recordOf(store.meta, P.name); rec.falls = (rec.falls || 0) + 1;
+    const t = clock.now(), P = player, here = currentTown?.s || s, rec = recordOf(store.meta, store.savedPlayer.name); rec.falls = (rec.falls || 0) + 1;
     store.log({ t, type: 'player_fell', name: P.name, character: P.id, cause: by || 'wounds', settlementName: here.name });
     sound.hurt?.(false); fx.shake = 1; avatar.object.visible = true;
     // what you were in the middle of is told, and paid, all the same
     let last = null, deployed = false;
     if (sortie) { const st = sortie.stats('died'); last = skyRenown(st); deployed = true; sortie.end(); sortieHud.classList.add('hidden'); addDeed(store.meta, { t, who: P.name, area: 'sky', what: `went down over ${run?.town || here.name}${st.kills ? `, ${st.kills} shot down first` : ''}`, renown: last.total }); sortie = null; run = null; }
     else if (groundRun) { const st = { kills: (P.soldier?.kills || 0) - groundRun.kills0, taken: groundRun.taken }; last = groundRenown(st); deployed = true; addDeed(store.meta, { t, who: P.name, area: 'ground', what: `went down on the line against ${groundRun.front}${st.kills ? `, ${st.kills} of theirs put down first` : ''}`, renown: last.total }); groundRun = null; }
-    const pay = deployed ? payOf(last) : 0; P.credits = (P.credits ?? 0) + pay;
+    const pay = deployed ? payOf(last) : 0; payService(store, pay);
     await new Promise(r => setTimeout(r, 3200));      // (a moment where you fell: long enough to see yourself go down)
     const tier = tierOf(rec.renown);
     await ui.fallen({ name: P.name, cause: by || 'wounds', place: here.name, planet: planet.name, parts: last?.parts || [], total: last?.total || 0, pay, deployed, falls: rec.falls, standing: `${tier.name}, ${rec.renown} standing.` });
+    if (store.deployment) {
+      // A fallen soldier ends this run. No hospital time, wounds, or
+      // recovery position are applied to the character back in LIFE.
+      store.meta.gameTime = t; store.meta.realTime = Date.now();
+      store.dirty.meta = true; running = false;
+      await store.flush();
+      location.reload();
+      return;
+    }
     // home, mended, some hours on; nothing you own is lost
     try { const hb = homeS.buildings.find(b => b.key === P.home), ds = hb ? doorstep(homeS, hb, buildingPlan(planet, homeS, hb)) : null; if (ds) { P.pos = ds.pos.slice(); P.facing = ds.facing; } } catch (e) { console.warn('home', e); }
     P.hp = 100; P.wounds = 0; P.fatigue = 0.2; P.footDuty = null; P.custody = null;
@@ -1934,6 +2036,24 @@ async function start(fresh) {
     for (let d = 4; d < best; d += d < 60 ? 1 : 3) if (landY(wo[0] + d3[0] * d, wo[2] + d3[2] * d) > wo[1] + d3[1] * d) { best = d; break; }
     return [wo[0] + d3[0] * best, wo[1] + d3[1] * best, wo[2] + d3[2] * best];
   }
+  const canUseTools = () => !dying && !flight && !ride && !railTrip && !tankV && !gunPost && !bootHold && !tiltIn &&
+    ctrl.mode === 'walk' && !ctrl.swimming && !(ctrl.stun > 0);
+  const toolView = new ToolView(scene, toRender);
+  const fieldTools = new FieldTools(world, {
+    tell: text => ui.toast(text, '', 2100),
+    click: (p,kind) => sound.tool(p,kind),
+    throw: () => avatar.throwIt?.() || 0,
+    puff: p => { fx.smoke(p, .8); sound.tool(p,'smoke'); },
+    blast: ({ b, p }) => {
+      const q = world.townOf(b);
+      if (!q?.buildings?.includes(b) || !strikeBuilding(q, b, p, 2.4, true)) return;
+      sound.boom(p, 18);
+      fx.sparks(p, 24, 6);
+      fx.shake = Math.max(fx.shake, tremor(ctrl.pos,p,.13,45));
+      const d = Math.hypot(...p.map((x,i) => x-ctrl.pos[i]));
+      if (d < 3.5) hurtPlayer(45*(1-d/3.5), 'a breaching charge');
+    }
+  });
   function throwGrenade() {
     if (nades <= 0) { sound.blip(260); return; }
     const o = camera.position.clone(), dir = new THREE.Vector3(); camera.getWorldDirection(dir); const wo = [o.x + origin[0], o.y + origin[1], o.z + origin[2]], h = Math.hypot(dir.x, dir.z) || 1;
@@ -1987,7 +2107,7 @@ async function start(fresh) {
       armed: () => (player.weapon && inventoryOf(player).some(x => x.id === player.weapon)) || t - lastShotAt < 30,
       watchHere: () => { let w = null; sitesNear(planet, ctrl.pos[0], ctrl.pos[2], 200, S => { if (!w && (S.guarded || S.items.some(i => /^gb_(cottage|tenement|inn)_/.test(i.k))) && Math.hypot(S.x - ctrl.pos[0], S.z - ctrl.pos[2]) < S.clear + 60) w = S; }); return w; },
       onCop: (n, local) => { if (n === 1) ui.toast(local ? `<b>The watch from ${esc(local.label)}</b> is coming for you.` : `<b>${esc(cityView.city.name)} Security</b> is coming for you.`, 'bad', 7000); },
-      shoot: (o, d) => { const hit = Math.random() < Math.max(0.12, Math.min(0.8, 1 - d / 40)) * (ctrl.speed > 3 ? 0.6 : 1); showShot([o.pos[0], o.pos[1] + 1.4, o.pos[2]], [ctrl.pos[0] + (hit ? 0 : (Math.random() - 0.5) * 3), ctrl.pos[1] + 1.2, ctrl.pos[2] + (hit ? 0 : (Math.random() - 0.5) * 3)]); if (hit) { hurtPlayer(14 + Math.random() * 8, 'a Security officer'); if (player.hp <= 36 && mayhem.officers.length) cityArrest(); } },
+      shoot: (o, d) => { if (obscured(fieldTools.clouds,o.pos,ctrl.pos,1.4,1.2)) return; const hit = Math.random() < Math.max(0.12, Math.min(0.8, 1 - d / 40)) * (ctrl.speed > 3 ? 0.6 : 1); showShot([o.pos[0], o.pos[1] + 1.4, o.pos[2]], [ctrl.pos[0] + (hit ? 0 : (Math.random() - 0.5) * 3), ctrl.pos[1] + 1.2, ctrl.pos[2] + (hit ? 0 : (Math.random() - 0.5) * 3)]); if (hit) { hurtPlayer(14 + Math.random() * 8, 'a Security officer'); if (player.hp <= 36 && mayhem.officers.length) cityArrest(); } },
       caught: (o, local) => local ? watchArrest(local) : cityArrest(),
     });
   }
@@ -2007,7 +2127,7 @@ async function start(fresh) {
     ui.toast(`<b>${esc(cityView.city.name)} Security</b> has you. Four hours in their cells, <b>${fine} cr</b> in fines, your weapons gone.`, 'bad', 12000);
   }
   let cameraImpulse = 0;
-  let strideDistance=0;
+  const worldAudio=new WorldAudio(sound,world);
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   function impactFeedback(pos, strength, fall = false, weapon='fists') {
     sound.contact(pos, strength, fall, weapon);
@@ -2052,6 +2172,7 @@ async function start(fresh) {
   }
 
   function attack() {
+    if (fieldTools.rope) return;
     if (paused || ctrl.mode !== 'walk' || ride || flight) return;
     const id = player.weapon && inventoryOf(player).some(x => x.id === player.weapon) ? player.weapon : 'fists', W = gunPost ? EMPLACED : WEAPONS[id];
     // a long gun at your side comes up to the shoulder first; the round goes when it's there (a click while it's coming up still fires, then)
@@ -2158,6 +2279,7 @@ async function start(fresh) {
       if(beast){
         target=null;
         fauna.hurt(beast.A,round.damage);
+        sound.hit(false,hitPoint);
       }else if(hit){
         target=null;
         const {M,head,part}=hit;
@@ -2165,7 +2287,7 @@ async function start(fresh) {
           if(!marine)infantry.hooks.impact(M,{from:wo,to:hitPoint},id,round.damage);
           const dmg=round.damage*(head?1.8:1);
           const kill=marine?board.hurt(M,dmg,[dir.x,dir.z],part):infantry.hurt(M,dmg,'player',[dir.x,dir.z],null,part);
-          chud.hit(kill,head);sound.hit(kill);if(head)sound.head();
+          chud.hit(kill,head);sound.hit(kill,hitPoint);if(head)sound.head(hitPoint);
           specialHits(W,id,round.damage,M,hitPoint,axis,limit-best,marine?board:null);
         }
       }else if(sandbags){
@@ -2173,7 +2295,7 @@ async function start(fresh) {
       }else if(hull){
         target=null;
         armor.damage(hull.V,round.damage*(hull.V.kind==='tank'?.02:.08),'player',axis);
-        fx.sparks(hitPoint,7,4);sound.clink(hitPoint);
+        fx.sparks(hitPoint,7,4);
       }else if(vehicle){
         target=null;
         const D=vehicle.D||crashRec(vehicle.id,vehicle.v,vehicle.T);
@@ -2181,6 +2303,8 @@ async function start(fresh) {
         fx.sparks(hitPoint,8,4);
       }
       const solid=best<W.reach;
+      if(solid && !target && !beast && !hit) sound.impact(hitPoint,id,
+        hull||vehicle?'steel':sandbags?'soil':'concrete');
       if(W.effect?.type==='plasma' && solid && !hit && !target && !beast){
         // Burst on the near face so the obstacle itself still blocks splash.
         specialHits(W,id,round.damage,null,hitPoint.map((v,i)=>v-axis[i]*.24),axis,0,board);
@@ -2463,6 +2587,7 @@ async function start(fresh) {
   const war = new AirWar(world, planet), combatView = new CombatView(scene); war.lookY = (x, z) => farY(x, z);
   // the great ships in the fight (sim/fleetwar.js): Anvil's lasers and missiles, Bastion's fighters, Sable's bombing runs. What lands, wrecks.
   planet.craters = [...store.deltas].filter(([k]) => k.startsWith('crater/')).map(([, v]) => v);
+  for (const c of planet.craters) terrain.refresh(c.x, c.z, c.r * 1.7);
   const groundY = (x, z) => Math.max(world.groundAt(x, z, 1e5).h, cloudW ? -1e9 : planet.seaLevel);
   // What the fog has swallowed whole isn't drawn: FogExp2 at density d leaves exp(-(d·r)²) of a thing at r, under a quarter of a
   // percent past 2.45/d, so it would come out the fog's own colour anyway. Only for the big far groups (the great ships, the city,
@@ -2471,7 +2596,7 @@ async function start(fresh) {
   const FOG_GROUPS = /^(fleet|city|towns|outposts|rocks|flora|settlement:|town-far:)/, _fs = new THREE.Sphere(); let fogT = 0;
   function fogCull() {
     const f = scene.fog; if (!f?.density || (fogT = (fogT + 1) % 8)) return; const D = 2.45 / f.density, cp = camera.position;
-    const visit = g => g.traverse(o => { if (!o.isMesh || o.isSkinnedMesh) return; const ms = [].concat(o.material); if (!ms.every(m => m.fog === true)) { o.layers.mask = 1; return; }
+    const visit = g => g.traverseVisible(o => { if (!o.isMesh || o.isSkinnedMesh) return; const m = o.material; if (Array.isArray(m) ? !m.every(v => v.fog === true) : m.fog !== true) { o.layers.mask = 1; return; }
       let S; if (o.isInstancedMesh) { if (!o.count) return; if (!o.boundingSphere || o.userData.fogV !== o.instanceMatrix.version || o.userData.fogN !== o.count) { o.computeBoundingSphere(); o.userData.fogV = o.instanceMatrix.version; o.userData.fogN = o.count; } S = o.boundingSphere; }      // (instances: the sphere round all of them)
       else { if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere(); S = o.geometry.boundingSphere; }
       _fs.copy(S).applyMatrix4(o.matrixWorld); o.layers.mask = _fs.center.distanceTo(cp) - _fs.radius > D ? 0 : 1; });
@@ -2503,7 +2628,7 @@ async function start(fresh) {
       if (e.type === 'yourHitV') { chud.hit(e.kill); sound.hit(e.kill); if (!e.pen && !e.kill) chud.log(`It bounced: hit the ${e.V.T.name} in the side or the back`, ''); }
       if (e.type === 'yourHit') { chud.hit(e.kill); sound.hit(e.kill); }
       if (e.type === 'vdown') { const V = e.V; fx.blast([V.pos[0], V.pos[1] + 1.5, V.pos[2]], 4); fx.sparks([V.pos[0], V.pos[1] + 2, V.pos[2]], 40, 10); sound.boom(V.pos, 9); const d = dist(V.pos); fx.shake = Math.max(fx.shake, Math.max(0, 1 - d / 120));
-        if (e.by === 'player' && V.side === 'theirs') { chud.log(`You knocked out a ${infantry.F.b.name} ${V.T.name}`, 'you'); player.credits = (player.credits ?? 0) + (V.kind === 'tank' ? 600 : 300); soldierKill(); }
+        if (e.by === 'player' && V.side === 'theirs') { chud.log(`You knocked out a ${infantry.F.b.name} ${V.T.name}`, 'you'); payService(store, V.kind === 'tank' ? 600 : 300); soldierKill(); }
         else if (e.by === 'player' && V.side === 'ours' && V !== tankV) ui.toast('That was one of ours.', 'bad', 4000);
         else if (d < 400) chud.log(`${V.side === 'ours' ? infantry.F.a.name : infantry.F.b.name} ${V.T.name} knocked out`, V.side === 'ours' ? 'bad' : ''); }
     }
@@ -2513,7 +2638,7 @@ async function start(fresh) {
     const eng = [];
     for (const V of armor.list) { const d = dist(V.pos); if (d > 700) continue;
       if (V.dead) { const top = [V.pos[0], V.pos[1] + 1.6, V.pos[2]]; if (V.deadT < 120 && Math.random() < dt * 10) fx.flame(top, 1.3); if (Math.random() < dt * (V.deadT < 120 ? 4 : 1.2)) fx.smoke(top, 2.2, [0.5, 0.3], 0.05, 0.5); if (V.deadT < 120 && d < 300) fx.burnLight(top, 3); continue; }
-      if (d < 260) eng.push({ id: V.id, p: V.pos, load: Math.min(1, Math.abs(V.speed) / V.T.top * 0.8 + Math.abs(V.yawRate) * 0.4 + 0.1), d });
+      if (d < 260 && V!==tankV) eng.push({ id: V.id, p: V.pos, load: Math.min(1, Math.abs(V.speed) / V.T.top * 0.8 + Math.abs(V.yawRate) * 0.4 + 0.1), d });
       if (d < 200 && Math.abs(V.speed) > 1.2 && Math.random() < dt * Math.abs(V.speed) * 1.2) { const fx2 = Math.sin(V.facing), fz2 = Math.cos(V.facing), side = Math.random() < 0.5 ? -1 : 1, x = V.pos[0] - fx2 * V.T.L * 0.45 + fz2 * side * V.T.W * 0.4, z = V.pos[2] - fz2 * V.T.L * 0.45 - fx2 * side * V.T.W * 0.4; fx.dust([x, landY(x, z), z], 3, [0.5, 0.45, 0.38]); }
       if (d < 200 && Math.random() < dt * (1.5 + Math.abs(V.speed) * 0.5)) { const fx2 = Math.sin(V.facing), fz2 = Math.cos(V.facing); fx.smoke([V.pos[0] - fx2 * V.T.L * 0.5, V.pos[1] + 1.3, V.pos[2] - fz2 * V.T.L * 0.5], 0.5, [-fx2 * 2, -fz2 * 2], 0.12, 0.25); } }
     sound.engines(eng.sort((a, b) => a.d - b.d).slice(0, 3));
@@ -2532,8 +2657,30 @@ async function start(fresh) {
   const landY = (x, z) => Math.max(surfaceHeight(planet, x, z), planet.seaLevel);      // (the land itself, loaded or not: the line can be a long way off)
   let aloft = false;      // (flying more than 300 m up: set each frame)
   const roughY = (x, z) => Math.max(rawHeight(planet, x, z), planet.seaLevel);      // (how high you are, flying: the land's own shape, which costs nothing; landY asks for the towns, rivers and roads round it)
-  const battleY = heightCache(landY, 0.5), farY = heightCache(landY, 12, 400);      // (world/heightcache.js: what the battle stands on, and what its aircraft look ahead at)
-  const infantry = new Infantry({ ground: battleY, resolve: (x, z, y) => world.resolve(x, z, y + 0.05, 0.3, 1.7, true), hooks: { hitPlayer: (d, by, from) => hurtPlayer(d, by, from), hard: (o, d, far) => world.rayHard(o, d, far, 0.2, 0.5) } }), infantryView = new InfantryView(scene, root, planet, toRender);      // (sim/infantry.js: the war on foot along the same line)
+  const battleY = heightCache(landY, 0.5), farY = heightCache(roughY, 12, 400);      // (world/heightcache.js: what the battle stands on, and what its aircraft look ahead at)
+  // Distant NPC sight lines use the same crater-aware terrain samples as
+  // their feet. Player and nearby combat always test the exact surface.
+  const battleRay = (o, d, far, step, from) =>
+    world.rayHard(o, d, far, step, from, battleSeen || battleNear(o, 2600) ? null : battleY);
+  const infantry = new Infantry({ ground: battleY, resolve: (x, z, y) => world.resolve(x, z, y + 0.05, 0.3, 1.7, true), hooks: { hitPlayer: (d, by, from) => hurtPlayer(d, by, from), hard: (o, d, far) => battleRay(o, d, far, 0.2, 0.5) } }), infantryView = new InfantryView(scene, root, planet, toRender);      // (sim/infantry.js: the war on foot along the same line)
+  // Simulate distant flights without loading towns, woods or caves along
+  // their route. Keep the detailed battlefield height for ground attacks.
+  // Keep the full world around the player, in the city and on cloud planets.
+  const remoteHeight = (x, z) => {
+    const F = infantry.F;
+    return F && Math.abs(x-F.x) < 350 && Math.abs(z-F.z) < 350 ? battleY(x,z) : farY(x,z);
+  };
+  const distantAir = {
+    groundAt(x, z) { return { h: remoteHeight(x,z), where: null }; },
+    solidAt(x, y, z) { return y < remoteHeight(x,z) + 0.15; },
+    resolve(x, z) { return [x, z]; },
+  };
+  war.airspace = (x, z) => {
+    const eye = flight?.pos || ctrl.pos, city = cityView.city;
+    if (cloudW || (x-eye[0])**2 + (z-eye[2])**2 < 3200**2 ||
+        (Math.abs(x-city.cx) < city.R+400 && Math.abs(z-city.cz) < city.R+400)) return world;
+    return distantAir;
+  };
   infantry.hooks.actor=()=>avatar.object;
   infantry.hooks.impact=(target,trace,id,dmg)=>{
     const actor=target.player?avatar.object:infantryView.field?.slots.get(target.id)?.actor;
@@ -2566,8 +2713,12 @@ async function start(fresh) {
   const armorFell = (x, z, R, facing, y) => { let n = 0; floraNear(planet, x, z, R, p => { if (!p.solid || p.felled || Math.abs(p.y - y) > 3 || p.size > 16) return; felledOf(planet).set(fellKey(p), +facing.toFixed(2)); p.felled = { a: facing }; n++; fx.dust([p.x, p.y + 0.2, p.z], 16, [0.32, 0.28, 0.2]); }); if (n) { store.patchDelta('felled', { list: [...felledOf(planet).entries()] }); flora.at = null; } return n; };
   { const blast0 = infantry.blast.bind(infantry); infantry.blast = (p, R, ...rest) => { try { damageBuildings(p, R ?? 6); } catch (e) { console.warn(e); } return blast0(p, R, ...rest); }; }      // (a grenade, a shell, a rocket: whatever bursts in a street)
   infantry.hooks.built = (x, z, pad = 0.5, hull = false) => { const q = battleTown(); if (!q?.buildings) return false; const [u, v] = q.toLocal(x, z); for (const b of q.buildings) { if (bState(b) === 'flat') continue;      // (what's been flattened is gone over, on tracks or on foot)
-    const du = u - b.O[0], dv = v - b.O[1], lx = du * b.ex[0] + dv * b.ex[1], lz = du * b.ez[0] + dv * b.ez[1]; if (lx > -pad && lz > -pad && lx < b.w + pad && lz < b.d + pad) return true; } return false; };
-  const armor = new Armor(infantry, { hard: (o, d, far) => world.rayHard(o, d, far, 0.25, 0), hitPlayer: (d, by, from) => hurtPlayer(d, by, from), knock: (vx, vz) => ctrl.knock(vx, vz, 2.5, 0.9), rocks: armorRocks, solid: armorSolid, fell: armorFell, ram: (...q) => armorRam(...q) }), armorView = new ArmorView(scene, toRender);      // (sim/armor.js: tanks and carriers on the same line)
+    const du = u - b.O[0], dv = v - b.O[1], lx = du * b.ex[0] + dv * b.ex[1], lz = du * b.ez[0] + dv * b.ez[1]; if (lx > -pad && lz > -pad && lx < b.w + pad && lz < b.d + pad) {
+      if (!bHoles(b)) return true;
+      const c = world.colliders(b);
+      if (c.walls.some(w => w[4] < (hull ? 2.7 : 1.75) && w[5] > .45 && lx > w[0]-pad && lx < w[2]+pad && lz > w[1]-pad && lz < w[3]+pad && !throughCut(w,lx,lz,.4,pad,hull?2.7:1.7))) return true;
+    } } return false; };
+  const armor = new Armor(infantry, { hard: (o, d, far) => battleRay(o, d, far, 0.25, 0), hitPlayer: (d, by, from) => hurtPlayer(d, by, from), knock: (vx, vz) => ctrl.knock(vx, vz, 2.5, 0.9), rocks: armorRocks, solid: armorSolid, fell: armorFell, ram: (...q) => armorRam(...q) }), armorView = new ArmorView(scene, toRender);      // (sim/armor.js: tanks and carriers on the same line)
   // the dead of your line, each under a stone where they fell (render/memorials.js; solid, player/collision.js stones)
   const memorials = new MemorialView(); root.add(memorials.group);
   const syncStones = () => { const F = [...store.deltas].filter(([k]) => k.startsWith('fallen/')).map(([k, v]) => ({ key: k, ...v })).filter(f => Array.isArray(f.pos));
@@ -2588,7 +2739,7 @@ async function start(fresh) {
   towns.ruinOf = q => { const burnt = townBurnt(q); return b => burnt ? true : bState(b); }; towns.panesOf = bPanes; towns.holesOf = bHoles;
   world.pile = b => pileBoxes(b.key);
   world.pileTris = b => pileTris(b.key);      // (what's lying there as it's drawn: stood on and gone round, player/collision.js pileAt)
-  world.holes = b => { const h = bHoles(b); return h && { S: h.S, gone: h.set, flat: h.flat }; };
+  world.holes = b => { const h = bHoles(b); return h && { S: h.S, fracture:h.fracture, gone: piles.get(b.key)?.released ?? h.set, flat: h.flat, down: fallen(bState(b)) }; };
   world.ruined = (b, H) => { const q = world.townOf(b); return q && q !== homeS && townBurnt(q) ? ruinFloor(b.key, H) : b.type === 'ship' ? null : null; };
   // Shellfire on a town. Every blast takes something off what stands near it; the first leaves a building's windows out, enough of them bring it
   // down to its broken walls (what's inside is under them). 
@@ -2609,7 +2760,7 @@ async function start(fresh) {
   const battleTown = () => { const k = infantry.F?.town; return k ? townOfKey(planet, k) : null; };
   const centreOfB = (q, b) => q.toWorld(b.O[0] + b.ex[0] * b.w / 2 + b.ez[0] * b.d / 2, b.O[1] + b.ex[1] * b.w / 2 + b.ez[1] * b.d / 2);
   // A round through a window takes that pane out (the building's own glass in the town's mesh, render/settlement-mesh.js breakGlass), kept in the save
-  const shotGlass = (from, to) => { let n = 0; for (const h of world.windowsOn(from, to)) { const b = h.b, st0 = bState(b); if (fallen(st0) || st0 && !store.getDelta('hit/' + b.key)?.g?.length) continue; const box = h.w.slice(0, 6).map(v => +v.toFixed(2)), D = store.getDelta('hit/' + b.key), W = D?.w || []; if (W.some(q => q[0] === box[0] && q[1] === box[1] && q[4] === box[4])) continue;
+  const shotGlass = (from, to) => { let n = 0; for (const h of world.windowsOn(from, to)) { const b = h.b, st0 = bState(b); if (fallen(st0) || st0 && !bHoles(b)) continue; const box = h.w.slice(0, 6).map(v => +v.toFixed(2)), D = store.getDelta('hit/' + b.key), W = D?.w || []; if (W.some(q => q[0] === box[0] && q[1] === box[1] && q[4] === box[4])) continue;
       const q = world.townOf(b), T = q === homeS ? homeTown : towns.full.get(q.key); let was = false; try { was = !!T?.town?.breakGlass?.(b, [box]); } catch (e) { console.warn('glass', e); } if (!was) continue;
       store.patchDelta('hit/' + b.key, { w: [...W, box].slice(-240), t: clock.now() }); fx.glass(h.p, 16); sound.glass?.(h.p); n++; } return n; };
   // Where a man can fight from inside what's built there (sim/infantry.js posts): behind each window that has a room to stand in, reached from
@@ -2650,6 +2801,7 @@ async function start(fresh) {
         for (let x = 1.6; x < b.w - 1.2; x += 6) { add(x, 0.85, [0, -1]); add(x, b.d - 0.85, [0, 1]); } for (let z = 3; z < b.d - 2.6; z += 6) { add(0.85, z, [-1, 0]); add(b.w - 0.85, z, [1, 0]); } } }
     return out; };
   // Can a man at a see a man at b past what's built (eye to chest)? Each building the line crosses: over its top, or (when one of them's inside it) out through a window
+  infantry.hooks.obscured = (a,b,eye,target) => obscured(fieldTools.clouds,a,b,eye,target);
   infantry.hooks.cityLos = (a, b) => world.citySight(a, b);
   { let lk = null, list = [];
     infantry.hooks.los = (a, b) => { const q = battleTown(); if (!q?.buildings) return true; if (lk !== q.key) { lk = q.key; list = q.buildings.filter(B => B.type !== 'ship').map(B => { const [x, z] = centreOfB(q, B); return { B, x, z, r: Math.hypot(B.w, B.d) / 2 + 0.2 }; }); }
@@ -2657,7 +2809,15 @@ async function start(fresh) {
       for (const it of list) { const t = Math.max(0, Math.min(1, ((it.x - a[0]) * ex + (it.z - a[2]) * ez) / L2)), px = a[0] + ex * t - it.x, pz = a[2] + ez * t - it.z; if (px * px + pz * pz > it.r * it.r) continue;
         const B = it.B, bs = bState(B); if (bs === 'flat') continue; const c = world.colliders(B), base = world.baseOf(B), [ax, az] = world.toB(B, a[0], a[2]), [bx, bz] = world.toB(B, b[0], b[2]), ay = a[1] - base, by = b[1] - base, dx = bx - ax, dz = bz - az; c.top ??= c.walls.reduce((m, w) => Math.max(m, w[5]), 0);
         let t0 = 0, t1 = 1, out = false; for (const [p0, d, hi] of [[ax, dx, B.w], [az, dz, B.d]]) { if (Math.abs(d) < 1e-9) { if (p0 < 0 || p0 > hi) out = true; continue; } let u0 = -p0 / d, u1 = (hi - p0) / d; if (u0 > u1) [u0, u1] = [u1, u0]; t0 = Math.max(t0, u0); t1 = Math.min(t1, u1); }
-        if (out || t0 >= t1) continue; const inA = t0 <= 0, inB = t1 >= 1; if (inA && inB) { if (Math.abs(ay - by) > 1.2) return false; continue; }
+        if (out || t0 >= t1) continue;
+        if (bs && bHoles(B)) {
+          // A blasted opening may expose a real firing lane through the block.
+          const length = Math.hypot(ex, b[1]-a[1], ez);
+          for (let f = Math.max(t0, .15/length); f <= t1; f += .12/length)
+            if (world.solidAt(a[0]+ex*f, a[1]+(b[1]-a[1])*f, a[2]+ez*f, .02, false)) return false;
+          continue;
+        }
+        const inA = t0 <= 0, inB = t1 >= 1; if (inA && inB) { if (Math.abs(ay - by) > 1.2) return false; continue; }
         const through = tt => { const y = ay + (by - ay) * tt; if (y > c.top + 0.05) return 2; const lx = ax + dx * tt, lz = az + dz * tt; return c.wins.some(w => y > w[4] + 0.05 && y < w[5] - 0.05 && lx > w[0] - 0.12 && lx < w[2] + 0.12 && lz > w[1] - 0.12 && lz < w[3] + 0.12) ? 1 : 0; };
         if (!inA && !inB) { if (through(t0) !== 2 || through(t1) !== 2) return false; continue; }
         const y = inA ? ay : by; if (y >= c.plan.F * c.plan.H - 0.3 && !c.plan.roofSlopes ? through(inA ? t1 : t0) !== 2 : !through(inA ? t1 : t0)) return false; }
@@ -2667,27 +2827,101 @@ async function start(fresh) {
   // (a man who takes a window to fire from knocks its glass out first: sim/infantry.js)
   infantry.hooks.glass = P => { try { shotGlass([P.pos[0], P.pos[1] + 1.45, P.pos[2]], [P.pos[0] + P.n[0] * 2.2, P.pos[1] + 1.45, P.pos[2] + P.n[1] * 2.2]); } catch { } };
   let lastHitKey = '';
-  // Something breaks into a building at p (world) and takes out what's within r of it: those parts, and whatever they were holding up, come down
-  // (gen/structure.js); the rest stands with the hole in it. That building alone is done again where it stands (render/settlement-mesh.js setState).
-  function strikeBuilding(q, b, p, r, flatten = false) {
-    const was = bState(b); if (was === 'flat') return 0; const key = 'hit/' + b.key, D = store.getDelta(key), S = structOf(b), gone = bGone(b) || new Set(), [lx, lz] = world.toB(b, p[0], p[2]), ly = p[1] - world.baseOf(b);
-    const { hit, fell } = flatten ? { hit: [], fell: [] } : breakIn(S, gone, [lx, ly, lz], r), add = hit.concat(fell);
+  // Unsupported strips release separately. Never rebuild a mesh from
+  // within the loop that is still animating its fragments.
+  function strikeBuilding(q,b,p,r,directed=false,slip=null) {
+    const was=bState(b);
+    if (was==='flat' || b.type==='ship') return 0;
+    const key='hit/'+b.key, D=store.getDelta(key), S=planOf(b);
+    const [lx,lz]=world.toB(b,p[0],p[2]), ly=p[1]-world.baseOf(b);
+    const scar=slip || impactAt(S,[lx,ly,lz],r,directed);
+    const prev=D?.scars || (D?.g?.length ? oldScars(partsOf(b,S),D.g) : []);
+    if (scar && alreadyOpen(S,prev,scar)) return 0;
     // the glass near it goes, whatever else does (the rest of the building's windows are still in)
-    const T = q === homeS ? homeTown : towns.full.get(q.key), W0 = D?.w || [], shards = []; if (!flatten && !(was && !D?.g?.length)) for (const w of world.colliders(b).wins) { const cx = (w[0] + w[2]) / 2, cz = (w[1] + w[3]) / 2, cy = (w[4] + w[5]) / 2; if (Math.hypot(cx - lx, cy - ly, cz - lz) > r * 2 + 1.5) continue; const box = w.slice(0, 6).map(v => +v.toFixed(2)); if (!W0.some(o => o[0] === box[0] && o[1] === box[1] && o[4] === box[4])) shards.push(box); }
+    const T = q === homeS ? homeTown : towns.full.get(q.key), W0 = D?.w || [], shards = []; if (!slip) for (const w of world.colliders(b).wins) { const cx = (w[0] + w[2]) / 2, cz = (w[1] + w[3]) / 2, cy = (w[4] + w[5]) / 2; if (Math.hypot(cx - lx, cy - ly, cz - lz) > r * 1.32 + .6) continue; const box = w.slice(0, 6).map(v => +v.toFixed(2)); if (!W0.some(o => o[0] === box[0] && o[1] === box[1] && o[4] === box[4])) shards.push(box); }
     if (shards.length) { store.patchDelta(key, { w: [...W0, ...shards].slice(-240), t: clock.now() }); sound.glass?.(p); fx.glass?.([p[0], p[1] + 0.5, p[2]], 20); }
-    if (!add.length && !flatten) { if (shards.length) try { T?.town?.breakGlass?.(b, shards); } catch (e) { console.warn('glass', e); } return 0; }
-    const under = !flatten && !flight && (() => { const l = world.locate(...ctrl.pos); return l?.b?.key === b.key && l.k >= 1 && add.includes(S.index.get('f' + partCell(S.gx, l.lx) + ':' + partCell(S.gz, l.lz) + ':' + l.k)); })();      // (the floor you're standing on is among what's going)
-    const g = (D?.g || []).concat(add); let gs = 0; for (const i of g) if (S.nodes[i].solid) gs++;
-    store.patchDelta(key, { g, gf: +(gs / S.count).toFixed(3), d: (D?.d || 0) + 1, t: clock.now(), ...(flatten ? { flat: true } : {}) });
-    const is = bState(b), down = fallen(is) && !fallen(was), [x, z] = centreOfB(q, b), half = Math.max(b.w, b.d) / 2;
-    world.cols.delete(b.key); try { T?.town?.setState?.(b, is, bHoles(b), new Set(add)); if (fallen(is)) T?.doorView?.drop(b.key); } catch (e) { console.warn('building', e); }
-    if (fallen(is) && (down || is !== was)) { downT = -1e9; towns.reblock(q.key); infantry.changed?.(b.key, is); } else infantry.holed?.(b.key, p, r + 1.5);
-    // dust where it broke; a lot of it coming down at once is heard and felt, and is no place to be standing
-    const big = down || fell.length > 14 || flatten; fx.dust([p[0], p[1] + 0.5, p[2]], Math.min(30, 6 + add.length), [0.55, 0.5, 0.45]);
-    if (big) { const gy = landY(x, z), c = [x, gy + 1, z], k = flatten ? 0.5 : 1; fx.dustRing(c, half * 2.2 * k); for (let n = 0; n < 8 * k; n++) fx.smoke([x + (Math.random() - 0.5) * b.w, gy + 1 + Math.random() * 4 * k, z + (Math.random() - 0.5) * b.d], 2 + Math.random() * 2.5); sound.boom(c, 30 * k); fx.shake = Math.max(fx.shake, tremor(ctrl.pos,c,.21*k,195));
-      if (!flatten && world.locate(...ctrl.pos)?.b?.key === b.key && !flight) hurtPlayer(down ? 75 : 35, 'a building coming down on you'); }
-    if (under && !big) hurtPlayer(30, 'the floor going out from under you');
-    downT = -1e9; return add.length; }
+    if (!scar) { if (shards.length) T?.town?.breakGlass?.(b,shards); return 0; }
+    const scars=prev.concat([scar]);
+    store.patchDelta(key,{scars,t:clock.now()});
+    const [x,z]=centreOfB(q,b), half=Math.max(b.w,b.d)/2;
+    settling.delete(b.key);
+    // First blow out the storey that was hit. The adjacent floor plates
+    // and upper facade give way later, after losing their local support.
+    const early=!!T && !directed && r>2.25 && S.slabs.some(sl=>sl.k && Math.abs(sl.y-ly)<r*.76);
+    const work={q,b,p,scars,early,wait:.32+Math.min(.33,.03*r)};
+    if (early) settling.set(b.key,work);
+    const big=r>=4 && !directed, count=Math.min(26,Math.round(r*5));
+    let lastThud = -1, struck = false;
+    const onChange = (landed, done, t) => {
+      // Pile contacts have their own version. Rebuild walls only when a cut changes.
+      infantry.losMemo?.clear();
+      if (done) infantry.navV?.forget();
+      // Allow a player on a surviving floor to stay in the fight. Check
+      // the slab under their boots at release and actual debris on landing.
+      if (!struck && !flight && !ride && !tankV && !dying && Math.hypot(ctrl.pos[0]-x, ctrl.pos[2]-z) < half*1.5+5) {
+        const [u,v] = world.toB(b, ctrl.pos[0], ctrl.pos[2]);
+        const y = ctrl.pos[1] - world.baseOf(b);
+        const lostFloor = ctrl.grounded && ctrl.where?.b === b && !ctrl.where.rubble &&
+          Math.abs(y - Math.round(y/S.H)*S.H) < .18 && floorGone(b,u,ctrl.pos[1],v);
+        const heap = landed && y < 8 && world.pileAt(b,u,v);
+        if (lostFloor || heap && (solidIn(heap,u,y+.52,v,.1) || solidIn(heap,u,y+1.23,v,.1))) {
+          struck = true;
+          hurtPlayer(lostFloor ? 30 : big ? 75 : 35, lostFloor ? 'the floor going out from under you' : 'falling masonry');
+        }
+      }
+      if (landed && t - lastThud > .42 && Math.hypot(ctrl.pos[0]-x, ctrl.pos[2]-z) < 105) {
+        lastThud = t;
+        const at = [p[0], world.baseOf(b) + .35, p[2]];
+        fx.dust(at, Math.min(10, count), [.48,.45,.42]);
+        if (big) fx.smoke(at, 1.85, [0,0], .36, .55);
+        sound.masonry(at,big,true);
+      }
+    };
+    work.apply = prior=>{
+      const h=bHoles(b);
+      world.cols.delete(b.key);
+      T?.town?.setState?.(b,'shot',h,{id:scars.length-1,prior},null,onChange);
+      T?.doorView?.breach?.(b.key,dr=>h.fracture.brokenDoors.has(dr.id));
+      infantry.holed?.(b.key,p,r+1.5);
+      onChange(false,false,0);
+      return h.fracture;
+    };
+    work.first=work.apply(null);
+    sound.masonry(p,big);
+    fx.masonry(p,r,!slip);
+    fx.dust(p,count,[.55,.5,.45]);
+    if (big) {
+      fx.dustRing(p,Math.min(12,r));
+      fx.smoke(p,2.2,[0,0],.5,.65);
+      // The originating shell or charge supplies the detonation.
+      fx.shake=Math.max(fx.shake,tremor(ctrl.pos,p,.105,112));
+    }
+    downT=-1e9;
+    return 1;
+  }
+  function settleDamage(dt) {
+    for (const [key,F] of settling) {
+      if ((F.wait-=dt)>0) continue;
+      settling.delete(key);
+      const {q,b}=F;
+      if (q!==homeS && !towns.full.has(q.key)) { world.cols.delete(key); continue; }
+      if (F.early) {
+        const full=F.apply(F.first);
+        const hit=F.scars[F.scars.length-1];
+        const drop=F.p.slice(), storey=planOf(b).H;
+        drop[1]=world.baseOf(b)+Math.max(1,Math.round(hit[1]/storey))*storey;
+        sound.masonry(drop,true);
+        fx.masonry(drop,hit[3]*.7,false);
+        const snag=looseSpan(planOf(b),full,F.scars.length-1);
+        if (snag) settling.set(key,{q,b,snag,wait:.31+.045*snag[1]});
+        break;
+      }
+      const {snag}=F;
+      const [u,y,v,r]=snag, [x,z]=q.toWorld(b.O[0]+u*b.ex[0]+v*b.ez[0],b.O[1]+u*b.ex[1]+v*b.ez[1]);
+      strikeBuilding(q,b,[x,world.baseOf(b)+y,z],r,true,snag);
+      break;
+    }
+  }
   function damageBuildings(p, R) {
     const key = Math.round(p[0] * 4) + ',' + Math.round(p[2] * 4) + ',' + Math.round(clock.now() * 4); if (key === lastHitKey) return; lastHitKey = key;
     const r = Math.max(0.9, Math.min(5, R * 0.3));      // (what a blast breaks out of a wall is a good deal less than how far it's felt)
@@ -2695,13 +2929,13 @@ async function start(fresh) {
       for (const b of q.buildings) { if (b.type === 'ship') continue; const du = u - b.O[0], dv = v - b.O[1], lx = du * b.ex[0] + dv * b.ex[1], lz = du * b.ez[0] + dv * b.ez[1], m = r + R * 0.5; if (lx < -m || lz < -m || lx > b.w + m || lz > b.d + m) continue;
         strikeBuilding(q, b, [p[0], Math.max(p[1], landY(p[0], p[2]) + 0.8), p[2]], r); } } }
   // a hull pushing at something built (sim/armor.js ram: the point of its nose): a tank breaks in what's in front of it and goes on breaking it, further in the
-  // longer it pushes, and what's left of a building that's mostly down it drives flat; a carrier only raises its dust
+  // longer it pushes; a carrier only raises its dust
   const ramT = new Map();
   const armorRam = (x, z, V, dt) => { const q = battleTown() || s; if (!q?.buildings) return; const [u, v] = q.toLocal(x, z);
     for (const b of q.buildings) { if (b.type === 'ship') continue; const du = u - b.O[0], dv = v - b.O[1], lx = du * b.ex[0] + dv * b.ex[1], lz = du * b.ez[0] + dv * b.ez[1]; if (lx < -1.5 || lz < -1.5 || lx > b.w + 1.5 || lz > b.d + 1.5) continue;
       if (Math.random() < dt * 6) fx.dust([x, landY(x, z) + 1 + Math.random() * 1.5, z], 6, [0.55, 0.5, 0.45]); if (V.kind !== 'tank') return;
       const M = ramT.get(b.key) || { t: 0, next: 0 }; ramT.set(b.key, M); M.t += dt; if (M.t < M.next) return; M.next = M.t + 0.3;
-      const st = bState(b); if (st === 'down' && M.t > 1.2) strikeBuilding(q, b, [x, landY(x, z) + 1.2, z], 0, true); else strikeBuilding(q, b, [x, landY(x, z) + 1.2, z], 2.5 + Math.min(8, M.t * 3));
+      strikeBuilding(q, b, [x, landY(x, z) + 1.2, z], 2.5 + Math.min(8, M.t * 3));
       return; } };
   let ruinsNear = [], ruinsT = 0, beamSnd = 0, sirenT = 0, smokeK = 0;
   // the great ships brought down, lying where they fell (gen/hulk.js; hulk/… in the save): drawn (render/capital.js wreckOf) and solid to everything
@@ -2720,18 +2954,18 @@ async function start(fresh) {
   const bigShips = () => { let L = fleet; if (strikeView) L = L.concat(strikeView.C); return hulks.length ? L.concat(hulks) : L; };
   // the burnt towns round you (for their smoke, and for who's not walking about in them any more), and the one burning now
   // (and whoever was in a building that's come down is under it: nobody's shown standing where its floors were)
-  let downB = [], holedB = [], downT = -1e9; const fellAt = (x, z) => { const now = performance.now(); if (now - downT > 4000) { downT = now; downB = []; holedB = []; for (const q of new Set([s, battleTown()])) for (const b of q?.buildings || []) { if (b.type === 'ship' || !store.getDelta('hit/' + b.key)) continue; if (fallen(bState(b))) downB.push([q, b]); else if (bGone(b)) holedB.push([q, b]); } }
+  let downB = [], holedB = [], downT = -1e9; const fellAt = (x, z) => { const now = performance.now(); if (now - downT > 4000) { downT = now; downB = []; holedB = []; for (const q of new Set([s, battleTown()])) for (const b of q?.buildings || []) { if (b.type === 'ship' || !store.getDelta('hit/' + b.key)) continue; if (fallen(bState(b))) downB.push([q, b]); else if (bHoles(b)) holedB.push([q, b]); } }
     for (const [q, b] of downB) { const [u, v] = q.toLocal(x, z), du = u - b.O[0], dv = v - b.O[1], lx = du * b.ex[0] + dv * b.ex[1], lz = du * b.ez[0] + dv * b.ez[1]; if (lx > 0 && lz > 0 && lx < b.w && lz < b.d) return true; } return false; };
   // (and nobody's shown standing on a floor that's gone out from under them, in a building that otherwise stands)
-  const floorGone = (b, lx, y, lz) => { const h = bHoles(b); if (!h) return false; const lvl = Math.round((y - world.baseOf(b)) / h.S.H); return lvl >= 1 && h.set.has(h.S.index.get('f' + partCell(h.S.gx, lx) + ':' + partCell(h.S.gz, lz) + ':' + lvl)); };
+  const floorGone = (b, lx, y, lz) => { const h = world.holes(b); if (!h) return false; const lvl = Math.round((y - world.baseOf(b)) / h.S.H); if (h.fracture) return h.fracture.floorOpen(lvl,lx,lz); return lvl >= 1 && h.gone.has(h.S.index.get('f' + partCell(h.S.gx, lx) + ':' + partCell(h.S.gz, lz) + ':' + lvl)); };
   const lostAt = p => { for (const [q, b] of holedB) { const [u, v] = q.toLocal(p[0], p[2]), du = u - b.O[0], dv = v - b.O[1], lx = du * b.ex[0] + dv * b.ex[1], lz = du * b.ez[0] + dv * b.ez[1]; if (lx > 0 && lz > 0 && lx < b.w && lz < b.d && floorGone(b, lx, p[1], lz)) return true; } return false; };
   const burntAt = (x, z) => { if (fellAt(x, z)) return true; for (const R of ruinsNear) if (Math.hypot(x - R.cx, z - R.cz) < R.R) return true; const S = planetWar.cur; return !!S && Math.hypot(x - S.cx, z - S.cz) < S.R && clock.now() - S.t0 >= burnAt(S, x, z); };
   // the town's built again, as ruins, once the beam's done with it (and everything in it that stood is gone)
   async function rebuildBurnt(S) {
     const q = townOfKey(planet, S.key); if (!q || q === homeS) return; world.forget(q);
-    const sh = towns.shells.get(q.key); if (sh && !towns.full.has(q.key)) { towns.group.remove(sh.group); towns.shells.delete(q.key); }
+    if (!towns.full.has(q.key)) towns.dropShell(q.key);
     const T = towns.full.get(q.key); if (!T?.ready) return; const here = currentTown === T;
-    towns.drop(T); { const sh2 = towns.shells.get(q.key); if (sh2) { towns.group.remove(sh2.group); towns.shells.delete(q.key); } }
+    towns.drop(T); towns.dropShell(q.key);
     const N = await towns.build(q); if (here) enterTown(N);
   }
   // the dreadnought's decks go (it's leaving, or breaking up): what stood in its bay goes with it, and so does anyone still aboard
@@ -2739,7 +2973,7 @@ async function start(fresh) {
     const V = strikeView; if (!V?.deck) return; const B = V.board, aboard = !flight && !ride && B.inside(ctrl.pos), id = V.C.ship.id;
     for (const sh of ships) { if (sh.id === id || !sh.at || sh.fleet || !B.inside(sh.at.c) || flight?.ship.id === sh.id) continue; const b = placed.get(sh.id); if (b) { world.removeStructure(b); placed.delete(sh.id); } if (issuedShip?.id === sh.id) { dropDelta(shipKey(sh.id)); issuedShip = null; } else store.patchDelta(shipKey(sh.id), { destroyed: true }); }
     V.C.ship = { model: 'none', at: { c: [1e9, 0, 1e9], facing: 0 } }; V.deck = false; V.board = null; boardingView.update(null);
-    if (V.C.decks) { capitalView.group.remove(V.C.decks); V.C.decks = null; }
+    capitalView.detachDeck(V.C);
     { const b = placed.get(id); if (b) { world.removeStructure(b); placed.delete(id); } } syncShips();
     if (aboard && !dying) dieFlow(why === 'broke up' ? 'still aboard the dreadnought when it broke up' : 'carried off aboard the dreadnought', 'overkill');
   }
@@ -2864,7 +3098,7 @@ async function start(fresh) {
       if (Math.random() < 0.5) sound.boom(p, 12); wrecks.blastAt(p, 24); }
   }
   const front = new FrontBattle({ planet, war, ground: landY, hooks: { blast: e => { infantry.blast(e.p, e.R); if (battleNear(e.p, 9000)) { groundBlast(e); sound.boom(e.p, e.R); } } } });      // (sim/front.js: where your nation is at war, the war is on near its border)
-  const fleetWar = new FleetWar({ war, fleet, ground: groundY, hooks: { blast: groundBlast } }), fleetWarView = new FleetWarView(scene, shipView, fx, renderer);
+  const fleetWar = new FleetWar({ war, fleet, ground: groundY, hooks: { blast: e => { groundBlast(e); sound.boom(e.p,e.R); } } }), fleetWarView = new FleetWarView(scene, shipView, fx, renderer);
   let myCraft = null, raid = null, firing = false;
   // ---- the areas (game/service.js): a run in one of them, told as a deed on your record and paid when it ends
   // sky battles (game/sky.js): a sortie over the home town in an issued fighter, two wingmen with you, the raiders in waves
@@ -2873,7 +3107,7 @@ async function start(fresh) {
   function skyBegin(Z = null) {      // Z: a zone of the war ({ T, name, enemyId, level }); none: over home
     if (flight) { leaveWar(); flight = null; }
     if (raid) { for (const c of raid.raiders.concat(raid.defenders)) war.craft = war.craft.filter(x => x !== c); raid = null; }
-    const T = Z?.T || [homeS.cx, homeS.h, homeS.cz], over = Z?.name || homeS.name, b = Z?.bearing ?? Math.random() * Math.PI * 2, tier = tierOf(recordOf(store.meta, player.name).renown);
+    const T = Z?.T || [homeS.cx, homeS.h, homeS.cz], over = Z?.name || homeS.name, b = Z?.bearing ?? Math.random() * Math.PI * 2, tier = tierOf(recordOf(store.meta, store.savedPlayer.name).renown);
     const model = ['interceptor', 'interceptor', 'striker', 'striker', 'warden', 'warden'][tier.i];      // (a better name gets a better fighter)
     const x = T[0] - Math.sin(b) * 2200, z = T[2] - Math.cos(b) * 2200, y = Math.max(world.groundAt(x, z, 1e5).h, planet.seaLevel, T[1]) + 1100;
     const sh = { id: 'issued:sky:' + Math.floor(clock.now()), model, name: `${player.given}'s ${model}`, colour: 4 };
@@ -2907,8 +3141,8 @@ async function start(fresh) {
   }
   // the end of a run: told as a deed to the family; then what next
   async function runDone({ area, what, R, pay = 0, title, sub, again, onAgain, home }) {
-    const t = clock.now(), fam = recordOf(store.meta, player.name), D = addDeed(store.meta, { t, who: player.name, area, what, renown: R.total }); store.dirty.meta = true; pay += payOf(R);      // (game/service.js: paid by what was done)
-    if (pay) { player.credits = (player.credits ?? 0) + pay; store.touchPlayer(); }
+    const t = clock.now(), fam = recordOf(store.meta, store.savedPlayer.name), D = addDeed(store.meta, { t, who: player.name, area, what, renown: R.total }); store.dirty.meta = true; pay += payOf(R);      // (game/service.js: paid by what was done)
+    if (pay) payService(store, pay);
     store.log({ t, type: 'deed', who: player.id, whoName: player.name, area, what, renown: R.total }); await save();
     if (dying) return;
     await threatPasses();
@@ -2916,6 +3150,7 @@ async function start(fresh) {
     let pick = null; await modal(async () => { pick = await ui.debrief({ pay, record: fam, title, sub: sub + (told ? ` · ${told.replace(/<[^>]+>/g, '')}` : ''), parts: R.parts, total: R.total, before: D.before, after: D.after, alive: player.hp > 0, again }); });
     if (pick === 'again') { if (again === WAR_AGAIN) home?.(); onAgain(); }
     else if (pick === 'family') { running = false; location.reload(); }
+    else if (store.deployment) await resumeLife();
     else if (home) home();
   }
   function sortieEnd(end) {
@@ -2952,8 +3187,9 @@ async function start(fresh) {
   }
   // you've come up on it: the men and the works stand as the battle has them, with what each side has left and the objectives whose they are
   function battleStart(F, unseen = false) {
+    groundWarmLeft = airWarmLeft = groundElapsed = 0;
     infantryView.contact=bodyContact;
-    infantry.press = pressOf(warStage({ length: recordOf(store.meta, player.name).falls || 0 }, (clock.now() - EPOCH) / planet.dayLength)); infantry.setup(F); battleSaid = '';
+    infantry.press = pressOf(warStage({ length: recordOf(store.meta, store.savedPlayer.name).falls || 0 }, (clock.now() - EPOCH) / planet.dayLength)); infantry.setup(F); battleSaid = '';
     if(params.get('assault')==='mixed' && params.get('auto')==='line'){
       battle=null;
       const {O}=infantry.muster();
@@ -2969,14 +3205,61 @@ async function start(fresh) {
     // Urban fronts use the same turn, objective, reserves and battle clock as the wider war.
     if(infantry.town && battle.O && !battle.over)infantry.muster(battle);
     if (B) { front.air = B.air; front.sky = B.sky; }
-    // begun where you can't see it (the world's just loaded, or it's the next battle on a front you've left): it has been going a while by
-    // the time you could get there — fought forward a minute or two now, not set out for you
-    if (unseen) { const secs = 40 + Math.random() * 70; for (let k = 0; k < secs * 10 && !battle.over; k++) { battle.step(0.1); infantry.step(0.1, null); armor.step(0.1, null); } battle.drain(); infantry.drain(); armor.events && (armor.events.length = 0); airWarmLeft = 30 + Math.random() * 60; }
+    // Give a distant front some history before the player arrives. Never run
+    // a minute of AI, movement and collisions synchronously on the first frame.
+    if (unseen) {
+      groundWarmLeft = Math.ceil((40 + Math.random() * 70) * 10);
+      airWarmLeft = 30 + Math.random() * 60;
+    }
   }
-  // the air over it likewise: flown forward (a few steps a frame, while you're nowhere near) so that what you fly into has been flying
-  let airWarmLeft = 0, battleSeen = false;
-  function airWarm(dt, near) { if (airWarmLeft <= 0) return; if (near || flight || sortie || raid || !front.F) { airWarmLeft = 0; return; } const nat = myNation();
-    for (let k = 0; k < 8; k++) { front.step(1 / 30, nat, ctrl.pos); war.step(1 / 30, false); } airWarmLeft -= 8 / 30; }
+  let groundWarmLeft = 0, airWarmLeft = 0, groundElapsed = 0, battleSeen = false;
+  let warmPending = false;
+  function advanceDistantFront(near) {
+    if (near || flight || sortie || raid || !front.F || infantry.F !== front.F) {
+      groundWarmLeft = airWarmLeft = 0;
+      return;
+    }
+    if (!groundWarmLeft && !airWarmLeft) return;
+    if (warmPending) return;
+    // Only the extra history runs between frames. Real-time combat keeps its
+    // normal clock even if the browser never offers any idle time.
+    if (typeof requestIdleCallback === 'function') {
+      const current = battle;
+      warmPending = true;
+      requestIdleCallback(deadline => {
+        warmPending = false;
+        if (!running || paused || battle !== current || battleSeen || flight || sortie || raid ||
+            !front.F || infantry.F !== front.F || deadline.timeRemaining() < 2) return;
+        warmFront(performance.now() + Math.min(2, deadline.timeRemaining() - 1));
+      });
+    } else warmFront(performance.now() + 0.8);
+  }
+  function warmFront(stop) {
+    if (!battle || battle.over) groundWarmLeft = 0;
+    if (groundWarmLeft) {
+      for (let k = 0; k < 8 && groundWarmLeft && !battle.over; k++) {
+        battle.step(0.1);
+        infantry.step(0.1, null);
+        armor.step(0.1, null);
+        groundWarmLeft--;
+        if (performance.now() >= stop) break;
+      }
+      // Let battleTick commit a victory to the campaign if the line broke
+      // during catch-up. Suppress only the historical sounds and effects.
+      if (!battle.over) battle.drain();
+      infantry.drain();
+      armor.events.length = 0;
+    }
+    if (airWarmLeft && performance.now() < stop) {
+      const nat = myNation();
+      for (let k = 0; k < 8 && airWarmLeft; k++) {
+        front.step(1 / 30, nat, ctrl.pos);
+        war.step(1 / 30, false);
+        airWarmLeft = Math.max(0, airWarmLeft - 1 / 30);
+        if (performance.now() >= stop) break;
+      }
+    }
+  }
   const UI_QUIET = new Proxy({}, { get: () => () => {} }), uiReal = ui, chudReal = chud, soundReal = sound, sortieHudOff = () => { if (!sortie) sortieHud.classList.add('hidden'); };
   const liveWar = !params.has('slot') || params.has('livewar');
   // what the fight's done to it goes into the save as it goes (the reserves are the battle's own: sim/battleplan.js counts them down there)
@@ -3066,7 +3349,7 @@ async function start(fresh) {
   async function threatPasses() {
     const T = threat; if (!T) return; threat = null; threatHold = clock.now() + 600; if (T.live || T.taken || Math.random() < 0.5 || planetWar.razed(T.town) || planetWar.cur) return;
     const q = T.town, S = { key: q.key, name: q.name, cx: q.cx, cz: q.cz, R: Math.max(120, (q.R || 300) * 1.05), g: q.h ?? landY(q.cx, q.cz), bearing: 0, a0: 0, t0: clock.now() - PW_GONE, by: T.enemy.name, byId: T.enemy.id, far: true };
-    store.patchDelta('razed/' + q.key, S); warMove(T.enemy.id, 'dread', { burnt: true }); warSaid.push(`While you were away ${an(T.enemy.name).replace(/^A/, 'a')} dreadnought burned <b>${q.name}</b>.`); ruinsT = 0; rebuildBurnt(S).catch(err => console.error('ruins', err));
+    store.patchDelta('razed/' + q.key, S); warMove(T.enemy.id, 'dread', { burnt: true }); warSaid.push(`${an(T.enemy.name)} dreadnought burned <b>${q.name}</b>.`); ruinsT = 0; rebuildBurnt(S).catch(err => console.error('ruins', err));
   }
   function warZones() {
     const nat = myNation(), now = clock.now(), zones = [], caps = []; if (!nat) return { zones, caps, nat };
@@ -3077,17 +3360,69 @@ async function start(fresh) {
     for (const F of frontsOf(planet, nat)) { const St = frontOf(camp(), F.b.id, now), land = onLand(F), live = front.F && front.F.b === F.b; if (!live) { const { results } = battleNow(St, now); for (const q of results) warTold(F.b, q, true); } const Bt = St.battle; caps.push({ x: F.b.cx, z: F.b.cz, name: F.b.name });
       zones.push({ id: 'front:' + F.b.id, kind: 'front', F, name: `The line against ${F.b.name}`, sub: `${F.state === 'war' ? 'War' : 'Border war'} · ${Math.round(St.hold)}% ours · ${holdSay(St.hold)}`, x: F.x, z: F.z, cap: { x: F.b.cx, z: F.b.cz }, hold: St.hold, holdSay: holdSay(St.hold), level: St.level,
         say: `Where our land meets ${F.b.name}'s, ${Math.round(Math.hypot(F.x - homeS.cx, F.z - homeS.cz) / 1000)} km ${compass(Math.atan2(F.x - homeS.cx, F.z - homeS.cz))} of home. ${battleSay(Bt, now)}. It goes on whether you're there or not; each battle won or lost moves the line. Push it to the top and they're thrown back over the border.`,
-        kinds: [{ key: 'air', ...GO_KINDS.air, say: 'Issued a fighter and sent up into the air battle over the line: their fighters, and their gunships working over our men.', ok: true }, { key: 'foot', ...GO_KINDS.foot, say: 'Set down behind the sandbags with a carbine and a squad: three objectives on the border to take and hold.', ok: land, why: 'The line here is over water: nothing to fight for on foot.' }] }); }
+        kinds: [{ key: 'air', ...GO_KINDS.air, say: 'Issued a fighter and sent up into the air battle over the line: their fighters, and their gunships working over our men.', ok: true }, { key: 'foot', ...GO_KINDS.foot, say: 'Set down behind the sandbags with your squad and your fitted gear. Take and hold three objectives on the border.', ok: land, why: 'The line here is over water: nothing to fight for on foot.' }] }); }
     store.dirty.meta = true;
     zones.push({ id: 'home', kind: 'home', name: `The skies over ${homeS.name}`, sub: 'Raiders', x: homeS.cx, z: homeS.cz, hold: null, say: `Raiders come for ${homeS.name} in waves, gunships among them. Nothing to do with the border: it's your own town, and it pays.`,
       kinds: [{ key: 'air', ...GO_KINDS.air, say: 'Issued a fighter, with two wingmen: five waves over the town.', ok: true }, { key: 'foot', ...GO_KINDS.foot, ok: false, why: 'They never land.' }] });
     return { zones, caps, nat };
   }
-  // the table: choose a zone and how you go in, and you're there
-  async function warTable() {
-    if (sortie || groundRun || run || dying) return; const { zones, caps, nat } = warZones(); if (!nat) { ui.toast(`Nobody rules ${esc(homeS.name)}: there's no war to go to.`, 'warn'); return; }
-    let pick = null; await modal(async () => { pick = await ui.warTable({ nation: nat.name, world: planet.name, zones, caps, home: { x: homeS.cx, z: homeS.cz, name: homeS.name }, last: warLast }); });
-    if (!pick) { goHome(); return; }
+  function clearDuty() {
+    if (tankV) leaveTank();
+    if (flight) { leaveWar(); flight = null; }
+    if (infantry.F) { infantry.end(); battle = null; }
+    ride = railTrip = railStep = gunPost = bootHold = null;
+    trigger = aimHeld = aimBtn = aimStick = proned = crouched = false;
+    ctrl.mode = 'walk'; ctrl.vel = [0,0,0]; ctrl.stun = 0;
+    cam.dist = cam.cur = 4.2;
+    clearDamage(avatar.object);
+  }
+  async function resumeLife() {
+    if (!store.deployment) return;
+    await save();
+    // Rebuild the save's original ship, vehicle or room using the same
+    // startup path as the LIFE button. A memory-only game stays in this tab.
+    if (params.get('store') !== 'mem') {
+      running = false;
+      const dest = new URL(location.href);
+      dest.searchParams.delete('auto');
+      dest.searchParams.set('resumeLife','1');
+      location.replace(dest.href);
+      return;
+    }
+    clearDuty();
+    store.endDeployment();
+    player = store.player;
+    ctrl.pos = player.pos.slice(); ctrl.facing = cam.yaw = player.facing || 0;
+    kit();
+    residents.refresh(clock.now(),ctrl.pos,null);
+  }
+  async function changeSoldier() {
+    await save();
+    clearDuty();
+    player = enlist();
+  }
+  async function warTable(prepared = false) {
+    if (sortie || groundRun || run || dying) return;
+    const { zones, caps, nat } = warZones();
+    if (!nat) {
+      ui.toast('No war is available here.', 'warn');
+      return resumeLife();
+    }
+    let pick = null;
+    await modal(async () => {
+      pick = await ui.warTable({ nation: nat.name, world: planet.name, zones, caps,
+        home: { x: homeS.cx, z: homeS.cz, name: homeS.name }, last: warLast,
+        recruit: prepared ? player.name : null, life: store.savedPlayer.name });
+      if (pick && !prepared) await changeSoldier();
+    });
+    if (!pick) return resumeLife();
+    startMission(pick);
+  }
+  function startMission(pick) {
+    bootHold = null;
+    arm();
+    store.dirty.meta = true;
+    ui.toast('Deployed as <b>' + esc(player.name) + '</b>', '', 5000);
     const Z = pick.zone; if (threat && Z.kind === 'dread') threat.taken = true;
     if (Z.kind === 'home') skyBegin();
     else if (Z.kind === 'dread') dreadBegin(Z.T);
@@ -3097,7 +3432,7 @@ async function start(fresh) {
   // a fighter issued for one job, in the air at (x, y, z) heading b
   function issueFighter(x, y, z, b, to) {
     if (flight) { leaveWar(); flight = null; }
-    const tier = tierOf(recordOf(store.meta, player.name).renown), model = ['interceptor', 'interceptor', 'striker', 'striker', 'warden', 'warden'][tier.i];
+    const tier = tierOf(recordOf(store.meta, store.savedPlayer.name).renown), model = ['interceptor', 'interceptor', 'striker', 'striker', 'warden', 'warden'][tier.i];
     if (issuedShip) { const b0 = placed.get(issuedShip.id); if (b0) { world.removeStructure(b0); placed.delete(issuedShip.id); } dropDelta(shipKey(issuedShip.id)); }
     const sh = issuedShip = { id: 'issued:sky:' + Math.floor(clock.now()), model, name: `${player.given}'s ${model}`, colour: 4, owner: 'you:' + player.id, ownerName: 'you', field: true };
     flight = new Flight(world, planet, sh, [x, y, z], b); flight.onGround = false; flight.vtol = false; flight.vel = [Math.sin(b) * 150, 0, Math.cos(b) * 150]; flight.throttle = 0.75; flight.issued = { x: to[0], z: to[1], sky: true };
@@ -3328,8 +3663,7 @@ async function start(fresh) {
     const parked=moorings.moved.get(player.helming);
     if(parked)helmBoat(parked);
   }
-  if (!fresh && !flight && !ride && ctrl.mode === 'walk') bootHold = { x: ctrl.pos[0], y: ctrl.pos[1], z: ctrl.pos[2], until: performance.now() + 12000 };
-  const awayDue = !!(report && (report.elapsed > 60 || report.events.length)); if (awayDue) paused = true;      // (what happened while you were away is shown once the world's already drawing behind it: below)
+  if (!store.deployment && !fresh && !flight && !ride && ctrl.mode === 'walk') bootHold = { x: ctrl.pos[0], y: ctrl.pos[1], z: ctrl.pos[2], until: performance.now() + 12000 };
   if (!fresh && store.meta.gen !== GEN_VERSION) ui.toast(`This save was made with world generator v${store.meta.gen}; this build is v${GEN_VERSION}. Changes you made may not line up with the regenerated world.`, 'warn', 12000);
   if (fresh?.heir) { const A = player.after || {}; ui.toast(`<b>${esc(A.name || 'They')}</b> was buried two days ago${A.place ? ` — they fell at ${esc(A.place)}` : ''}. ${player.heirOf ? `You are <b>${esc(player.name)}</b>, ${player.age}, of the same family. What they left is yours${player.weapon ? `, ${esc(ITEMS[player.weapon]?.name || 'their gun')} with it` : ''}.` : `You are <b>${esc(player.name)}</b>, ${player.age}, of ${esc(s.name)}: you knew of them. Nothing is yours but your own.`}`, '', 14000); }
   else if (fresh) {
@@ -3342,6 +3676,41 @@ async function start(fresh) {
   }
   let running = true, last = performance.now(), frames = 0, fpsT = last, fps = 0;
   near();
+  // A lost GL context also invalidates the reverse-depth buffers and the
+  // terrain arrays whose CPU copies were released after upload. A new renderer
+  // needs a clean boot. Stop streaming first and never start a fresh save.
+  renderer.domElement.addEventListener('webglcontextlost', async event => {
+    event.preventDefault();
+    if (!running || jumping || dying) return;
+    running = false;
+    paused = true;
+    keys.clear();
+    document.exitPointerLock?.();
+    terrain.dropWorkers();
+    riverFeed?.worker?.terminate();
+    ui.showHud(false);
+    const transient = params.get('store') === 'mem';
+    const panel = ui.panel(`<h2>Graphics interrupted</h2><p>The game has paused because the graphics connection was lost.</p>
+      <p data-status>Saving progress…</p><button disabled>Reload game</button>`);
+    const status = panel.querySelector('[data-status]'), reload = panel.querySelector('button');
+    const target = new URL(location.href);
+    if (transient) {
+      status.textContent = 'This temporary session will restart from the beginning.';
+    } else {
+      target.search = params.toString();
+      if (params.get('auto') === 'line' && !params.get('slot')) target.searchParams.set('slot', 'line');
+      target.searchParams.set('auto', 'continue');
+      try {
+        await save();
+        status.textContent = 'Progress saved. Reload to continue.';
+      } catch (error) {
+        console.error('Saving after graphics interruption', error);
+        status.textContent = 'Saving failed. Reloading may lose progress since the last save.';
+      }
+    }
+    reload.disabled = false;
+    reload.onclick = () => location.replace(target.href);
+  }, { once: true });
   // A frame that throws must not freeze the game on a blank picture: say what happened, and keep trying.
   let frameFails = 0; function safeFrame(now) { try { frame(now); frameFails = 0; } catch (e) { console.error(e); if (++frameFails === 5) ui.panel(`<h2>Something broke</h2><pre>${String(e.stack || e).slice(0, 700)}</pre><p>Your save is safe.</p><button onclick="location.reload()">Reload</button>`); if (frameFails < 300 && running) requestAnimationFrame(safeFrame); } }
   function frame(now) {
@@ -3357,6 +3726,8 @@ async function start(fresh) {
         run: keys.has('ShiftLeft') || keys.has('ShiftRight'), jump: jumpQueued, jumpHeld: keys.has('Space'), slide: slideQueued, yaw: cam.yaw, tired: player.fatigue > 0.92, exhausted: player.fatigue > 0.985, drop: keys.has('KeyQ'),
       };
       jumpQueued = false; slideQueued = false;
+      if (settling.size) settleDamage(dt);
+      fieldTools.step(dt, ctrl, canUseTools());
       { const now = performance.now() / 1000, armed = heldRanged() && !flight && !ride && ctrl.mode === 'walk' && !tankV;
         fireControl.update(armed ? WEAPONS[player.weapon] : null,dt,aimHeld && scoped() && ctrl.speed < .35,now);
         if (armed && (trigger || wantShot)) attack();
@@ -3455,7 +3826,7 @@ async function start(fresh) {
         // aboard a wreck: the step's taken on the level copy of its decks and put back through the way the hull lies (gen/hulk.js hulkDecks); the slope pulls at you a little
         tiltEnter(); const TZ = tiltIn && ctrl.mode === 'walk' ? tiltIn.dk : null;
         if (TZ) { ctrl.pos = TZ.toLevel(ctrl.pos); ctrl.vel = TZ.vecTo(ctrl.vel); const dn = TZ.vecTo([0, -1, 0]); if (ctrl.grounded && ctrl.speed > 0.4) { ctrl.vel[0] += dn[0] * 2.2 * dt; ctrl.vel[2] += dn[2] * 2.2 * dt; } }
-        if (!bootHold) for (let sub = 0, n = Math.ceil(dt / (1 / 120)); sub < n; sub++) ctrl.step(dt / n, input, moveSpeedFactor(player));
+        if (!bootHold && !fieldTools.pull(ctrl,dt)) for (let sub = 0, n = Math.ceil(dt / (1 / 120)); sub < n; sub++) ctrl.step(dt / n, input, moveSpeedFactor(player));
         if (TZ) { const out = !TZ.inside(ctrl.pos, 0.2); ctrl.pos = TZ.fromLevel(ctrl.pos); ctrl.vel = TZ.vecFrom(ctrl.vel); if (out) tiltIn = null; } else if (tiltIn) tiltIn = null;
         { const rb = ringHere(); if (rb) ctrl.pos = wrapRing(world, rb, ctrl.pos); }     // round the ring and back where you started
         if (ctrl.mode === 'walk' && !TZ) avoidSteps(metroFor(planet, s), ctrl.pos);
@@ -3532,22 +3903,19 @@ async function start(fresh) {
       else avatar.object.position.set(rp[0] - fx * 0.12, rp[1], rp[2] - fz * 0.12);
     }
     const climbPose = ctrl.mode === 'ladder' ? { moving: ctrl.climbing, lean: 0 } : ctrl.mode === 'mantle' || ctrl.mode === 'vault' || ctrl.slide && !avatar.slide ? { moving: true, lean: 0.5 } : null;      // (over something: the body's put by the move, player/moves.js; up a steep slope you walk, slowly)
-    avatar.setHeld?.(player.weapon && inventoryOf(player).some(x => x.id === player.weapon) && !ride && !flight && ctrl.mode !== 'seat' ? player.weapon : null);
+    avatar.setHeld?.(!fieldTools.rope && player.weapon && inventoryOf(player).some(x => x.id === player.weapon) && !ride && !flight && ctrl.mode !== 'seat' ? player.weapon : null);
     { const v = ctrl.vel || [0, 0, 0], a = Math.atan2(v[0], v[2]) - ctrl.facing; avatar.moveDir?.(Math.atan2(Math.sin(a), Math.cos(a))); }
     if ((ctrl.stun || 0) > 0.3 && !(lastStun > 0) && avatar.knockedDown) avatar.knockedDown(ctrl.stun + 0.6); lastStun = ctrl.stun || 0;
     avatar.setProne?.(proneK > 0.5);
-    if(!paused && !flight && !ride && ctrl.mode==='walk' && ctrl.grounded && !ctrl.swimming && ctrl.speed>.55) {
-      strideDistance+=dt*ctrl.speed;
-      if(strideDistance>Math.min(1.42,.56+ctrl.speed*.131)){
-        strideDistance=0;
-        const [u,v]=s?.toLocal(ctrl.pos[0],ctrl.pos[2]) || [Infinity,Infinity];
-        sound.step(null,ringHere()?'metal':Math.hypot(u,v)<(s?.R||0)?'stone':'soil',ctrl.speed);
-      }
-    } else strideDistance=0;
     avatar.update(paused ? 0 : dt, ride ? 0 : ctrl.speed, ctrl.grounded, ride || dying ? null : climbPose, ride ? 'sit' : ctrl.mode === 'seat' ? ctrl.seat.pose : ctrl.swimming ? 'swim' : ctrl.stun > 0 && ctrl.grounded && !avatar.knockedDown ? 'lie' : null);
     if (ride?.T.kind === 'bike') rideBike(avatar.rig, ride.T, ride, toRender(...ride.pos));
     avatar.object.visible = !flight && !(ride && ride.T.kind !== 'bike');     // (inside a ship, car, van or truck you're out of sight; on a bike you sit on top of it)
-    if (ctrl.mode === 'wall') avatar.climb(ctrl.wall.pose(), toRender);
+    const reel = fieldTools.rope;
+    const cablePose = reel && grapplePose(ctrl.pos, ctrl.facing, reel.p, (reel.age-reel.launch)/reel.duration);
+    toolView.update(fieldTools, cablePose?.limbs.rh.p);
+    ui.fieldKit(fieldTools, canUseTools() && !paused && !scoped());
+    if (cablePose) avatar.climb?.(cablePose, toRender);
+    else if (ctrl.mode === 'wall') avatar.climb(ctrl.wall.pose(), toRender);
     else if (ctrl.movePose && avatar.climb && !ride && !dying) avatar.climb(ctrl.movePose, toRender);
     else if (ctrl.slide && avatar.climb && !avatar.slide && !ride && !dying) avatar.climb(slidePose(ctrl.pos, ctrl.facing, ctrl.slide.t), toRender, { sling: false });
     avatar.slide?.(!!ctrl.slide && !ride && !dying && !flight);      // (the recorded slide, on the body that has the takes)
@@ -3561,6 +3929,7 @@ async function start(fresh) {
     if (ctrl.slipped) { ctrl.slipped = false; ui.toast('Your grip goes.', 'bad', 3000); }
     voyageTick();
     capitalView.day.value = sky.state.day ?? 1; capitalView.update(bigShips(), toRender, camera.position, t);
+    if (vesper?.grove) vesper.grove.visible = vesper.mesh.position.distanceTo(camera.position) < 5500;
     if (meridian?.off) ringView.group.visible = false; else ringView.update(meridian, t, toRender, camera.position, sky.state.day ?? 1, !flight && ringHere()?.plan.ring.key || null);
     if (ringView.built && !meridian?.off) { if (!plotQ || plotQ.length) ringPlotsIn(); ringHouses.update(!flight ? ringHere() : null, ctrl.pos, dt, solarHour(planet, t)); }
     if (flight && !docking) { let P = fleetContact(strikeView ? fleet.concat(strikeView.C) : fleet, flight.pos[0], flight.pos[1], flight.pos[2], Math.max(2, flight.L.W * 0.35)); if (!P) for (const H of hulks) { P = hulkPush(H, flight.pos, Math.max(2, flight.L.W * 0.35)); if (P) break; } if (P) { flight.pos[0] += P[0]; flight.pos[1] += P[1]; flight.pos[2] += P[2]; const sp = flight.airspeed; if (sp > 6) { flight.impact = Math.max(flight.impact || 0, sp); flight.vel[0] *= 0.2; flight.vel[1] *= 0.2; flight.vel[2] *= 0.2; } } }
@@ -3671,7 +4040,7 @@ async function start(fresh) {
           if (!pursuit.drawn) { pursuit.drawn = true; ui.toast(`<b>${pursuit.person.name}</b> draws a pistol.`, 'bad', 4000); }
           pursuit.shotIn = (pursuit.shotIn ?? 1.2) - dt;
           const d = Math.hypot(ctrl.pos[0] - pursuit.pos[0], ctrl.pos[2] - pursuit.pos[2]);
-          if (pursuit.shotIn <= 0 && d < 40 && clearShot(pursuit.pos, ctrl.pos)) {
+          if (pursuit.shotIn <= 0 && d < 40 && !obscured(fieldTools.clouds,pursuit.pos,ctrl.pos,1.4,1.2) && clearShot(pursuit.pos, ctrl.pos)) {
             pursuit.shotIn = 0.8 + Math.random() * 0.6;
             const hit = Math.random() < Math.max(0.12, Math.min(0.85, 1 - d / 45)) * (ctrl.speed > 3 ? 0.6 : 1);
             showShot([pursuit.pos[0], pursuit.pos[1] + 1.4, pursuit.pos[2]], [ctrl.pos[0] + (hit ? 0 : (Math.random() - 0.5) * 3), ctrl.pos[1] + 1.2, ctrl.pos[2] + (hit ? 0 : (Math.random() - 0.5) * 3)]);
@@ -3762,9 +4131,36 @@ async function start(fresh) {
     // the crews of the great ships (their layouts' crew): in the hangar, at their stations, on their rounds
     const deckCrew = []; { const e = flight ? flight.pos : ctrl.pos, near = []; berthEye = e;
       for (const C of fleet) { if (C.off) continue; const b = placed.get(C.ship.id), L = b?.plan.layout; if (!L?.crew) continue; const [lx, lz] = world.toB(b, e[0], e[2]), ly = e[1] - b.base; if (lx < -120 || lx > L.W + 120 || lz < -260 || lz > L.D + 40 || ly < -40 || ly > L.H + 60) continue;
-        L.crew.forEach((m, i) => { const a = crewAt(m, i, t), d = Math.hypot(a.x - lx, a.z - lz) + Math.abs(a.y - ly) * 3; if (d < 120) near.push([d, C, b, m, i, a]); }); }
-      near.sort((p, q) => p[0] - q[0]);
-      for (const [, C, b, m, i, a] of near.slice(0, 46)) { const w = b2w(b, a.x, a.y, a.z); deckCrew.push({ id: `crew:${C.model}:${i}`, w, pos: toRender(...w), facing: toWorldDir(b, a.f), pose: a.pose, moving: a.moving, age: 30, uniform: BRASS.has(m.role), crew: JERSEY[m.role] || null }); }
+        const D = b.plan.work, tau = fleetClock.now();
+        const enqueue = (m,i,a) => {
+          const d = Math.hypot(a.x-lx,a.z-lz)+Math.abs(a.y-ly)*3;
+          if(d<120)near.push([d,C,b,m,i,a]);
+        };
+        if (D) {
+          const state = manifest(D,tau,player,C);
+          if (C.decks) {
+            C.interior ??= fitInterior(C,L,D);
+            C.interior(state,t,(C.away?'In transit':(C.mode==='unload'?'Unloading':'On station'))+' / '+planet.name);
+          }
+          lineCrew(D,state.line).forEach((a,i)=>enqueue(a,'shift'+i,a));
+        }
+        L.crew.forEach((m,i)=>{
+          const a=crewAt(m,i,t);
+          a.task=D?.slots[i];
+          if(a.pose==='sit')a.y-=.45; // the rig already lowers the pelvis onto the seat
+          enqueue(m,i,a);
+        });
+      }
+      near.sort((p,q)=>p[0]-q[0]);
+      for(const [,C,b,m,i,a] of near.slice(0,46)){
+        const w=b2w(b,a.x,a.y,a.z), id='crew:'+C.model+':'+i, person={id};
+        const female=genderOf(person)==='woman', officer=BRASS.has(m.role);
+        const workwear=officer?(female?'officer':'cadet'):m.role==='fitter'?(female?'field':'mechanic'):
+          m.role==='keeper'?(female?'gilet':'medic'):m.role==='guest'?null:'crew';
+        deckCrew.push({id,w,pos:toRender(...w),facing:toWorldDir(b,a.f),pose:a.pose,moving:a.moving,
+          person,deckRole:m.role,workwear,age:24+((String(i).length*5+(parseInt(i)||0)*13)%31),
+          uniform:officer,crew:JERSEY[m.role]||null,task:a.task,grip:a.grip,elapsed:t,remaining:10});
+      }
       if (!flight && !ride) for (const a of deckCrew) if (a.pose === 'stand' && Math.abs(a.w[0] - ctrl.pos[0]) < 4 && Math.abs(a.w[2] - ctrl.pos[2]) < 4 && Math.abs(a.w[1] - ctrl.pos[1]) < 2.5) world.bodies.push(a.w); }
     window.__deckCrew = deckCrew;
     for(const a of agents) {
@@ -3882,15 +4278,24 @@ async function start(fresh) {
       if (F && !cloudW && (liveWar || near && !ride) && landY(F.x, F.z) > planet.seaLevel + 1) { if (infantry.F !== F) { battleSync(true); battleStart(F, !near); } }
       else if (infantry.F && (!F || !liveWar && (!near || ride))) { battleSync(true); infantry.end(); battle = null; sortieHud.classList.add('hidden'); }
       if (!near) sortieHudOff();
-      airWarm(dt, near);
+      advanceDistantFront(near);
+      // At long range advance both infantry and armour together at ~20 Hz.
+      // Consume the exact elapsed time, including the remainder on approach.
+      groundElapsed += dt;
+      const groundDt = near || !infantry.F || tankV || groundElapsed >= 0.05 ? groundElapsed : 0;
+      if (groundDt) groundElapsed = 0;
       if (player.footDuty && (!F || d > 4500)) { player.footDuty = null; store.touchPlayer(); if (groundRun) groundEnd(); else ui.toast('You\'re off the line. Report to the security chief to go back.', '', 6000); }
       const side = infantry.F && near && onFoot && player.soldier && nationsOf(planet)[player.soldier.nation] === infantry.F.a ? 'ours' : null;
       const you = { pos: ctrl.pos, side, alive: player.hp > 0, tank: tankV, low: Math.max(crouchK, proneK * 1.6), speed: ctrl.speed, yaw: cam.yaw };
       gunTick();
-      if (battle && infantry.F) battleTick(dt, side, near); else battle = null;
+      if (!infantry.F) battle = null;
+      else if (battle && groundDt) battleTick(groundDt, side, near);
       if ((!infantry.assault || infantry.assault.campaign) && infantry.F && (!battle || battle.over) && !groundRun?.endAt) { const R = battleRec(infantry.F); if (R && clock.now() >= R.battle.t && R.battle.n !== battleN) { battleStart(infantry.F); if (near) ui.toast(`<b>They're coming again.</b> A new battle for the ${esc(infantry.F.b.name)} line.`, 'bad', 8000); } }      // (the lull's over: the next battle for the same ground begins)
-      infantry.step(dt, near ? you : null); if(!infantry.assault || infantry.assault.campaign) armor.step(dt, near ? you : null);
-      else if (armor.rounds.length) armor.stepRounds(dt,near?you:null);
+      if (groundDt) {
+        infantry.step(groundDt, near ? you : null);
+        if (!infantry.assault || infantry.assault.campaign) armor.step(groundDt, near ? you : null);
+        else if (armor.rounds.length) armor.stepRounds(groundDt, near ? you : null);
+      }
       if (infantryView.group.visible !== near) { infantryView.group.visible = near; if (infantryView.line) infantryView.line.visible = near; if (armorView.group) armorView.group.visible = near; }
       if (near) { if (infantryView.line) infantryView.line.visible = true; infantryView.update(infantry, dt, t); armorView.hide = tankV && (inside || scoped()) ? tankV.id : null; armorView.update(armor, dt, ctrl.pos); }
       if (tankV && (tankV.dead || !infantry.F)) { const V = tankV; leaveTank(); if (V.dead) { hurtPlayer(35, 'your tank brewing up'); chud.log(`Your ${V.T.name} is knocked out: you bail out`, 'bad'); } }
@@ -3903,7 +4308,7 @@ async function start(fresh) {
         if (e.type === 'line' && infantry.assault && !infantry.assault.campaign) ui.toast('<b>Street assault</b> · Blue advances against red at the central barricades.','',4500);
         if (e.type === 'line' && !groundRun && !infantry.assault) ui.toast(`<b>The line.</b> Sandbags and wire where ${esc(e.F.a.name)} meets ${esc(e.F.b.name)}: soldiers of both sides, three objectives on the border.`, 'bad', 9000);
         if (e.type === 'taken') { ui.toast(`<b>${e.O.name} objective taken.</b>${e.you && side ? ' You were on it.' : ''}`, '', 5000); if (groundRun && side && infantry.obj.every(O => O.owner === 'ours')) { groundRun.won = true; groundRun.endAt = clock.now() + 5; ui.toast('<b>All three objectives are ours.</b> The line here is taken.', '', 8000); }
-          if (e.you && side) { if (groundRun) groundRun.taken++; const pay = 200 + 50 * player.soldier.rank; player.credits = (player.credits ?? 0) + pay; store.touchPlayer(); ui.toast(`A bonus for the objective: <b>${pay} cr</b>.`, '', 4000); } }
+          if (e.you && side) { if (groundRun) groundRun.taken++; const pay = 200 + 50 * player.soldier.rank; payService(store, pay); ui.toast(`A bonus for the objective: <b>${pay} cr</b>.`, '', 4000); } }
         if (e.type === 'lost') ui.toast(`<b>${e.O.name} objective lost</b> to ${esc(infantry.F.b.name)}.`, 'bad', 5000);
         if (e.type === 'down' && e.by === 'player') { if (e.M.side === 'theirs' && player.soldier) { chud.log(`You put down a ${infantry.F.b.name} rifleman`, 'you'); soldierKill(); } else if (e.M.side === 'ours') ui.toast('That was one of ours.', 'bad', 4000); }
         else if (e.type === 'down' && Math.hypot(e.M.pos[0] - ctrl.pos[0], e.M.pos[2] - ctrl.pos[2]) < 70) chud.log(e.M.side === 'ours' ? `${infantry.F.a.name} soldier down` : `${infantry.F.b.name} soldier down`, e.M.side === 'ours' ? 'bad' : '');
@@ -3917,8 +4322,11 @@ async function start(fresh) {
         for (const S of infantry.shots) { if (S.n <= lastHeard) continue; lastHeard = Math.max(lastHeard, S.n); if (infantry.town) try { shotGlass(S.from, S.to); } catch (e) { console.warn(e); }
           const d = Math.hypot(S.from[0] - ctrl.pos[0], S.from[2] - ctrl.pos[2]); if (d < 260 && (shotsHeard += 1) < 14) sound.shot(S.from,{id:S.weapon||(S.mg?'heavy':'rifle')});
           const ax = S.to[0] - S.from[0], az = S.to[2] - S.from[2], L = Math.hypot(ax, az) || 1, f = Math.max(0, Math.min(1.15, ((ctrl.pos[0] - S.from[0]) * ax + (ctrl.pos[2] - S.from[2]) * az) / (L * L))), off = Math.hypot(S.from[0] + ax * f - ctrl.pos[0], S.from[2] + az * f - ctrl.pos[2]);
-          if (S.stop && Math.hypot(S.to[0] - ctrl.pos[0], S.to[2] - ctrl.pos[2]) < 120) fx.dust(S.to, 3, [0.6, 0.55, 0.45]);      // (the round into what was in its way: a puff off it)
-          if (!S.hit && off < 3 && d > 4) { sound.crack([S.from[0] + ax * f, 0, S.from[2] + az * f]); infantry.felt(0.05); fx.shake = Math.max(fx.shake, 0.08); } }
+          if (S.stop && Math.hypot(S.to[0] - ctrl.pos[0], S.to[2] - ctrl.pos[2]) < 120) {
+            fx.dust(S.to, 3, [0.6, 0.55, 0.45]);
+            sound.impact(S.to,S.weapon,infantry.town?'concrete':'soil');
+          }      // (the round into what was in its way: a puff off it)
+          if (!S.hit && off < 3 && d > 4) { sound.crack([S.from[0] + ax * f, S.from[1]+(S.to[1]-S.from[1])*f, S.from[2] + az * f]); infantry.felt(0.05); fx.shake = Math.max(fx.shake, 0.08); } }
         shotsHeard = Math.max(0, shotsHeard - dt * 14);
         // what they dropped, if you walk over it
         for (const k of infantry.take(ctrl.pos)) { if (k === 'cell') { shield = SHIELD; player.hp = Math.min(hpCap(player), player.hp + 20); chud.log('Cell: shield and health up', 'you'); sound.blip(700); } else { nades = Math.min(5, nades + 1); chud.log('Grenade', 'you'); sound.blip(520); } store.touchPlayer(); }
@@ -3946,11 +4354,11 @@ async function start(fresh) {
     if (!paused) stepMayhem(dt);
     // walking onto a guarded place: nobody asked you in
     if (!paused && mayhem && !flight) { let g = null; sitesNear(planet, ctrl.pos[0], ctrl.pos[2], 100, S => { if (S.guarded && Math.hypot(S.x - ctrl.pos[0], S.z - ctrl.pos[2]) < 58) g = S; }); if (g && clock.now() > (trespassAt ?? 0)) { const first = trespassAt === null; trespassAt = clock.now() + 25; const seen = mayhem.crime(clock.now(), 'trespassing', 0.9, ctrl.pos); if (first || seen) ui.toast(`You're inside <b>${esc(g.label)}</b> with no business being here${seen ? ', and they\'ve seen you' : ''}.`, 'bad', 6000); } }
-    if (!goods && propLib) { goods = new Goods(propLib, planet, s, store, world); goods.gone = b => fallen(bState(b)); goods.lost = (b, pr) => { const h = bHoles(b); return !!h && (h.flat || h.gone.some(i => { const N = h.S.nodes[i]; return N.solid && pr.x1 > N.box[0] - 0.7 && pr.x0 < N.box[3] + 0.7 && pr.z1 > N.box[2] - 0.7 && pr.z0 < N.box[5] + 0.7; })); }; root.add(goods.group); } goods?.update(clock.now(), ctrl.pos);
+    if (!goods && propLib) { goods = new Goods(propLib, planet, s, store, world); goods.gone = b => fallen(bState(b)); goods.lost = (b, pr) => { const h = bHoles(b); return !!h && (h.flat || h.fracture?.lostProp(pr) || h.gone.some(i => { const N = h.S.nodes[i]; return N.solid && pr.x1 > N.box[0] - 0.7 && pr.x0 < N.box[3] + 0.7 && pr.z1 > N.box[2] - 0.7 && pr.z0 < N.box[5] + 0.7; })); }; root.add(goods.group); } goods?.update(clock.now(), ctrl.pos);
     if (!inSpace) cityRooms.update(ctrl.pos);
     vesperStreets?.update(flight ? flight.pos : ctrl.pos, dt, solarHour(planet, clock.now()));
     if (!siteRooms && propLib) { siteRooms = new SiteInteriors(planet, homeS, world, outposts, propLib, store, k => cityView.kit(k)); root.add(siteRooms.group); } if (!inSpace) siteRooms?.update(ctrl.pos, clock.now()); setWindowGlow(1 - (sky.state.day ?? 1));
-    { const agl = flight ? ctrl.pos[1] - roughY(ctrl.pos[0], ctrl.pos[2]) : 0, v = flight ? flight.vel : ride?.vel, spd = v ? Math.hypot(v[0] || 0, v[2] || 0) : 0;
+    { const agl = flight || ctrl.where?.b?.plan?.work ? ctrl.pos[1] - roughY(ctrl.pos[0], ctrl.pos[2]) : 0, v = flight ? flight.vel : ride?.vel, spd = v ? Math.hypot(v[0] || 0, v[2] || 0) : 0;
       aloft = agl > 300; sea.rough = agl > 1500;
       towns.speed = spd;
       if (!inSpace) flora.update(ctrl.pos[0], ctrl.pos[2], agl, spd);
@@ -3993,7 +4401,8 @@ async function start(fresh) {
         }
       });
     }
-    weatherView.update(dt, wx, skyState, camera, origin, underRock || !!world.locate(...ctrl.pos)?.room && !(flight && !cockpitView));   // under a roof: no rain
+    const sheltered=underRock || !!world.locate(...ctrl.pos)?.room && !(flight && !cockpitView);
+    weatherView.update(dt, wx, skyState, camera, origin, sheltered);   // under a roof: no rain
     if(moorings){
       moorings.update(ctrl.pos,harbour.near);
       moorings.moveFreight(t,ctrl.pos);
@@ -4018,6 +4427,7 @@ async function start(fresh) {
     if (!paused) {
       const di = nearestDoor(), lad = nearLadder();
       const ua = forceHold === 0 && ctrl.mode === 'walk' && !lad ? usableAhead() : null;
+      const desk = deckDesk();
       const shopPrompt=shop.update(!ride&&!flight&&ctrl.mode==='walk'?world.locate(...ctrl.pos):null,clock.now(),cam,ctrl.pos,ua);
       if(goods)goods.group.visible=!shop.displaying;
       const nv = !ride && !ua && hotwire === 0 ? nearVehicle() : null;
@@ -4032,6 +4442,7 @@ async function start(fresh) {
       }else if(stop)ui.showPrompt('<kbd>E</kbd> Take metro '+stop.line.code+' to '+esc(stop.line.stops[1-stop.from].name));
       else if(atHelm())ui.showPrompt(marinePrompt());
       else if(berth)ui.showPrompt('<kbd>E</kbd> Board '+BOATS[berth.type].name);
+      else if(desk)ui.showPrompt('<kbd>E</kbd> '+esc(desk.action.label));
       else if(shopPrompt)ui.showPrompt(shopPrompt);
       else if(coastAccess()&&(ctrl.swimming||ctrl.pos[1]<moorings.water(ctrl.pos[0],ctrl.pos[2]).y+.6)&&!nv&&!ua&&!rpn)
         ui.showPrompt('<kbd>B</kbd> Launch Tern 8　<kbd>Shift + B</kbd> Launch Cormorant 12');
@@ -4089,8 +4500,17 @@ async function start(fresh) {
     waterTick -= dt; if (waterTick <= 0) { waterTick = 1.5; const [wx0, wz0] = ctrl.pos; let nearW = ctrl.pos[1] < planet.seaLevel + 90; for (const r of [150, 450, 900]) for (let k = 0; k < 8 && !nearW; k++) { const a = k * 0.785; if ((flight ? rawHeight : surfaceHeight)(planet, wx0 + Math.cos(a) * r, wz0 + Math.sin(a) * r) < planet.seaLevel + 1) nearW = true; } sea.waterNear = nearW; }
     // a fight on foot, as you see and hear it (ui/combathud.js, render/sound.js)
     { const line = fighting(), armed = heldRanged() && !flight && !ride && ctrl.mode === 'walk'; sound.listen(ctrl.pos, cam.yaw);
+      if (sound.ctx) worldAudio.update(dt,{
+        ctrl,wx,day:skyState.day,town:s,room:sheltered,cabin:inside || !!flight && cockpitView,
+        deck:!flight && (!!ringHere() || ctrl.where?.b?.type==='ship'),space:inSpace,
+        rail:railStep?.state==='Aboard' && !!railTrip,aboard:ride||flight||tankV||railTrip,
+        paused:paused||!!docking||!!ftl,walking:!flight&&!ride&&!dying&&!tankV&&!railTrip,
+        impact:footImpact,agents,crowd,watercraft:ride?.T.kind==='boat',
+        feet:avatar.object.visible?avatar.rig?.toe:null,origin,ships:shipList,
+        traffic:{road:traffic,city:cityTraffic,gone:trafficGone,ownShip:flight?.ship?.id}
+      });
       if (sound.ctx && !motor && (ride || flight || tankV)) motor=new Motor(sound.ctx,sound.out);
-      motor?.update(paused || docking || ftl ? null : motorState(ride,flight,flight ? cockpitView : inside,tankV));
+      motor?.update(paused || docking || ftl ? null : motorState(ride,flight,flight ? cockpitView : inside,tankV),sound.time);
       const barks = [], aboardB = line && aboardDread() ? strikeView.board.barks : null; if (line && (infantry.F || aboardB)) for (const b of aboardB || infantry.barks) { const M = b.M; if (Math.hypot(M.pos[0] - ctrl.pos[0], M.pos[2] - ctrl.pos[2]) > 70) continue; const v = new THREE.Vector3(...toRender(M.pos[0], M.pos[1] + 2.1, M.pos[2])).project(camera); if (v.z > 1 || Math.abs(v.x) > 1.1 || Math.abs(v.y) > 1.1) continue; barks.push({ x: (v.x + 1) / 2 * innerWidth, y: (1 - v.y) / 2 * innerHeight, text: b.text, side: M.side, life: 2.2 - b.t }); }
       const W = WEAPONS[player.weapon];
       const sc = scoped(); let pip = null;
@@ -4106,13 +4526,17 @@ async function start(fresh) {
       cameraImpulse *= Math.exp(-dt * 18);
     }
     if (fx.shake > 0.01) { const k = fx.shake * fx.shake * 0.28, T = performance.now() * 0.05; camera.position.x += Math.sin(T * 1.13) * k; camera.position.y += Math.sin(T * 1.71 + 1) * k; camera.position.z += Math.sin(T * 0.93 + 2) * k; }
-    if (!params.has('norefl') && !cloudW) sea.renderReflection(renderer, scene, camera, [ringView.group, fx.group, grass.group, weatherView.rain, crowd.group, vehView.group, rocks.group, faunaView.group, prints.group, flora.group].filter(Boolean));
-    renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = (shadowTick++ & 1) === 0 || !!ride || !!flight || ctrl.speed > 3 || !!ringHere();     // (in a ring everything's turning: a map a frame stale shakes everyone in it)     // (every other frame only while nothing near you is moving fast: at speed a stale map shakes the car's own shadows)
+    const deck = !flight && ctrl.where?.b?.plan?.work && fleet.find(q=>!q.off && q.ship.id===ctrl.where.b.key);
+    const enclosed = deck && enclosedDeck(camera,deck.decks,ctrl.where.b.plan.layout);
+    if (!enclosed && !params.has('norefl') && !cloudW) sea.renderReflection(renderer, scene, camera, [ringView.group, fx.group, grass.group, weatherView.rain, crowd.group, vehView.group, rocks.group, faunaView.group, prints.group, flora.group].filter(Boolean));
+    renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = (shadowTick++ & 1) === 0 || !!ride || !!flight || ctrl.speed > 4.5 || !!ringHere();     // (in a ring everything's turning: a map a frame stale shakes everyone in it)     // (every other frame only while nothing near you is moving fast: at speed a stale map shakes the car's own shadows)
     // If this machine can't keep up, draw fewer pixels rather than drop frames; go back up when it can
-    { const nowR = performance.now(); rezN++; if (!rezT) rezT = nowR; if (nowR - rezT > 1200) { const fps = rezN * 1000 / (nowR - rezT); rezT = nowR; rezN = 0; const top = Math.min(devicePixelRatio, 2), floor = params.has('auto') ? Math.min(1, top) : Math.max(0.75, top * 0.5);
+    { const nowR = performance.now(); rezN++; if (!rezT) rezT = nowR; if (nowR - rezT > 1200) { const fps = rezN * 1000 / (nowR - rezT); rezT = nowR; rezN = 0; const top = pixelLimit(), floor = Math.min(top, params.has('auto') ? 1 : Math.max(0.75, top * 0.5));
       // (a quick step down when it's slow, a slow one back up when there's room; a level that proved too much isn't tried again for a minute, so it doesn't hunt)
       if ((document.hasFocus?.() !== false || params.has('auto')) && !paused) { let want = resolution; if (fps > 58) { if (++rezUp >= 4) { rezUp = 0; if (resolution + 0.1 < rezCap || nowR > rezCapT) want = resolution + 0.1; } } else rezUp = 0;
-        if (fps < 30) want = resolution * 0.8; else if (fps < 47) want = resolution - 0.1; if (want < resolution) { rezCap = resolution; rezCapT = nowR + 60000; }
+        if (fps < 30) want = resolution * 0.8; else if (fps < 47) want = resolution - 0.1;
+        else if (fps < 54 && resolution > 1) want = Math.max(1, resolution - 0.1);
+        if (want < resolution) { rezCap = resolution; rezCapT = nowR + 60000; }
         want = Math.max(floor, Math.min(top, want)); if (Math.abs(want - resolution) > 0.01) { resolution = want; renderer.setPixelRatio(resolution); } } } }
     if (ftl && !ftl.over) {      // in FTL: the tunnel, not the world; coming out, the world goes on being built behind it until it's there to be seen
       if (paused && !cloudW && !inSpace) terrain.update(ctrl.pos[0], ctrl.pos[2], 8, flight ? ctrl.pos[1] - roughY(ctrl.pos[0], ctrl.pos[2]) : 0, 0, 0);
@@ -4132,7 +4556,12 @@ async function start(fresh) {
       }
       const ownWreck=inside && ride && wreckView.items.get(ride.v.id)?.obj;
       if(ownWreck)ownWreck.visible=false;
-      finish.render(scene,camera,sky.state.day ?? 1,exterior);
+      if (enclosed) {
+        renderInside(()=>finish.render(scene,camera,sky.state.day ?? 1,0),root,
+          [cityView.group,cityTraffic.group,cityTraffic.points,ringView.group,ringHouses.group,vesperStreets?.group,
+           ...fleet.map(q=>q.mesh),town.group,rocks.group,flora.group,grass.group,sea,vehView.group,faunaView.group,
+           outposts.group,tenderLoads.group,rivers.group],sky);
+      } else finish.render(scene,camera,sky.state.day ?? 1,exterior);
       if(ownWreck)ownWreck.visible=true;
       // out of it: the streaks slow and shorten to points among the stars, and then the world's there in front of you, all at once
       if (ftl) { const O = ftlOut; O.out += dt; ftl.render(dt);
@@ -4142,17 +4571,15 @@ async function start(fresh) {
       if (flight && !docking && !paused && !ftl) hud.draw(flight, myCraft, war, camera, toRender, aimDir, dt); else hud.hide(); }
   }
   ftlPumpOff = true; requestAnimationFrame(safeFrame);
-  window.ORBIS = { get metroTrip(){return railTrip;},townLife,workingWater,moorings,boatView,get driverView(){return driver.active(ride||tankV) && !scoped()}, finish, infantryView, get shipsNow() { return ships; }, fleet, fleetClock, aboardOf, voyDests, placed, lighters: () => tenders, berthOf: (m, d = 0) => berthAt(U, m, fleetClock.now() + d), toRender, fromRender, probe, damageBuildings, strikeBuilding, bState, bHoles, ringStructs, ringHouses, vesperStreets, b2w, rebuilding: false, rebuildN: 0, wreckAt: (model, x, z, yaw = 0.4) => { const hk = hulkOf({ ...restPose(model, x, z, yaw, landY, 0.5), t: clock.now() }); hulks.push(hk); return hk; }, get tiltIn() { return tiltIn; }, hulks, shipDamage, shipView, shipDamageState: id => shipDamage.state(id), takeOffForTest: id => takeOff(allShips(clock.now()).find(x => x.id === id)), get terrain() { return terrain; }, vesperStreets, thrustView, crowd, dockTarget, startDock, getDocking: () => docking, capitalView, ringView, vesperB, vesperLift, ringStructs, ringHere, ringStop, meridianLift, get fleet() { return fleet; }, globeView, crossCut, roadView, towns, homeTown, get currentTown() { return currentTown; }, homeS, homeCtx, enterTown, riverFeed, camera, Flight, setFlightForTest: f => { flight = f; }, setRideForTest: r => { ride = r; ctrl.mode = 'ride'; }, vehView, shipView, rocks, prints, flora, wrecks, wreckView, fx, trafficGone, crashRec, get fauna() { return { clear: () => fauna.clear(), spawnTest: (...a) => fauna.spawnTest(...a), sim: fauna, view: faunaView }; }, peopleNearTest: (...a) => peopleNear(...a), get avatar() { return avatar; }, sites: () => siteRooms, get ladders() { return ladders; }, store, planet, get s() { return s; }, ctrl, cam, clock, world, get town() { return town; }, get doorView() { return doorView; }, scene, renderer, ready: false, save, get pop() { return pop; }, get residents() { return residents; }, crowd, getAgents: () => agents, get ctx() { return ctx; }, get polity() { return polity; }, showWork, getPursuit: () => pursuit, startPursuit, cell: holdingCell(planet, s, polity), ui, get propView() { return propView; }, use: { usableAhead, useThing, statusOf, labelOf }, showInventory, getRide: () => ride, getVehicles: () => vehicles, getFlight: () => flight, war, getRaid: () => raid, raidTick, startRaid: () => raidTick(clock.now(), true), fleetWar, front, deploy: () => deployFlow(), deployFoot: () => deployFlow(true), infantry, combat: { aim: v => { aimHeld = v; }, fire: v => { trigger = v; }, throwGrenade: () => throwGrenade(), launcher: () => fireLauncher(), board: () => tankToggle(), get tank() { return tankV; }, get scoped() { return scoped(); }, crouch: v => { crouched = v; }, get state() { return { crouchK, shield, nades, rockets, aimK, bloom, hp: player.hp, zoom: zoomNow(), breath }; } }, armor, holo: () => holoFlow(), ftlJump: to => ftlJump(to), get inSpace() { return inSpace; }, endDeployment: () => endDeployment(), gangs: () => gangsOf(planet, s, pop), townSociety: () => townSociety(planet, s), weatherView, attack, getBodies: () => bodies, cityView, cityTraffic, liftNear, outposts, getMayhem: () => mayhem, takeCar, getRide2: () => ride,  getCityRooms: () => cityRooms, city: getCity(planet), cityPlace, hurtPlayer, setCockpitView: v => { cockpitView = v; }, getShips: () => ships, syncShips, memorials, syncStones, people: { acting, get brawl() { return brawl; }, get scrap() { return scrap; }, brawlNow() { nextBrawl = 0; } }, get proned() { return proned; }, setProne: v => { proned = v; }, bodyContact, planetWar, hulks, get strikeView() { return strikeView; }, get sortie() { return sortie; }, warTable, warZones, warMove, dreadBegin, dreadEnd, camp, get run() { return run; }, skyBegin, sortieEnd, get groundRun() { return groundRun; }, get battle() { return battle; }, groundBegin, groundEnd, get myCraft() { return myCraft; } };
+  window.ORBIS = { sound, fieldTools, get metroTrip(){return railTrip;},townLife,workingWater,moorings,boatView,get driverView(){return driver.active(ride||tankV) && !scoped()}, finish, infantryView, get shipsNow() { return ships; }, fleet, fleetClock, aboardOf, voyDests, placed, lighters: () => tenders, berthOf: (m, d = 0) => berthAt(U, m, fleetClock.now() + d), toRender, fromRender, probe, damageBuildings, strikeBuilding, bState, bHoles, ringStructs, ringHouses, vesperStreets, b2w, rebuilding: false, rebuildN: 0, wreckAt: (model, x, z, yaw = 0.4) => { const hk = hulkOf({ ...restPose(model, x, z, yaw, landY, 0.5), t: clock.now() }); hulks.push(hk); return hk; }, get tiltIn() { return tiltIn; }, hulks, shipDamage, shipView, shipDamageState: id => shipDamage.state(id), takeOffForTest: id => takeOff(allShips(clock.now()).find(x => x.id === id)), get terrain() { return terrain; }, vesperStreets, thrustView, crowd, dockTarget, startDock, getDocking: () => docking, capitalView, ringView, vesperB, vesperLift, ringStructs, ringHere, ringStop, meridianLift, get fleet() { return fleet; }, globeView, crossCut, roadView, towns, homeTown, get currentTown() { return currentTown; }, homeS, homeCtx, enterTown, riverFeed, camera, Flight, setFlightForTest: f => { flight = f; }, setRideForTest: r => { ride = r; ctrl.mode = 'ride'; }, vehView, shipView, rocks, prints, flora, wrecks, wreckView, fx, trafficGone, crashRec, get fauna() { return { clear: () => fauna.clear(), spawnTest: (...a) => fauna.spawnTest(...a), sim: fauna, view: faunaView }; }, peopleNearTest: (...a) => peopleNear(...a), get avatar() { return avatar; }, sites: () => siteRooms, get ladders() { return ladders; }, store, planet, get s() { return s; }, ctrl, cam, clock, world, get town() { return town; }, get doorView() { return doorView; }, scene, renderer, ready: false, save, get pop() { return pop; }, get residents() { return residents; }, crowd, getAgents: () => agents, get ctx() { return ctx; }, get polity() { return polity; }, showWork, getPursuit: () => pursuit, startPursuit, cell: holdingCell(planet, s, polity), ui, get propView() { return propView; }, use: { usableAhead, useThing, statusOf, labelOf }, showInventory, getRide: () => ride, getVehicles: () => vehicles, getFlight: () => flight, war, getRaid: () => raid, raidTick, startRaid: () => raidTick(clock.now(), true), fleetWar, front, deploy: () => deployFlow(), deployFoot: () => deployFlow(true), infantry, combat: { aim: v => { aimHeld = v; }, fire: v => { trigger = v; }, throwGrenade: () => throwGrenade(), launcher: () => fireLauncher(), board: () => tankToggle(), get tank() { return tankV; }, get scoped() { return scoped(); }, crouch: v => { crouched = v; }, get state() { return { crouchK, shield, nades, rockets, aimK, bloom, hp: player.hp, zoom: zoomNow(), breath }; } }, armor, holo: () => holoFlow(), ftlJump: to => ftlJump(to), get inSpace() { return inSpace; }, endDeployment: () => endDeployment(), gangs: () => gangsOf(planet, s, pop), townSociety: () => townSociety(planet, s), weatherView, attack, getBodies: () => bodies, cityView, cityTraffic, liftNear, outposts, getMayhem: () => mayhem, takeCar, getRide2: () => ride,  getCityRooms: () => cityRooms, city: getCity(planet), cityPlace, hurtPlayer, setCockpitView: v => { cockpitView = v; }, getShips: () => ships, syncShips, memorials, syncStones, people: { acting, get brawl() { return brawl; }, get scrap() { return scrap; }, brawlNow() { nextBrawl = 0; } }, get proned() { return proned; }, setProne: v => { proned = v; }, bodyContact, planetWar, hulks, get strikeView() { return strikeView; }, get sortie() { return sortie; }, warTable, warZones, warMove, dreadBegin, dreadEnd, camp, get run() { return run; }, skyBegin, sortieEnd, get groundRun() { return groundRun; }, get battle() { return battle; }, groundBegin, groundEnd, get myCraft() { return myCraft; } };
   // let a few frames settle (shadows, env map) before declaring ready for screenshots
   if (params.get('auto') === 'arrive') arrival();
   warTune();
   if (liveWar) { const nat = myNation(), Fs = nat ? frontsOf(planet, nat) : []; front.pin = Fs.find(onLand) || Fs[0] || null; }      // (the war's going on from the first: the battle on a front of ours is fought wherever you are)
-  if (!awayDue) setTimeout(() => { window.ORBIS.ready = true; document.title = 'READY'; }, 1500);
-  // while you read what happened while you were away the world is already up and drawing behind it, so "Carry on" puts you straight in
-  if (awayDue) { await ui.away(report, planet); paused = false; if (bootHold) bootHold.until = performance.now() + 12000; setTimeout(() => { window.ORBIS.ready = true; document.title = 'READY'; }, 1500); }
+  setTimeout(() => { window.ORBIS.ready = true; document.title = 'READY'; }, 1500);
   // whatever you're doing, what you're fitted out with is on you (game/service.js): in a life it's in your pack, not in your hands
   { const F = fitted(kitOf(store.meta, player.inventory)); let got = false; for (const id of F.weapons) if (!inventoryOf(player).some(q => q.id === id)) { giveItem(player, id); got = true; } if (got) store.touchPlayer(); }
-  if (AREA === 'war') setTimeout(() => warTable(), awayDue ? 300 : 1800); else if (AREA === 'sky') skyBegin(); else if (AREA === 'ground') groundBegin();
+  if (AREA === 'war') await warTable(true); else if (AREA === 'sky') skyBegin(); else if (AREA === 'ground') groundBegin();
 }
 
 function applyShot(kind, g) {

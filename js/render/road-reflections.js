@@ -40,7 +40,9 @@ export class RoadReflections {
     }
     if (!this.cam) {
       this.target = new T.WebGLCubeRenderTarget(128, { generateMipmaps: false, minFilter: T.LinearFilter });
-      this.cam = new T.CubeCamera(0.48, 60000, this.target);
+      // This probe adds nearby detail to the existing sky reflection. At
+      // 128 pixels per face even a car is only a pixel wide at this range.
+      this.cam = new T.CubeCamera(0.48, 240, this.target);
       this.cam.coordinateSystem = renderer.coordinateSystem;
       this.cam.updateCoordinateSystem();
       streetProbe.value = this.target.texture;

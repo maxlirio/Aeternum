@@ -17,6 +17,21 @@ const RINGS = Math.ceil((MAX_LINK + 1400) / REGION), CELL = 48, PAD = 900;
 const memo = new WeakMap();
 const stateOf = planet => { let S = memo.get(planet); if (!S) memo.set(planet, S = { near: new Map(), plan: new Map(), rough: new Map(), cells: new Map(), links: new Map() }); return S; };
 
+// Each terrain worker has a separate copy of the route planner. Only its
+// neighbourhood is hot. A missing entry can be rebuilt from the world seed.
+function remember(map, key, value, limit) {
+  map.set(key, value);
+  if (map.size > limit) map.delete(map.keys().next().value);
+}
+function rememberLink(S, id, link) {
+  if (S.links.size >= 512) {
+    const first = S.links.keys().next().value, old = S.links.get(first);
+    if (old) for (const [cell, routes] of S.cells) if (routes.includes(old)) S.cells.delete(cell);
+    S.links.delete(first);
+  }
+  S.links.set(id, link);
+}
+
 // Towns within reach of a town.
 function nearTowns(planet, A) {
   const S = stateOf(planet); if (S.near.has(A.key)) return S.near.get(A.key);
@@ -25,7 +40,7 @@ function nearTowns(planet, A) {
     const q = getSettlement(planet, A.rx + a, A.rz + b); if (!q || q === A) continue;
     const d = Math.hypot(q.cx - A.cx, q.cz - A.cz); if (d <= MAX_LINK) out.push([d, q]);
   }
-  out.sort((p, q) => p[0] - q[0]); S.near.set(A.key, out); return out;
+  out.sort((p, q) => p[0] - q[0]); remember(S.near, A.key, out, 160); return out;
 }
 const tipsOf = (planet, s) => outRoutes(planet, s).map((r, i) => ({ s, i, r, x: r.pts.at(-1)[0], z: r.pts.at(-1)[1], h: r.h.at(-1) }));
 const closest = (T, U) => { let best = null, bd = Infinity; for (const a of T) for (const b of U) { const d = Math.hypot(a.x - b.x, a.z - b.z); if (d < bd) { bd = d; best = [a, b]; } } return best; };
@@ -45,7 +60,7 @@ function planOf(planet, A) {
     let best = null, bd = Infinity; for (const [, B] of near) for (const u of tipsOf(planet, B)) { if (pairs.some(p => p[1].s === B)) continue; const d = Math.hypot(t.x - u.x, t.z - u.z); if (d < bd) { bd = d; best = u; } }
     if (best) own.push([t, best]);
   }
-  const P = { own, rng: pairs }; S.plan.set(A.key, P); return P;
+  const P = { own, rng: pairs }; remember(S.plan, A.key, P, 160); return P;
 }
 // Every join a town has, its own and the ones others have made to it, without repeats.
 export function joinsOf(planet, A) {
@@ -59,7 +74,7 @@ export function joinsOf(planet, A) {
 // Where a road goes and how high, from one tip to another, on its own: or null if the land won't have it.
 function roughOf(planet, [id, a, b]) {
   const S = stateOf(planet); if (S.rough.has(id)) return S.rough.get(id);
-  const D = routeLink(planet, a, b); if (D) indexRoute(Object.assign(D, { id })); S.rough.set(id, D); return D;
+  const D = routeLink(planet, a, b); if (D) indexRoute(Object.assign(D, { id })); remember(S.rough, id, D, 256); return D;
 }
 function routeLink(planet, a, b) {
   const sea = planet.seaLevel, c = getCity(planet);
@@ -152,7 +167,7 @@ function linkOf(planet, j) {
   const [id, a, b] = j, S = stateOf(planet); if (S.links.has(id)) return S.links.get(id);
   const D0 = roughOf(planet, j); let r = null;
   if (D0) { const D = settle(planet, id, a, b, D0), R = { pts: D.pts, h: D.h, lead: 0 }; addBridges(planet, R); D.bridges = R.bridges; D.h = R.h; if (!D.bridges.some(B => B.i1 - B.i0 > 40)) r = finish(planet, id, a, b, D); }
-  S.links.set(id, r); return r;
+  rememberLink(S, id, r); return r;
 }
 export const linksOfTown = (planet, A) => joinsOf(planet, A).map(j => linkOf(planet, j)).filter(Boolean);
 // Every road linking towns that have been worked out so far (for drawing and traffic).
@@ -172,7 +187,7 @@ export function linksAt(planet, x, z) {
       const r = linkOf(planet, j); if (r && r.x1 >= x0 && r.x0 <= x1 && r.z1 >= z0 && r.z0 <= z1 && !list.includes(r)) list.push(r);
     }
   }
-  S.cells.set(k, list); return list;
+  remember(S.cells, k, list, 384); return list;
 }
 const NONE = [];
 
@@ -190,7 +205,7 @@ export function adoptLinks(planet, list, rx, rz, reach = 2) {
   const S = stateOf(planet);
   const known = new Map();
   for (let a = -reach; a <= reach; a++) for (let b = -reach; b <= reach; b++) { const s = getSettlement(planet, rx + a, rz + b); if (s) for (const j of joinsOf(planet, s)) known.set(j[0], j); }
-  for (const [id, D] of list) { if (S.links.has(id)) continue; const j = known.get(id); if (j) S.links.set(id, D ? finish(planet, id, j[1], j[2], D) : null); }
+  for (const [id, D] of list) { if (S.links.has(id)) continue; const j = known.get(id); if (j) rememberLink(S, id, D ? finish(planet, id, j[1], j[2], D) : null); }
 }
 export const regionsDone = (planet, rx, rz) => stateOf(planet).cells.has(rx * 100003 + rz);
 export const linkReach = RINGS;

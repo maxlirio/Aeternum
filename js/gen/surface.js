@@ -69,7 +69,10 @@ export function surfaceAt(planet, x, z, far = false, step = 0) {
 // A bowl with a raised, broken rim; the ground thrown out round it.
 export function craterAt(planet, x, z) {
   let d = 0;
-  for (const C of planet.craters) { const r = Math.hypot(x - C.x, z - C.z) / C.r; if (r >= 1.6) continue; const v = r < 1 ? C.d * (1 - r * r) - C.d * 0.18 * r ** 4 : -C.d * 0.18 * ((1.6 - r) / 0.6) ** 2; if (Math.abs(v) > Math.abs(d)) d = v; }
+  for (const C of planet.craters) {
+    const dx = x - C.x, dz = z - C.z;
+    if (Math.abs(dx) > 1.6 * C.r || Math.abs(dz) > 1.6 * C.r) continue;
+    const r = Math.hypot(dx, dz) / C.r; if (r >= 1.6) continue; const v = r < 1 ? C.d * (1 - r * r) - C.d * 0.18 * r ** 4 : -C.d * 0.18 * ((1.6 - r) / 0.6) ** 2; if (Math.abs(v) > Math.abs(d)) d = v; }
   return d;
 }
 

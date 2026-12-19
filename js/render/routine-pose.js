@@ -73,14 +73,22 @@ export function workingPose(actor) {
     carton.add(o);
   }
   const fingers = sides.flatMap((s) => s.fingers.flat().map((n) => [n, n.quaternion.clone()]));
+  // Restore only the pose that the previous task overrode. The mixer can
+  // skip unchanged tracks, including a fist held closed throughout a bout.
+  let restoreFingers = false;
   const reset = () => {
     for (const [m, v] of gear) m.visible = v;
     cup.visible = carton.visible = false;
-    for (const [b, rot] of fingers) b.quaternion.copy(rot);
+    if (restoreFingers) {
+      for (const [b, rot] of fingers) b.quaternion.copy(rot);
+      restoreFingers = false;
+    }
   };
   const apply = (a) => {
     const kind = a.task;
     if (!kind || a.clip || a.duel || a.dialogue || a.activity === 'running from gunfire') return;
+    for (const [b, rot] of fingers) rot.copy(b.quaternion);
+    restoreFingers = true;
     for (const [m, v] of gear)
       m.visible = v && (kind === 'passenger' || (!m.name.startsWith('Pack') && kind !== 'bed'));
     const t = a.elapsed || 0,
@@ -136,8 +144,8 @@ export function workingPose(actor) {
       }
       return;
     }
-    if (kind === 'typing') {
-      const sit = smooth(Math.min(t, a.remaining), 0, 1.17),
+    if (kind === 'seated' || kind === 'typing') {
+      const sit = a.deckRole ? 1 : smooth(Math.min(t, a.remaining), 0, 1.17),
         scan = smooth(Math.sin(time * 0.98), 0.66, 0.98);
       actor.rotation.x = sit * (0.115 - 0.068 * scan + 0.022 * Math.sin(1.83 * time));
       shift(pt(0, 0.973 - 0.383 * sit, 0.021 * sit));
@@ -146,6 +154,11 @@ export function workingPose(actor) {
       for (const limb of sides) {
         const s = limb.s;
         legs(limb, s * 0.126, 0.123, 0.062 + (0.346 + s * 0.032) * sit, 0.67, 0.86);
+        if (kind === 'seated') {
+          arm(limb,pt(s*.17,.725,.293+.045*Math.sin(time+s)));
+          aim(limb.arm[2],limb.knuckle,vec(-s*.13,-.34,1));
+          continue;
+        }
         const tap = time * 13.3 + s * 1.68;
         const active = 1 - scan * 0.83;
         const wrist = pt(
@@ -160,6 +173,45 @@ export function workingPose(actor) {
           aim(f[0], f[1], vec(0.03 * s, -0.19 - key * 0.52, 1));
           aim(f[1], f[2], vec(0.05 * s, -0.63 - key * 0.63, 1));
         }
+      }
+      return;
+    }
+    if (a.deckRole) {
+      if (kind === 'round' && a.moving) return;
+      const beat = Math.sin(time*1.19), scan = smooth(beat,.18,.93);
+      head.rotateY(.24*Math.sin(time*.83));
+      if (kind === 'watch' || kind === 'round') {
+        head.rotateY(.47*beat);
+        chest.rotateY(.2*beat);
+        return;
+      }
+      if (kind === 'transfer') {
+        const {grip,reach,high}=a.grip;
+        if(!grip)return;
+        actor.rotation.x=.14*grip+.11*grip*smooth(reach,.42,.57);
+        head.rotateX(.17*grip);
+        for(const limb of sides){
+          const goal=pt(limb.s*.232,high+.015,reach-.044);
+          arm(limb,world(limb.arm[2]).lerp(goal,grip));
+          grasp(limb);
+        }
+        return;
+      }
+      if (kind === 'marshal') {
+        for(const limb of sides)arm(limb,pt(limb.s*(.51+.18*beat),1.59+.32*beat,.235),true);
+        return;
+      }
+      const desk=kind==='panel'||kind==='receive', garden=kind==='tend';
+      const reach=kind==='inspect'?.273:kind==='maintain'?.54:.433;
+      actor.rotation.x=(garden?.24:.112)+.046*beat;
+      head.rotateX(.193-.15*scan);
+      chest.rotateY(.064*Math.sin(time*2.32));
+      for(const limb of sides) {
+        const s=limb.s, tap=Math.sin(time*4.12+s*1.64), high=desk&&s===1?scan:0;
+        const y=(garden?1.19:kind==='maintain'?1.25:1.07)+.33*high+.047*tap;
+        const z=reach+.043*Math.sin(time*2.36+s)+.063*high;
+        arm(limb,pt(s*.149+.055*tap,y,z));
+        aim(limb.arm[2],limb.knuckle,vec(-s*.32,high*.22-.25,1));
       }
       return;
     }

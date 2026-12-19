@@ -6,6 +6,9 @@ export class Voices {
   constructor(sound) {
     this.sound=sound;
     this.audio=new Audio();
+    const update=()=>sound.speaking(!!this.native?.started ||
+      (!this.audio.paused && !this.audio.ended && !this.audio.error && !this.ambient));
+    for(const event of ['playing','ended','pause','error'])this.audio.addEventListener(event,update);
     this.last=new Map();
     this.quietUntil=0;
     this.nextWarning=0;
@@ -24,11 +27,34 @@ export class Voices {
     }
     return this.audio.paused || this.audio.ended ? null : articulation(this.file,this.audio.currentTime);
   }
-  play(person,key,volume=.85) {
+  // Keep the media element as the lip-sync clock. Direct conversation
+  // stays centered. Overheard speech follows the speaker and nearby walls.
+  position(p){
+    const s=this.sound;
+    if(!s.ok() || s.offline || this.unavailable)return;
+    if(!this.pan){
+      try {
+        const filter=s.ctx.createBiquadFilter(),pan=s.ctx.createStereoPanner();
+        filter.type='lowpass';
+        filter.Q.value=-2;
+        const source=s.ctx.createMediaElementSource(this.audio);
+        source.connect(filter).connect(pan).connect(s.master);
+        this.pan=pan.pan;
+        this.cutoff=filter.frequency;
+      }catch{this.unavailable=true;return;}
+    }
+    const loc=p?s.place(p):{pan:0,d:0};
+    const blocked=p && loc.d>2 && s.obstructed?.([p[0],p[1]+1.32,p[2]],loc.d);
+    this.pan.setTargetAtTime(loc.pan*.78,s.time,.055);
+    this.cutoff.setTargetAtTime(blocked?1020:17800/(1+loc.d*.09),s.time,.055);
+    this.nextPosition=s.time+.16;
+  }
+  play(person,key,volume=.85,p=null) {
     this.ambient=null;
     const file = lines[key] ? voiceOf(person)+'-'+key+'.mp3' :
       (genderOf(person)==='man' ? 'Male-' : 'Female-') + key+'.ogg';
     this.audio.pause();
+    this.position(p);
     this.file=file;
     this.speaker=person.id;
     this.audio.src=new URL('../../assets/voices/'+file,import.meta.url).href;
@@ -54,17 +80,18 @@ export class Voices {
     line.rate=.98; line.volume=.83;
     this.speaker=person.id;
     const state=this.native={beat:0,word:text,started:false};
-    line.onstart=()=>{ state.started=true; state.beat=performance.now(); };
+    line.onstart=()=>{ if(this.native!==state)return; this.sound.speaking(true); state.started=true; state.beat=performance.now(); };
     line.onboundary=e=>{
       state.beat=performance.now();
       state.word=text.slice(e.charIndex).split(/\s/)[0];
     };
-    line.onend=line.onerror=()=>{if(this.native===state)this.native=null;};
+    line.onend=line.onerror=()=>{if(this.native===state){this.native=null;this.sound.speaking(false);}};
     window.speechSynthesis.speak(line);
   }
   stop() {
     this.native=null;
     this.speaker=null;
+    this.sound.speaking(false);
     this.audio.pause();
     window.speechSynthesis?.cancel();
     this.reply=null;
@@ -79,12 +106,15 @@ export class Voices {
         const x=a.pos[0]-ear[0],z=a.pos[2]-ear[2];
         return Math.abs(x*fz-z*fx)<ride.T.W/2+1.3 && x*fx+z*fz>1;
       });
-      if (hazard) { this.play(hazard.person,'look_out',.48); this.nextWarning=t+8; }
+      if (hazard) { this.play(hazard.person,'look_out',.48,hazard.pos); this.nextWarning=t+8; }
     }
     if (this.ambient && !this.audio.paused) {
       const current=pairs.flat().find(a=>a.id===this.ambient);
       if (ride || !current || range(current)>9) { this.audio.pause(); this.ambient=null; }
-      else this.audio.volume=.7*Math.min(1,(9-range(current))/5);
+      else {
+        this.audio.volume=.7*Math.min(1,(9-range(current))/5);
+        if(this.sound.time>=this.nextPosition)this.position(current.pos);
+      }
     }
     if (ride) { this.reply=null; return; }
     if (this.reply) {
@@ -96,7 +126,7 @@ export class Voices {
         this.reply.at ??= t+.23;
         if(t<this.reply.at) return;
         this.reply=null;
-        this.play(b.person,key,.65); this.ambient=b.id; caption(b,lines[key]);
+        this.play(b.person,key,.65,b.pos); this.ambient=b.id; caption(b,lines[key]);
       }
     }
     if (t<this.quietUntil || !this.audio.paused || window.speechSynthesis?.speaking) return;
@@ -106,7 +136,7 @@ export class Voices {
       const topic=news();
       const [key,answer]=overheard(a.id,topic!==this.lastTopic?topic:null,this.chatCount++);
       this.lastTopic=key;
-      this.play(a.person,key,.67); this.ambient=a.id; caption(a,lines[key]);
+      this.play(a.person,key,.67,a.pos); this.ambient=a.id; caption(a,lines[key]);
       this.reply={id:b.id,until:t+9,key:answer};
       this.quietUntil=t+17; this.last.set(a.id,t+180);
       break;

@@ -10,6 +10,7 @@ import { moisture } from '../gen/terrain.js';
 import { workedGround, workedNear } from '../gen/outposts.js';
 import { landTraits } from '../gen/land.js';
 
+const EMPTY = new Float32Array(0);
 const PATCH = 10, NEAR = 20, FAR = 60;           // m; dense blades out to NEAR, a coarser ring to FAR
 const SEG = 4;                                   // segments per near blade
 const DENS_NEAR = 90, DENS_FAR = 12;              // blades per m² at full lushness
@@ -107,22 +108,29 @@ export class GrassField {
     geo.instanceCount = 0;
     const mesh = new THREE.Mesh(geo, this.mat); mesh.frustumCulled = false; mesh.receiveShadow = true;
     this.group.add(mesh);
-    return { geo, cap, mesh, slot };
+    mesh.visible = false;
+    return { geo, cap, mesh, slot, spans: new Map() };
   }
   // one patch's blades for one ring: Float32Array [x, y, z, facing, h, w, lean, phase, r, g, b] per blade
   patch(pi, pj, far) {
     const key = pi + ',' + pj + (far ? 'f' : 'n');
     if (this.patches.has(key)) return this.patches.get(key);
-    const P = this.planet, x0 = pi * PATCH, z0 = pj * PATCH, hs = [], ls = [], os = [], rs = [], gs = [];
+    const P = this.planet, x0 = pi * PATCH, z0 = pj * PATCH, hs = [], ls = [], os = [], rs = [];
     for (let b = 0; b <= G; b++) for (let a = 0; a <= G; a++) {
       const x = x0 + a * PATCH / G, z = z0 + b * PATCH / G, s = surfaceAt(P, x, z);
-      const e = 1.2, sx = surfaceAt(P, x + e, z).h - s.h, sz = surfaceAt(P, x, z + e).h - s.h, ny = e / Math.hypot(sx, e, sz);
       hs.push(s.h);
       const ok = s.town < 0.01 && s.road < 0.01 && s.h > P.seaLevel - 0.5 && s.h < P.climate.treeline + 120 && !cleared(P, x, z);
-      rs.push(ok ? Math.max(0, 1 - Math.abs(s.h - (P.seaLevel + 0.25)) / 0.9) : 0);                 // reeds: in the margin of the water
-      ls.push(ok && !(s.wet > 0.12) && s.h > P.seaLevel + 0.6 ? 0.25 + 0.75 * Math.max(0, Math.min(1, (moisture(P, x, z) - 0.12) / 0.6)) : 0);      // 0: no grass; else lushness (dry ground still has dry grass)
-      const Lr = ok ? landTraits(P, x, z).grass : 0, Lg = Lr < 0.04 ? 0 : Lr; gs.push(Lg);
-      os.push(ok ? Math.max(0, Math.min(1, (ny - 0.8) / 0.12)) * Math.min(1, Lg * 1.4) : 0);                                 // too steep thins it out
+      if (!ok) { rs.push(0); ls.push(0); os.push(0); continue; }
+      const e = 1.2, sx = surfaceAt(P, x + e, z).h - s.h, sz = surfaceAt(P, x, z + e).h - s.h, ny = e / Math.hypot(sx, e, sz);
+      rs.push(Math.max(0, 1 - Math.abs(s.h - (P.seaLevel + 0.25)) / 0.9));                 // reeds: in the margin of the water
+      ls.push(!(s.wet > 0.12) && s.h > P.seaLevel + 0.6 ? 0.25 + 0.75 * Math.max(0, Math.min(1, (moisture(P, x, z) - 0.12) / 0.6)) : 0);      // 0: no grass; else lushness (dry ground still has dry grass)
+      const Lr = landTraits(P, x, z).grass, Lg = Lr < 0.04 ? 0 : Lr;
+      os.push(Math.max(0, Math.min(1, (ny - 0.8) / 0.12)) * Math.min(1, Lg * 1.4));                                 // too steep thins it out
+    }
+    // Interpolation cannot create grass if the entire grid is bare. Keep
+    // a shared sentinel for roads, buildings, water and bare cliffs.
+    if (!rs.some(r => r > .25) && (!ls.some(l => l > .01) || !os.some(o => o > 0))) {
+      return this.remember(key, EMPTY);
     }
     const at = (arr, u, v) => { const fu = u * G, fv = v * G, a = Math.min(G - 1, Math.floor(fu)), b = Math.min(G - 1, Math.floor(fv)), du = fu - a, dv = fv - b, k = b * (G + 1) + a;
       return arr[k] * (1 - du) * (1 - dv) + arr[k + 1] * du * (1 - dv) + arr[k + G + 1] * (1 - du) * dv + arr[k + G + 2] * du * dv; };
@@ -149,7 +157,10 @@ export class GrassField {
         ...sat([this.green[0] * (1 - dry) + this.dry[0] * dry, this.green[1] * (1 - dry) + this.dry[1] * dry, this.green[2] * (1 - dry) + this.dry[2] * dry], 1.35).map(c => c * shade * 0.24)], k * 11);
       k++;
     }
-    const res = out.subarray(0, k * 11);
+    // A subarray still owns the entire backing store, even for a single blade.
+    return this.remember(key, !k ? EMPTY : k < n * .85 ? out.slice(0, k * 11) : out.subarray(0, k * 11));
+  }
+  remember(key, res) {
     this.patches.set(key, res);
     if (this.patches.size > 900) this.patches.delete(this.patches.keys().next().value);
     return res;
@@ -174,25 +185,55 @@ export class GrassField {
     need.sort((p, q) => p[3] - q[3]);
     const t0 = performance.now(); let missing = false;
     for (const [i, j, near] of need) {
-      if (!this.patches.has(i + ',' + j + (near ? 'n' : 'f'))) { if (performance.now() - t0 > 8) { missing = true; continue; } this.patch(i, j, !near); }
+      if (!this.patches.has(i + ',' + j + (near ? 'n' : 'f'))) { if (performance.now() - t0 > 3) { missing = true; break; } this.patch(i, j, !near); }
     }
-    // Each patch keeps a stretch of the buffers to itself for as long as it's wanted, so moving on writes (and sends to the card) only the patches
-    // that have just come into range, never the whole meadow again. A stretch let go has its blades shrunk to nothing until something else takes it.
+    // Store only real blades in the GPU draw. Empty slots previously cost
+    // the same vertex work as a full meadow, even on an entirely paved street.
+    // Preserve insertion order and compact survivors left in-place. Only the
+    // changed tail of each attribute has to be uploaded.
     const fill = (L, want, kind, keep = () => true) => {
-      const A = L.geo.attributes, pos = A.aPos.array, shp = A.aShape.array, col = A.aCol.array, S = L.slot, slots = L.slots ||= new Map(), free = L.free ||= Array.from({ length: Math.floor(L.cap / S) }, (_, i) => i).reverse();
-      const keys = new Set(want.map(([i, j]) => i + ',' + j));
-      for (const [k, sl] of slots) if (!keys.has(k)) { slots.delete(k); free.push(sl); free.sort((p, q) => q - p); shp.fill(0, sl * S * 4, (sl + 1) * S * 4); A.aShape.addUpdateRange(sl * S * 4, S * 4); A.aShape.needsUpdate = true; }
-      for (const [i, j] of want) { const k = i + ',' + j; if (slots.has(k)) continue; const arr = this.patches.get(k + kind); if (!arr || !free.length) continue;
-        const sl = free.pop(), n0 = sl * S; let n = n0; slots.set(k, sl);
-        for (let o = 0; o < arr.length && n < n0 + S; o += 11) {
+      const { geo, spans, cap, slot } = L;
+      const { aPos, aShape, aCol } = geo.attributes;
+      const pos = aPos.array, shp = aShape.array, col = aCol.array;
+      const keys = new Set(want.map(([i,j]) => i + ',' + j));
+      let n = 0, dirty = Infinity;
+      for (const [key, span] of spans) {
+        if (!keys.has(key)) { spans.delete(key); continue; }
+        const { start, count } = span;
+        if (start !== n) {
+          dirty = Math.min(dirty, n);
+          pos.copyWithin(n * 4, start * 4, (start + count) * 4);
+          shp.copyWithin(n * 4, start * 4, (start + count) * 4);
+          col.copyWithin(n * 3, start * 3, (start + count) * 3);
+          span.start = n;
+        }
+        n += count;
+      }
+      for (const key of keys) {
+        if (spans.has(key)) continue;
+        const arr = this.patches.get(key + kind);
+        if (!arr?.length || n >= cap) continue;
+        const start = n, end = Math.min(start + slot, cap);
+        for (let o = 0; o < arr.length && n < end; o += 11) {
           if (!keep(arr[o + 7])) continue;
           pos[n * 4] = arr[o]; pos[n * 4 + 1] = arr[o + 1]; pos[n * 4 + 2] = arr[o + 2]; pos[n * 4 + 3] = arr[o + 3];
           shp[n * 4] = arr[o + 4]; shp[n * 4 + 1] = arr[o + 5]; shp[n * 4 + 2] = arr[o + 6]; shp[n * 4 + 3] = arr[o + 7];
           col[n * 3] = arr[o + 8]; col[n * 3 + 1] = arr[o + 9]; col[n * 3 + 2] = arr[o + 10]; n++;
         }
-        shp.fill(0, n * 4, (n0 + S) * 4);
-        if (n > n0) { A.aPos.addUpdateRange(n0 * 4, (n - n0) * 4); A.aCol.addUpdateRange(n0 * 3, (n - n0) * 3); } A.aShape.addUpdateRange(n0 * 4, S * 4); A.aPos.needsUpdate = A.aShape.needsUpdate = A.aCol.needsUpdate = true; }
-      let top = -1; for (const sl of slots.values()) if (sl > top) top = sl; L.geo.instanceCount = (top + 1) * S;
+        if (n > start) {
+          dirty = Math.min(dirty, start);
+          spans.set(key, { start, count: n - start });
+        }
+      }
+      geo.instanceCount = n;
+      L.mesh.visible = n > 0;
+      if (dirty < n) for (const attr of [aPos, aShape, aCol]) {
+        // A hidden field may have pending writes from an earlier update.
+        const first = Math.min(dirty * attr.itemSize, attr.updateRanges[0]?.start ?? Infinity);
+        attr.clearUpdateRanges();
+        attr.addUpdateRange(first, n * attr.itemSize - first);
+        attr.needsUpdate = true;
+      }
     };
     const nearW = need.filter(q => q[2]), farW = need.filter(q => !q[2]);
     fill(this.layers[0], nearW, 'n', o => o < 2);

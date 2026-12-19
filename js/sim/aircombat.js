@@ -62,6 +62,9 @@ export class AirWar {
     this.world = world; this.planet = planet;
     this.craft = []; this.rounds = []; this.missiles = []; this.booms = []; this.events = []; this.ground = []; this.t = 0; this.nextId = 1;
   }
+  // Distant flights can use the planet's broad terrain without triggering
+  // on-demand generation of the ground scene below every aircraft.
+  spaceAt(p) { return this.airspace?.(p[0], p[2]) || this.world; }
   // add a combatant: model, side, where, heading, speed; pilot: 'ai' | 'player'
   spawn(model, side, pos, facing, speed = 0, pilot = 'ai', flight = null) {
     const f = flight || new Flight(this.world, this.planet, { model }, pos, facing); if (!flight) f.ai = true;
@@ -141,13 +144,25 @@ export class AirWar {
     } else want = norm([f.fwd[0], 0.05, f.fwd[2]]);
     // the ground is the first enemy: pull up when low or diving at it
     // the ground is the first enemy: look ahead along the flight path; pull up hard if it's coming
-    const floor = 220, look = [1, 2, 4, 7, 10].map(k => { const q = add(f.pos, f.vel, k); return q[1] - Math.max(this.lookY ? this.lookY(q[0], q[2]) : this.world.groundAt(q[0], q[2], q[1]).h, this.planet.seaLevel); });
-    const danger = alt < floor || alt + vs * 7 < floor * 0.7 || Math.min(...look) < 170;
+    const floor = 220;
+    let danger = alt < floor || alt + vs * 7 < floor * 0.7;
+    for (const k of [1, 2, 4, 7, 10]) {
+      if (danger) break;
+      const q = add(f.pos, f.vel, k);
+      const h = this.lookY ? this.lookY(q[0], q[2]) : this.world.groundAt(q[0], q[2], q[1]).h;
+      danger = q[1] - Math.max(h, this.planet.seaLevel) < 170;
+    }
     if (danger) want = norm([f.fwd[0] * 0.4, 1.5, f.fwd[2] * 0.4]);
     // towers: something solid along the flight path → turn for whichever side is clear, and climb
-    const solidAhead = k => { const q = add(f.pos, f.vel, k); return this.world.solidAt(q[0], q[1], q[2], 8); };
+    // Do not build roads, outposts and caves along every possible course.
+    // Check towers and ships at all heights, detailed terrain on low passes.
+    const blocked = q => {
+      const high = this.lookY && q[1] - this.lookY(q[0], q[2]) > 200;
+      return this.spaceAt(q).solidAt(q[0], q[1], q[2], 8, !high, high);
+    };
+    const solidAhead = k => blocked(add(f.pos, f.vel, k));
     if (!danger && f.pos[1] < 1300 && (solidAhead(1.5) || solidAhead(3) || solidAhead(5))) {
-      const side = s2 => { const d = add(f.fwd, f.left, s2 * 0.9), sp = len(f.vel) || 1; const q = add(f.pos, norm(d), sp * 3); return this.world.solidAt(q[0], q[1], q[2], 8); };
+      const side = s2 => { const d = add(f.fwd, f.left, s2 * 0.9), sp = len(f.vel) || 1; return blocked(add(f.pos, norm(d), sp * 3)); };
       const s2 = !side(1) ? 1 : !side(-1) ? -1 : 0;
       want = s2 ? norm(add(add(f.fwd, f.left, s2 * 1.6), [0, 0.5, 0])) : norm([f.fwd[0] * 0.3, 1.6, f.fwd[2] * 0.3]);
     }
@@ -162,7 +177,7 @@ export class AirWar {
     let roll = clamp(rollErr * 1.8, -1, 1);
     if (df > 0.995) roll = clamp(-f.roll * 1.5 * (du >= 0 ? 1 : 0) + rollErr, -1, 1);
     if (Math.abs(f.aoa) > 0.24 && !danger) pitch *= 0.3;                     // pull right to the edge of the stall, not over it
-    f.step(dt, { throttle: 1, pitch, roll, yaw: clamp(dr * 2, -1, 1) * 0.3, boost: !!c.target && len(sub(c.target.f.pos, f.pos)) > 2500 });
+    f.step(dt, { clearance: alt, throttle: 1, pitch, roll, yaw: clamp(dr * 2, -1, 1) * 0.3, boost: !!c.target && len(sub(c.target.f.pos, f.pos)) > 2500 });
   }
   // flares: each missile chasing this craft has a fair chance to go for the flare instead
   dropFlares(c) {
@@ -190,6 +205,7 @@ export class AirWar {
     for (const c of this.craft) {
       c.gunCool -= dt; c.mslCool -= dt; c.flareCool -= dt;
       if (c.fixed) { if (!c.alive) c.wreck = 99; continue; }      // (a weak point: it doesn't fly, and it doesn't fall)
+      if (this.airspace && c.pilot === 'ai' && c.f.ai) c.f.world = this.spaceAt(c.f.pos);
       if (!c.alive) {   // a wreck: no power, falls, burns
         c.wreck += dt; c.f.step(dt, { pitch: -0.3, roll: 0.6 });
         if (Math.random() < dt * 6) this.booms.push({ p: c.f.pos.slice(), t: 0, smoke: true });
@@ -210,7 +226,7 @@ export class AirWar {
         const seg = sub(r.p, p0), w = sub(c.f.pos, p0), t = clamp(dot(w, seg) / (dot(seg, seg) || 1), 0, 1), cl = add(p0, seg, t);
         if (len(sub(c.f.pos, cl)) < c.r) { this.hit(c, GUN_DMG, r.from, cl, norm(r.v)); r.life = 0; if (Math.random() < 0.3) this.booms.push({ p: cl, t: 0, spark: true }); break; }
       }
-      if (r.p[1] < this.world.groundAt(r.p[0], r.p[2], r.p[1] + 1).h) { r.life = 0; if (r.from && this.t - (r.from.gndT || 0) > 0.12 && this.ground.length < 200) { r.from.gndT = this.t; this.ground.push({ p: r.p.slice(), by: r.from }); } }      // (into the ground: what's standing there takes it — main.js drains this.ground)
+      if (r.p[1] < this.spaceAt(r.p).groundAt(r.p[0], r.p[2], r.p[1] + 1, true).h) { r.life = 0; if (r.from && this.t - (r.from.gndT || 0) > 0.12 && this.ground.length < 200) { r.from.gndT = this.t; this.ground.push({ p: r.p.slice(), by: r.from }); } }      // (into the ground: what's standing there takes it — main.js drains this.ground)
     }
     this.rounds = this.rounds.filter(r => r.life > 0);
     // missiles: proportional navigation, proximity fuse
@@ -229,7 +245,7 @@ export class AirWar {
       m.v = norm(m.v).map(x => x * sp);
       m.p = add(m.p, m.v, dt);
       m.trail.push(m.p.slice()); if (m.trail.length > 40) m.trail.shift();
-      if (m.p[1] < this.world.groundAt(m.p[0], m.p[2], m.p[1] + 1).h) { m.life = 0; this.booms.push({ p: m.p.slice(), t: 0, big: false }); }
+      if (m.p[1] < this.spaceAt(m.p).groundAt(m.p[0], m.p[2], m.p[1] + 1, true).h) { m.life = 0; this.booms.push({ p: m.p.slice(), t: 0, big: false }); }
     }
     this.missiles = this.missiles.filter(m => m.life > 0);
     for (const b of this.booms) { b.t += dt; if (b.v) { b.v[1] -= 9.81 * dt; b.p = add(b.p, b.v, dt); } }

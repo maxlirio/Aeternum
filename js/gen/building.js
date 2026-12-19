@@ -17,13 +17,14 @@ import { TYPES } from './settlement.js';
 export const EXT_T = 0.3, INT_T = 0.15, SLAB_T = 0.25, DOOR_W = 1.0, DOOR_H = 2.2;
 const CORE_W = 3.6, LANDING = 1.4, MIN_ROOM = 3.2;
 
-const cache = new Map();
+const cache = new WeakMap();
 
 export function buildingPlan(planet, settlement, b) {
   const ck = (planet.frontier || 0) + '|' + planet.universeSeed.join(':') + '|' + b.key;
-  if (cache.has(ck)) return cache.get(ck);
+  const entry = cache.get(b);
+  if (entry?.ck === ck) return entry.plan;
   const plan = generatePlan(planet, settlement, b);
-  cache.set(ck, plan);
+  cache.set(b, { ck, plan });
   return plan;
 }
 

@@ -24,6 +24,7 @@ export function weaponFeel(id) {
   const pitch = 0.88 + (hashStr(129, String(model)) / 4294967296) * 0.24;
   const result = {
     family,
+    pitch,
     rise: rise / pitch,
     returnTime,
     body: body * pitch,

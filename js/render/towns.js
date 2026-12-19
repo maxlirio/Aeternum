@@ -1,3 +1,4 @@
+import { piles } from './ruin.js';
 // Every other town on the planet, built as you come to it. Seen from a long way off a town is its
 // streets and a block for each building, which costs next to nothing. Coming closer, the real one
 // goes up a little each frame: walls, rooms, furniture and doors, the same as your home town's.
@@ -13,7 +14,22 @@ import { PropView } from './props.js';
 const FAR_IN = 6000, FAR_OUT = 7000;      // from its centre: streets and blocks
 const FULL_IN = 1400, FULL_OUT = 2000;    // from its edge: the real thing
 const MOST = 2;                           // real towns at once, not counting home
-const free = root => root.traverse(o => { if (o.parent?.name === 'props') return; if (o.isInstancedMesh) o.dispose(); if (o.geometry) o.geometry.dispose(); });   // (materials are shared by every town; a prop's model goes back with PropView.release)
+function free(root) {
+  // A town owns its signs, notices and pennants. Many building cells use
+  // the same sheet. Only release those materials, once, after the last cell.
+  const prints = new Set();
+  root.traverse(o => {
+    if (o.parent?.name === 'props') return;
+    if (o.isInstancedMesh) o.dispose();
+    o.geometry?.dispose();
+    if (o.material?.map?.userData.townPrint) prints.add(o.material);
+  });
+  for (const m of prints) {
+    m.map.dispose();
+    m.map.image.width = m.map.image.height = 1;
+    m.dispose();
+  }
+}
 
 export class TownStreamer {
   constructor(planet, root, propLib, home) {
@@ -32,7 +48,7 @@ export class TownStreamer {
       const d = dist(s); if (d < wd) { wd = d; want = s; }
     }
     if (want && !(this.speed > 1500)) this.shell(want);     // (going faster than that, a town's streets and blocks would be built and gone again in a few seconds: a stall for nothing)
-    for (const [k, Q] of this.shells) if (dist(Q.s) > FAR_OUT && !this.full.has(k)) { this.group.remove(Q.group); free(Q.group); this.shells.delete(k); }
+    for (const [k, Q] of this.shells) if (dist(Q.s) > FAR_OUT && !this.full.has(k)) this.dropShell(k);
     // near: the closest town you're coming to
     let near = null, nd = Infinity;
     for (const Q of this.shells.values()) { const d = dist(Q.s) - Q.s.R; if (d < FULL_IN && d < nd && !this.full.has(Q.s.key) && !this.broken.has(Q.s.key)) { nd = d; near = Q.s; } }
@@ -40,6 +56,13 @@ export class TownStreamer {
     // gone by, or more than there's room for: furthest first, and never the one you're standing in
     const ready = [...this.full.values()].filter(T => T.ready && T !== keep).sort((A, B) => dist(B.s) - dist(A.s));
     for (const T of ready) if (dist(T.s) - T.s.R > FULL_OUT || this.full.size > MOST) this.drop(T);
+  }
+  dropShell(key) {
+    const shell = this.shells.get(key);
+    if (!shell) return;
+    this.group.remove(shell.group);
+    free(shell.group);
+    this.shells.delete(key);
   }
   shell(s) {
     const group = new THREE.Group(); group.name = 'town-far:' + s.name;
@@ -72,6 +95,7 @@ export class TownStreamer {
   // a town built again in place of itself (its buildings have changed: main.js rebuildTown): the old one's taken out once the new one stands
   retire(T) { this.group.remove(T.town.group); free(T.town.group); T.propView?.release(); }
   drop(T) {
+    for (const b of T.s.buildings) piles.delete(b.key);
     this.group.remove(T.town.group); free(T.town.group); T.propView?.release(); this.full.delete(T.s.key);
     const Q = this.shells.get(T.s.key); if (Q) { Q.blocks.visible = true; if (Q.stale) this.reblock(T.s.key); }
   }

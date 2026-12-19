@@ -6,7 +6,7 @@
 // instanced draw (tiers + kerbs + crowns + pads) plus street paint. Street furniture,
 // rooftop kit and stalls are instanced from the city kit only near you.
 // Everything is read from gen/city.js records; the mesh never decides anything.
-import { share } from './share.js';
+import { share, releaseView } from './share.js';
 import * as THREE from 'three';
 import { materials } from './materials.js';
 import { weather } from './grime.js';
@@ -15,6 +15,9 @@ import { drawForm } from './forms.js';
 import { getCity, cityBlock, cityExtent, blockRect, lineAt, lineWidth, lineKind, PITCH, CURB, STYLES, STYLE, blockExists, bridgesOf, liftsOf, crownOf, crownForm, CROWN_H } from '../gen/city.js';
 
 const SECTOR = 4;                       // blocks per sector edge
+// Neighbouring sectors share their distant draws. Keep the original matrices,
+// floor heights, styles and lighting so the skyline matches the walkable city.
+const PATCH = 4;
 const PROP_R = 260;                     // street furniture drawn within this
 const SMALL_R = 110;                    // ...and the small clutter (goods, bins, junk) only this close
 const BIG = /^(lamp_|tree|palm|tank|silo|sphere|stack|crane|billboard|cooling|tank_roof|container|monument|fountain|statue|shelter|kiosk|holo_|neon_|sign_|ad_|lanternline|padlights|shack|dish|antenna|trafficlight|watertower|windturbine|radar|beacontower|gazebo|sculpture|walker|piperack|fueltank|controlbooth|newsscreen|towercrane|scaffold|sitefence|excavator|tramstop|foodtruck|bigclock|flagpole|gate|wallsegment|checkpoint|toll)/;
@@ -203,6 +206,47 @@ function formCrowns(planet, g, H) {
   }
 }
 
+// Keep the roof line even several kilometres away. Sample a crown's
+// profile once per planet instead of drawing every rib on every tower.
+function distantCrown(geometry) {
+  const P = geometry.attributes.position, C = geometry.attributes.color;
+  if (P.count < 300) return null;
+  const levels = 6, sides = 8, radii = new Float32Array(levels + 1);
+  let top = 0, bottom = Infinity;
+  for (let i=0; i<P.count; i++) { top = Math.max(top,P.getY(i)); bottom = Math.min(bottom,P.getY(i)); }
+  if (top <= bottom) return null;
+  const color = new THREE.Color(0,0,0);
+  for (let i=0; i<P.count; i++) {
+    const k = Math.round(levels*(P.getY(i)-bottom)/(top-bottom));
+    radii[k] = Math.max(radii[k], Math.hypot(P.getX(i),P.getZ(i)));
+    if (C) { color.r += C.getX(i); color.g += C.getY(i); color.b += C.getZ(i); }
+  }
+  const profile = [];
+  for (let k=0;k<=levels;k++) if (radii[k] || !k || k===levels)
+    profile.push(new THREE.Vector2(radii[k], bottom+(top-bottom)*k/levels));
+  if (radii[levels]) profile.push(new THREE.Vector2(0,top));
+  const g = new THREE.LatheGeometry(profile,sides);
+  if (C) {
+    color.multiplyScalar(1/P.count);
+    const cols = new Float32Array(3*g.attributes.position.count);
+    for (let i=0;i<cols.length;i+=3) color.toArray(cols,i);
+    g.setAttribute('color',new THREE.BufferAttribute(cols,3));
+  }
+  return g;
+}
+
+// All children of these groups are stationary, in city coordinates. Their
+// world transforms change only when the floating origin or city moves.
+function staticGroup() {
+  const group = new THREE.Group();
+  group.matrixAutoUpdate = false;
+  group.updateMatrixWorld = function (force) {
+    if (!this.visible || (this.parent && this.matrixWorld.equals(this.parent.matrixWorld))) return;
+    THREE.Group.prototype.updateMatrixWorld.call(this, force);
+  };
+  return group;
+}
+
 export class CityView {
   constructor(planet, propLib = null) {
     this.planet = planet; this.city = getCity(planet); this.propLib = propLib;
@@ -212,6 +256,7 @@ export class CityView {
     this.shapes = { round: new THREE.CylinderGeometry(0.5, 0.5, 1, 40, 1).translate(0, 0.5, 0),
       oct: (() => { const g = new THREE.CylinderGeometry(0.5 / Math.cos(Math.PI / 8), 0.5 / Math.cos(Math.PI / 8), 1, 8, 1).rotateY(Math.PI / 8).translate(0, 0.5, 0).toNonIndexed(); g.computeVertexNormals(); return g; })() };
     this.crowns = crownGeometries(); this.crownH = { ...CROWN_H }; formCrowns(planet, this.crowns, this.crownH);
+    this.farCrowns = { form0: this.crowns.form0 && distantCrown(this.crowns.form0), form1: this.crowns.form1 && distantCrown(this.crowns.form1) };
     this.formMat = weather(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.25 }), { dirt: 0.4, ground: false });
     this.crownMat = weather(new THREE.MeshStandardMaterial({ color: 0x8a9096, roughness: 0.35, metalness: 0.8 }), { dirt: 0.5, ground: false });
     this.capMat = weather(new THREE.MeshStandardMaterial({ color: 0x55585c, roughness: 0.75, metalness: 0.2 }), { dirt: 0.8, ground: false });
@@ -222,6 +267,16 @@ export class CityView {
     this.paintMat = new THREE.MeshStandardMaterial({ color: 0xbdb9ad, roughness: 0.85, transparent: true, opacity: 0.8, depthWrite: false });
     this.beaconMat = new THREE.MeshBasicMaterial({ color: 0xff2a1a });
     this.sectors = new Map(); this.queue = null;
+    this.patches = new Map();
+    this.distant = {
+      box: this.box, oct: this.shapes.oct,
+      round: new THREE.CylinderGeometry(0.5, 0.5, 1, 12).translate(0, 0.5, 0),
+      ...this.crowns,
+      dome: new THREE.SphereGeometry(0.5, 8, 3, 0, Math.PI*2, 0, Math.PI/2),
+      ring: new THREE.TorusGeometry(0.42, 0.05, 3, 10).rotateX(Math.PI/2).translate(0, 0.5, 0),
+      beacon: new THREE.OctahedronGeometry(0.55),
+    };
+    for (const [key, geo] of Object.entries(this.farCrowns)) if (geo) this.distant[key] = geo;
     const [i0, j0, i1, j1] = cityExtent(this.city);
     this.range = [Math.floor(i0 / SECTOR), Math.floor(j0 / SECTOR), Math.floor(i1 / SECTOR), Math.floor(j1 / SECTOR)];
     this.props = null; this.propAt = null; this.glowMats = new Set(); this.tierAt = new Map();
@@ -248,9 +303,33 @@ export class CityView {
       const t0 = performance.now();
       while (this.queue.length && performance.now() - t0 < budgetMs) { const [a, b] = this.queue.pop(); this.buildSector(a, b); }
     }
+    // Finish at most one distant patch per frame, never in a burst on arrival.
+    let canBuild = this.done;
+    for (const patch of this.patches.values()) {
+      const dist = Math.hypot(Math.max(0, Math.abs(u-patch.x)-patch.half),
+        Math.max(0, Math.abs(v-patch.z)-patch.half), Math.max(0, viewer[1]-c.h-800));
+      const far = dist > (patch.far ? 2700 : 3000);
+      if (far && canBuild && !patch.skyline) {
+        this.buildSkyline(patch);
+        canBuild = false;
+      }
+      if (patch.skyline && patch.far !== far) {
+        patch.far = patch.skyline.visible = far;
+        patch.detail.visible = !far;
+      }
+    }
     for (const s of this.sectors.values()) {      // shadows only near
+      if (!s.mesh || s.patch.far) continue;
       const dd = Math.hypot(s.cu - u, s.cv - v), near = dd < 1500;
       if (s.mesh && s.mesh.castShadow !== near) { s.mesh.castShadow = near; s.mesh.receiveShadow = true; }
+      if (s.roofs) {
+        const dist = Math.hypot(dd, Math.max(0,viewer[1]-c.h-600));
+        const far = dist > (s.far ? 1900 : 2150);
+        if (far !== s.far) {
+          for (const roof of s.roofs) roof.mesh.geometry = far ? roof.low : roof.full;
+          s.far = far;
+        }
+      }
       if (s.paint) s.paint.visible = dd < 2200;
       if (s.minor) { const on = dd < 2600; if (s.minorOn !== on) { s.minorOn = on; for (const m of s.minor) m.visible = on; } }      // (caps, doors and bridges: too small to see from further)
     }
@@ -264,6 +343,48 @@ export class CityView {
     const [r, y, h] = e.t, M = new THREE.Matrix4();
     if (hidden) M.makeScale(0, 0, 0); else { M.makeScale(r[2] - r[0], h, r[3] - r[1]); M.setPosition((r[0] + r[2]) / 2, y, (r[1] + r[3]) / 2); }
     e.sec.mesh.setMatrixAt(e.k, M); e.sec.mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  buildSkyline(patch) {
+    const group = patch.skyline = staticGroup();
+    group.name = 'skyline';
+    group.renderOrder = 1;   // draw foreground walls first
+    const sets = new Map(), roads = [];
+    for (const sector of patch.detail.children) for (const mesh of sector.children) {
+      const key = mesh.userData.skyline;
+      if (key) {
+        if (!sets.has(key)) sets.set(key, []);
+        sets.get(key).push(mesh);
+      } else if (mesh.material === this.streetMat) roads.push(mesh.geometry);
+    }
+    for (const [key, parts] of sets) {
+      const count = parts.reduce((n, m) => n + m.count, 0);
+      const geo = share(this.distant[key]);
+      const batch = new THREE.InstancedMesh(geo, parts[0].material, count);
+      const styles = parts[0].geometry.attributes.aCity && new Float32Array(count * 4);
+      let i = 0;
+      for (const part of parts) {
+        batch.instanceMatrix.array.set(part.instanceMatrix.array, i * 16);
+        if (styles) styles.set(part.geometry.attributes.aCity.array, i * 4);
+        i += part.count;
+      }
+      if (styles) geo.setAttribute('aCity', new THREE.InstancedBufferAttribute(styles, 4));
+      batch.computeBoundingSphere();
+      group.add(batch);
+    }
+    const street = new THREE.BufferGeometry();
+    for (const key of ['position','normal','uv']) {
+      const data = new Float32Array(roads.reduce((n, r) => n + r.attributes[key].array.length, 0));
+      let offset = 0;
+      for (const road of roads) {
+        const a = road.attributes[key].array;
+        data.set(a, offset);
+        offset += a.length;
+      }
+      street.setAttribute(key, new THREE.BufferAttribute(data, key === 'uv' ? 2 : 3));
+    }
+    group.add(new THREE.Mesh(street, this.streetMat));
+    this.group.add(group);
   }
 
   buildSector(a, b) {
@@ -290,7 +411,7 @@ export class CityView {
       bridges.push(...bridgesOf(c, B));
       for (const L of liftsOf(c, B)) doors.push(L.stops[0]);
     }
-    const sec = { a, b, cu: (a + 0.5) * SECTOR * PITCH, cv: (b + 0.5) * SECTOR * PITCH, group: new THREE.Group() };
+    const sec = { a, b, cu: (a + 0.5) * SECTOR * PITCH, cv: (b + 0.5) * SECTOR * PITCH, group: staticGroup() };
     this.sectors.set(a + ',' + b, sec);
     if (!kerbs.length) return;
     // tiers + kerb slabs: one instanced draw
@@ -304,11 +425,12 @@ export class CityView {
     for (const t of tiers) { if (t[5]) this.tierAt.set(t[5], { sec, k, t }); put(...t); }
     mesh.geometry = this.box.clone(); mesh.geometry.setAttribute('aCity', new THREE.InstancedBufferAttribute(attr, 4));
     mesh.computeBoundingSphere(); mesh.receiveShadow = true;
+    mesh.userData.skyline = 'box';
     sec.mesh = mesh; sec.group.add(mesh);
     for (const [shape, list] of Object.entries(shaped)) {      // round and octagonal towers
       const g = this.shapes[shape].clone(), at = new Float32Array(list.length * 4), sm = new THREE.InstancedMesh(g, cityMaterial(shape), list.length);
       list.forEach(([r, y, h, st, seed, , floor, bay], q) => { M.makeScale(r[2] - r[0], h, r[3] - r[1]); M.setPosition((r[0] + r[2]) / 2, y, (r[1] + r[3]) / 2); sm.setMatrixAt(q, M); at[q * 4] = st; at[q * 4 + 1] = seed; at[q * 4 + 2] = floor; at[q * 4 + 3] = bay; });
-      g.setAttribute('aCity', new THREE.InstancedBufferAttribute(at, 4)); sm.computeBoundingSphere(); sm.receiveShadow = true; sm.castShadow = true; sec.group.add(sm);
+      g.setAttribute('aCity', new THREE.InstancedBufferAttribute(at, 4)); sm.computeBoundingSphere(); sm.receiveShadow = true; sm.castShadow = true; sm.userData.skyline = shape; sec.group.add(sm);
       const cm = new THREE.InstancedMesh(share(this.shapes[shape]), this.capMat, list.length);    // their cornices
       list.forEach(([r, y, h], q) => { M.makeScale(r[2] - r[0] + 0.9, Math.min(1.4, 0.5 + h * 0.01), r[3] - r[1] + 0.9); M.setPosition((r[0] + r[2]) / 2, y + h, (r[1] + r[3]) / 2); cm.setMatrixAt(q, M); });
       cm.computeBoundingSphere(); sec.group.add(cm); (sec.minor ||= []).push(cm);
@@ -319,6 +441,8 @@ export class CityView {
       const cm = new THREE.InstancedMesh(share(this.crowns[kind]), kind.startsWith('form') ? this.formMat : this.crownMat, list.length);
       list.forEach(([r, y, h, [sw, sd]], q) => { M.makeScale(sw, Math.max(1, h), sd); M.setPosition((r[0] + r[2]) / 2, y, (r[1] + r[3]) / 2); cm.setMatrixAt(q, M); });
       cm.computeBoundingSphere(); sec.group.add(cm);
+      cm.userData.skyline = kind;
+      if (this.farCrowns[kind]) (sec.roofs ||= []).push({ mesh:cm, full:cm.geometry, low:share(this.farCrowns[kind]) });
     }
     {   // cornices and parapet caps: a thin, slightly proud band on each tier's top (and a plinth band on podiums)
       const caps = tiers.filter(t => t[3] !== STYLE.shed || true);
@@ -350,6 +474,7 @@ export class CityView {
     if (beacons.length) {
       const bm = new THREE.InstancedMesh(new THREE.SphereGeometry(0.55, 6, 4), this.beaconMat, beacons.length);
       beacons.forEach((p, q) => { M.makeTranslation(...p); bm.setMatrixAt(q, M); });
+      bm.userData.skyline = 'beacon';
       bm.computeBoundingSphere(); sec.group.add(bm);
     }
     {   // the street surface: each block's cell out to the street centre lines (the graded ground is exactly city.h)
@@ -364,7 +489,15 @@ export class CityView {
       const st = new THREE.Mesh(g, this.streetMat); st.receiveShadow = true; sec.group.add(st);
     }
     sec.paint = this.streetPaint(a, b); if (sec.paint) sec.group.add(sec.paint);
-    this.group.add(sec.group); this.stats.sectors++;
+    const px = Math.floor(a / PATCH), pz = Math.floor(b / PATCH), id = px + ',' + pz;
+    if (!this.patches.has(id)) {
+      const side = SECTOR * PITCH * PATCH, detail = new THREE.Group();
+      this.group.add(detail);
+      this.patches.set(id, { detail, x:(px+0.5)*side, z:(pz+0.5)*side, half:side/2, far:false });
+    }
+    sec.patch = this.patches.get(id);
+    sec.patch.detail.add(sec.group);
+    this.stats.sectors++;
   }
 
   // Lane lines down the middle of every street and crossings at every junction.
@@ -401,7 +534,7 @@ export class CityView {
   updateProps(u, v, y) {
     if (this.propAt && Math.hypot(this.propAt[0] - u, this.propAt[1] - v) < 40) return;
     this.propAt = [u, v];
-    if (this.props) { this.group.remove(this.props); this.props.traverse(o => o.isInstancedMesh && o.dispose()); }
+    if (this.props) { this.group.remove(this.props); this.props.traverse(o => o.isInstancedMesh && releaseView(o)); }
     this.props = new THREE.Group(); this.group.add(this.props);
     if (Math.hypot(u, v) > this.city.R + PROP_R) return;
     const c = this.city, base = c.h + CURB, byKind = new Map();

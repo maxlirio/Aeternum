@@ -1,3 +1,4 @@
+import { surfaceTexture } from './materials.js';
 import { Furnishings } from './furnishings.js';
 // Furniture and fixtures drawn from the built asset library (tools/assets/build.py):
 // assets/props.glb holds one mesh per variant, its material slots named after the shared
@@ -32,12 +33,7 @@ export async function loadPropLibrary(base = './assets/', anisotropy = 8, only =
   ]);
   if (craft) for (const o of [...craft.scene.children]) gltf.scene.add(o);
   const tl = new THREE.TextureLoader(), mats = new Map();
-  const tex = (file, srgb, tile) => {
-    const t = tl.load(base + 'materials/' + file);
-    t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(1 / tile, 1 / tile); t.anisotropy = anisotropy;
-    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
-    return t;
-  };
+  const tex = (file, srgb, tile) => surfaceTexture(base + 'materials/' + file, srgb, tile, anisotropy);
   const surface = name => {
     if (mats.has(name)) return mats.get(name);
     let m;

@@ -1,6 +1,8 @@
 // Turns a building plan (gen/building.js) into geometry in a MeshBuilder.
 // Static parts only: shell, slabs, walls with real openings, glass, stairs, fittings,
 // furniture. Door leaves are dynamic and live in render/doors.js.
+import { overlaps } from '../gen/fracture.js';
+import { fracturedWall, fracturedSlab, skeleton } from './fracture.js';
 import { materials, WINDOW_TYPES, townFacade, townSurface } from './materials.js';
 import { formFor } from '../gen/forms.js';
 import { drawForm } from './forms.js';
@@ -32,8 +34,8 @@ export function facadeOf(b, M, rng = new Rng(seedFromString(b.key))) {
 }
 
 // a building's form (gen/forms.js) into a mesh builder: roof in the world's roof stuff and colour, walls in its own facade
-export function emitForm(mb, F, top, door, lod, facade, fcol) {
-  const by = drawForm(F, top, door, lod), c = F.colour.map(v => Math.min(1.2, v * F.tone * 1.15)), natural = /sandstone|adobe|limestone|rock|thatch|slate|concrete|facade/.test(F.roof);
+export function emitForm(mb, F, top, door, lod, facade, fcol, fracture) {
+  const by = drawForm(F, top, door, lod, fracture), c = F.colour.map(v => Math.min(1.2, v * F.tone * 1.15)), natural = /sandstone|adobe|limestone|rock|thatch|slate|concrete|facade/.test(F.roof);
   const slot = { roof: [townSurface(F.roof), natural ? fcol.map(v => v * 0.9 + 0.08) : c], wall: [facade, fcol], trim: [townSurface('wood'), [0.62, 0.5, 0.4]], dark: [townSurface('wood'), [0.22, 0.19, 0.17]], glass: [townSurface('glass'), [1, 1, 1]], metal: [townSurface('metal'), [0.86, 0.74, 0.46]] };
   for (const [k, B] of Object.entries(by)) if (B.pos.length) { const [m, col] = slot[k] || slot.wall; mb.tris(m, B.pos, B.nor, B.uv, col); }
 }
@@ -64,6 +66,10 @@ function buildParts(mb, plan, b, frame, planet, shell, inner, only) {
     only(sl.roof ? shell : inner);
     for (const r of sl.rects) {
       const [x0, z0, x1, z1] = r;
+      if (plan.fracture?.floors.has(sl.k) && fracturedSlab(mb,M,sl,r,plan.fracture)) {
+        if (!sl.roof) rng.pick(ROOM_TINT);
+        continue;
+      }
       if (sl.roof && skin) { mb.quad(M.plaster, [[x0, sl.y - SLAB_T, z0], [x1, sl.y - SLAB_T, z0], [x1, sl.y - SLAB_T, z1], [x0, sl.y - SLAB_T, z1]], [0, -1, 0], [[x0, z0], [x1, z0], [x1, z1], [x0, z1]], WHITE); continue; }
       if (sl.roof) mb.box(M.concrete, x0, sl.y - SLAB_T, z0, x1, sl.y, z1, [0.62, 0.62, 0.6], new Set(['ny']));
       else mb.box({ py: M.tiles, default: M.concrete }, x0, sl.y - (sl.k === 0 ? 0.02 : SLAB_T), z0, x1, sl.y, z1, rng.pick(ROOM_TINT), new Set(['ny']));
@@ -71,22 +77,29 @@ function buildParts(mb, plan, b, frame, planet, shell, inner, only) {
     }
   }
 
+  mb.markSection?.(-1);
   // walls with openings
   const intTint = rng.pick(ROOM_TINT);
-  for (const wl of plan.walls) { only(wl.exterior ? shell : inner); wallGeometry(mb, M, wl, wl.exterior ? { [OUTER[wl.side]]: facade, default: M.plaster } : M.plaster, wl.exterior ? fcol : intTint, typeIdx, rng, plan); }
+  for (const [wi,wl] of plan.walls.entries()) {
+    only(wl.exterior ? shell : inner);
+    wallGeometry(mb, M, wl, wl.exterior ? { [OUTER[wl.side]]: facade, default: M.plaster } : M.plaster, wl.exterior ? fcol : intTint, typeIdx, rng, plan);
+    mb.markSection?.(wi);
+  }
   only(shell);
 
+  if (plan.fracture) skeleton(mb,M,plan.fracture);
   // storey bands, parapet and roof kit
   for (let k = 1; k <= F && !skin; k++) {
     const y = k * H;
-    if (k === F) continue;            // the parapet caps the top
+    if (k === F || plan.fracture?.floors.has(k)) continue;            // the parapet caps the top
     mb.box(M.trim, -0.04, y - 0.1, -0.04, w + 0.04, y + 0.02, 0.0, WHITE);
     mb.box(M.trim, -0.04, y - 0.1, d, w + 0.04, y + 0.02, d + 0.04, WHITE);
     mb.box(M.trim, -0.04, y - 0.1, 0, 0.0, y + 0.02, d, WHITE);
     mb.box(M.trim, w, y - 0.1, 0, w + 0.04, y + 0.02, d, WHITE);
   }
   const par = 0.7, form = !skin && formOfBuilding(planet, b, plan);
-  if (form) { const dr = plan.doors[plan.entrance]; emitForm(mb, form, top, { x: dr.x, w: dr.width }, 1, facade, fcol); exteriorDetail(mb, M, plan, b, rng, facade, fcol, true); }
+  if (!form && plan.fracture?.roof) { if (!skin) exteriorDetail(mb,M,plan,b,rng,facade,fcol,true); }
+  else if (form) { const dr = plan.doors[plan.entrance]; emitForm(mb, form, top, { x: dr.x, w: dr.width }, 1, facade, fcol, plan.fracture); exteriorDetail(mb, M, plan, b, rng, facade, fcol, true); }
   else if (!skin) {
   mb.box({ default: facade, py: M.trim }, 0, top, 0, w, top + par, EXT_T, fcol, new Set(['ny']));
   mb.box({ default: facade, py: M.trim }, 0, top, d - EXT_T, w, top + par, d, fcol, new Set(['ny']));
@@ -104,7 +117,7 @@ function buildParts(mb, plan, b, frame, planet, shell, inner, only) {
     mb.box(M.trim, mx - 0.08, top, mz - 0.08, mx + 0.08, top + 7, mz + 0.08, WHITE);
     mb.box(M.trim, mx - 0.6, top + 5.5, mz - 0.03, mx + 0.6, top + 5.56, mz + 0.03, WHITE);
   }
-  if (b.type === 'store' || b.type === 'office') { // entrance canopy
+  if (!plan.fracture?.brokenDoors.has(plan.entrance) && (b.type === 'store' || b.type === 'office')) { // entrance canopy
     const ent = plan.doors[plan.entrance];
     mb.box({ default: M.darkTrim, py: M.trim }, ent.x - 2.4, 3.0, -1.6, ent.x + 2.4, 3.15, 0, WHITE);
     mb.quad(M.lightPanel, [[ent.x - 0.8, 2.995, -1.0], [ent.x + 0.8, 2.995, -1.0], [ent.x + 0.8, 2.995, -0.6], [ent.x - 0.8, 2.995, -0.6]], [0, -1, 0], [[0, 0], [1, 0], [1, 1], [0, 1]], WHITE);
@@ -128,10 +141,12 @@ function buildParts(mb, plan, b, frame, planet, shell, inner, only) {
   // ceiling light panel in every room
   for (const room of plan.rooms) {
     const [x0, z0, x1, z1] = room.rect, cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, y = (room.k + 1) * H - SLAB_T - 0.01;
+    if (plan.fracture?.floorOpen(room.k+1,cx,cz)) continue;
     const hw = Math.min(0.9, (x1 - x0) / 4), hd = Math.min(0.3, (z1 - z0) / 6);
     mb.quad(M.lightPanel, [[cx - hw, y, cz - hd], [cx + hw, y, cz - hd], [cx + hw, y, cz + hd], [cx - hw, y, cz + hd]], [0, -1, 0], [[0, 0], [1, 0], [1, 1], [0, 1]], WHITE);
   }
 
+  if (plan.stripped) return;
   roomDecor(mb, M, plan, b, rng);
 
   // furniture
@@ -146,6 +161,9 @@ function roomDecor(mb, M, plan, b, rng) {
   const home = b.type === 'hab' || b.type === 'house';
   for (const room of plan.rooms) {
     const [x0, z0, x1, z1] = room.rect, y = room.k * plan.H, ins = 0.11;
+    if (plan.fracture && (overlaps(plan.fracture.floors.get(room.k),x0,x1,z0,z1) ||
+        plan.fracture.faces.some(({w,cut,axis,cc})=>w.k===room.k && cc>=(axis?x0:z0)-.4 &&
+          cc<=(axis?x1:z1)+.4 && overlaps([cut],axis?z0:x0,axis?z1:x1,y,y+plan.H)))) continue;
     const doorsOn = (axis, c) => room.doors.map(id => plan.doors[id]).filter(d => d && d.k === room.k && (axis === 'x' ? Math.abs(d.z - c) < 0.4 && d.axis !== 'z' : Math.abs(d.x - c) < 0.4 && d.axis === 'z'));
     // skirting, broken at doorways
     const run = (axis, c, a0, a1, out) => {
@@ -218,6 +236,8 @@ function exteriorDetail(mb, M, plan, b, rng, facade, fcol, noRoof = false) {
   const { w, d, F, H } = plan, top = F * H;
   // a box standing proud of an exterior face: a along the wall, y up, out from the face
   const onFace = (side, a0, a1, y0, y1, o0, o1, m, c = WHITE) => {
+    if (plan.fracture?.faces.some(({w,cut})=>w.side===side && overlaps([cut],a0,a1,y0,y1))) return;
+    if (plan.fracture?.roof && y0 >= top-.1) return;
     if (side === 'front') mb.box(m, a0, y0, -o1, a1, y1, -o0, c);
     else if (side === 'back') mb.box(m, a0, y0, d + o0, a1, y1, d + o1, c);
     else if (side === 'left') mb.box(m, -o1, y0, a0, -o0, y1, a1, c);
@@ -249,6 +269,7 @@ function exteriorDetail(mb, M, plan, b, rng, facade, fcol, noRoof = false) {
     for (const o of wl.openings) {
       if (o.kind !== 'window') continue;
       const y0 = wl.y0 + o.y0, y1 = wl.y0 + o.y1;
+      if (overlaps(plan.fracture?.walls.get(wl),o.a-.35,o.b+.35,wl.y0,y1)) continue;
       if (b.type === 'hab' && wl.k >= 1 && wl.side === 'front' && o.b - o.a >= 1.2 && rng.chance(0.55)) {
         const a0 = o.a - 0.35, a1 = o.b + 0.35, fl = wl.y0;
         onFace('front', a0, a1, fl - 0.14, fl + 0.04, 0, 1.25, M.concrete, [0.72, 0.72, 0.7]);    // slab
@@ -287,12 +308,17 @@ function exteriorDetail(mb, M, plan, b, rng, facade, fcol, noRoof = false) {
 
 // Wall segment → solid pieces around its openings, glass in windows, trim in reveals.
 function wallGeometry(mb, M, wl, mat, col, typeIdx, rng, plan) {
+  const cuts=plan.fracture?.walls.get(wl);
   const alongX = wl.z0 === wl.z1;
   const a0 = alongX ? wl.x0 : wl.z0, a1 = alongX ? wl.x1 : wl.z1, c = alongX ? wl.z0 : wl.x0, t = wl.t;
   const y0 = wl.y0, y1 = wl.y1;
   // In local terms, a piece spans [p, q] along the wall, [ya, yb] vertically.
   const piece = (p, q, ya, yb, m = mat, cc = col, grow = 0) => {
     if (q - p < 0.001 || yb - ya < 0.001) return;
+    if (overlaps(cuts,p,q,ya,yb)) {
+      if (m===mat) fracturedWall(mb,M,wl,mat,col,cuts,p,q,ya,yb);
+      return;
+    }
     const h = t / 2 + grow;
     if (alongX) mb.box(m, p, ya, c - h, q, yb, c + h, cc);
     else mb.box(m, c - h, ya, p, c + h, yb, q, cc);
@@ -307,6 +333,10 @@ function wallGeometry(mb, M, wl, mat, col, typeIdx, rng, plan) {
     piece(o.a, o.b, base, base + o.y0);           // below (sill)
     piece(o.a, o.b, base + o.y1, y1);             // above (lintel)
     cur = o.b;
+    if (overlaps(cuts,o.a,o.b,base+o.y0,base+o.y1)) {
+      if (wl.exterior && o.kind==='window') rng.next();
+      continue;
+    }
     // reveal trim + glass
     const isOuter = wl.exterior;
     if (o.kind === 'window') {

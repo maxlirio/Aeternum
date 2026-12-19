@@ -1,3 +1,4 @@
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 // What a great ship's lighters carry (gen/voyages.js tendersAt): the load slung under each one on its way up or down. A tank in its
 // cradle, or a pallet of crates, hung from a spreader bar on four cables. Each is made of its parts, every part its own stuff:
 // the tank's shell and its domed ends are painted plate, its bands and saddles steel, its valve brass; a crate is boards with steel straps.
@@ -43,6 +44,21 @@ function crates(M) {
   return g;
 }
 
+// A load moves as one rigid body. Batch its straps, cables, boards
+// and panels once at creation, keeping the same materials and shape.
+function batchLoad(source) {
+  const group = new THREE.Group(), sets = new Map();
+  source.updateMatrixWorld(true);
+  source.traverse(o => {
+    if (!o.isMesh) return;
+    const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+    if (!sets.has(o.material)) sets.set(o.material, []);
+    sets.get(o.material).push(g.applyMatrix4(o.matrixWorld));
+  });
+  for (const [material,parts] of sets) group.add(new THREE.Mesh(mergeGeometries(parts),material));
+  return group;
+}
+
 export class TenderLoads {
   constructor(scene) {
     this.group = new THREE.Group(); this.group.name = 'tender-loads'; scene.add(this.group); this.pool = { tank: [], crate: [] };
@@ -53,7 +69,7 @@ export class TenderLoads {
   update(list, toRender) {
     const used = { tank: 0, crate: 0 };
     for (const q of list) { if (!q.load || !this.pool[q.load]) continue; const P = this.pool[q.load]; let g = P[used[q.load]++];
-      if (!g) { g = q.load === 'tank' ? tank({ ...this.M, plate: this.paint[P.length % this.paint.length] }) : crates(this.M); g.traverse(o => { if (o.isMesh) { o.castShadow = false; o.frustumCulled = false; } }); P.push(g); this.group.add(g); }
+      if (!g) { g = q.load === 'tank' ? tank({ ...this.M, plate: this.paint[P.length % this.paint.length] }) : crates(this.M); g = batchLoad(g); P.push(g); this.group.add(g); }
       g.visible = true; g.position.set(...toRender(q.c[0], q.c[1], q.c[2])); g.rotation.set(0, q.facing, 0); }
     for (const k of ['tank', 'crate']) for (let i = used[k]; i < this.pool[k].length; i++) this.pool[k][i].visible = false;
   }

@@ -71,8 +71,16 @@ export class ShipView {
   // a model's hull for tier t (TIERS), made a part at a time over a few frames; null until it's all there (it's drawn whole meanwhile)
   farOf(M, t) {
     if (!M.hullPrims.length) return null; const W = (M.far ||= [])[t] ||= { geos: [], meshes: null }; if (W.meshes) return W.meshes;
-    while (W.geos.length < M.hullPrims.length) { if (performance.now() - this._t0 > 3) return null; const g = M.hullPrims[W.geos.length].geometry; if (!g.boundingSphere) g.computeBoundingSphere();
-      W.geos.push(g.boundingSphere.radius < TIERS[t][2] ? null : coarse(g, TIERS[t][1])); }
+    const until = this._t0 + 1.5;
+    while (W.geos.length < M.hullPrims.length) {
+      if (performance.now() >= until) return null;
+      const g = M.hullPrims[W.geos.length].geometry;
+      if (!g.boundingSphere) g.computeBoundingSphere();
+      if (g.boundingSphere.radius < TIERS[t][2]) { W.geos.push(null); continue; }
+      const simplified = coarse(g, TIERS[t][1], until);
+      if (!simplified) return null;
+      W.geos.push(simplified);
+    }
     W.meshes = this.mk(M.hullPrims.map((pr, k) => W.geos[k] && { ...pr, geometry: W.geos[k] }).filter(Boolean)); for (const { im } of W.meshes) im.castShadow = false;
     return W.meshes;
   }
@@ -121,7 +129,10 @@ export class ShipView {
     }
     if (!this.cockSeen) this.endCockpit();
     for (const im of Object.values(this.gearParts)) { im.count = this.gearN[im.uuid] || 0; settle(im); }
-    for (const id of [...this.gearAnim.keys()]) if (!this.gearSeen.has(id)) this.gearAnim.delete(id);
+    for (const id of this.gearAnim.keys()) if (!this.gearSeen.has(id)) {
+      this.gearAnim.delete(id);
+      this.anim.delete(id);
+    }
     const put = (list, c) => { for (const { im, tinted } of list) { im.count = c; settle(im); if (c && tinted && im.instanceColor) im.instanceColor.needsUpdate = true; } };
     for (const [model, M] of Object.entries(this.models)) { put(M.hull, n[model] || 0); put(M.ramp, nr[model] || 0); if (M.far) M.far.forEach((W, t) => { if (W?.meshes) put(W.meshes, n[model + '/' + t] || 0); }); if (M.ord) put(M.ord.ims, no[model] || 0); }
   }

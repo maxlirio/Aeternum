@@ -9,7 +9,7 @@ import { TYPES } from '../gen/vehicles.js';
 import { PAINTS_VEHICLE } from './props.js';
 import { coarse, settle } from './lod.js';
 
-const MAX = 120, NEAR = 60, MID = 200, CELLS = [0, 0.07, 0.24], ONE = new THREE.Vector3(1, 1, 1);      // (a pixel is about 8 cm across at 60 m and 26 cm at 200 m)
+const MAX = 120, NEAR = 42, MID = 155, CELLS = [0, 0.06, 0.20], ONE = new THREE.Vector3(1, 1, 1);      // (a pixel is about 6 cm across at 42 m and 20 cm at 155 m)
 export class VehicleView {
   constructor(lib) {
     this.group = new THREE.Group(); this.group.name = 'vehicles';
@@ -35,8 +35,16 @@ export class VehicleView {
   meshesFor(K, t = 0) {
     const Q = K.tier ||= [null, null, null]; if (Q[t]?.meshes) return Q[t].meshes;
     const W = Q[t] ||= { geos: [], meshes: null };
-    if (t) { while (W.geos.length < K.prims.length) { if (performance.now() - this._t0 > 3) return null; const g = K.prims[W.geos.length].geometry; if (!g.boundingSphere) g.computeBoundingSphere();
-      W.geos.push(t === 2 && g.boundingSphere.radius < 0.22 ? null : coarse(g, CELLS[t])); } }      // (from that far a handle or a mirror is nothing at all)
+    const until = this._t0 + 1.5;
+    while (t && W.geos.length < K.prims.length) {
+      if (performance.now() >= until) return null;
+      const g = K.prims[W.geos.length].geometry;
+      if (!g.boundingSphere) g.computeBoundingSphere();
+      if (t === 2 && g.boundingSphere.radius < 0.22) { W.geos.push(null); continue; }
+      const simplified = coarse(g, CELLS[t], until);
+      if (!simplified) return null;
+      W.geos.push(simplified);
+    }
     W.meshes = []; K.prims.forEach((pr, k) => { const geo = t ? W.geos[k] : share(pr.geometry); if (!geo) return;
       const im = new THREE.InstancedMesh(geo, pr.material, MAX);
       im.count = 0; im.castShadow = t < 2; im.receiveShadow = true;

@@ -72,18 +72,32 @@ export const piles = new Map();      // b.key → { x0, z0, nx, nz, h } how high
 // the heap as boxes something walking meets ([x0, z0, x1, z1, y0, y1], building-local, over its base)
 // what lies there, as its own triangles (building-local, nine numbers each) and which laying of it this is: → { tris, v } or null
 export const pileTris = key => { const P = piles.get(key); return P?.tris?.length ? P : null; };
-export function pileBoxes(key) { const P = piles.get(key), out = []; if (!P) return out;
+export function pileBoxes(key) { const P = piles.get(key), out = []; if (!P || P.moving) return out;
   for (let j = 0; j + 1 < P.nz; j += 2) for (let i = 0; i + 1 < P.nx; i += 2) { const h = Math.max(P.h[j * P.nx + i], P.h[j * P.nx + i + 1], P.h[(j + 1) * P.nx + i], P.h[(j + 1) * P.nx + i + 1]); if (h > 0.3) out.push([P.x0 + i, P.z0 + j, P.x0 + i + 2, P.z0 + j + 2, 0, h]); }
   return out; }
 const qmul = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
 const qax = (x, y, z, ang) => { const s = Math.sin(ang / 2); return [x * s, y * s, z * s, Math.cos(ang / 2)]; };
 const qrot = (q, x, y, z) => { const a = q[0], b = q[1], c = q[2], w = q[3], tx = b * z - c * y + w * x, ty = c * x - a * z + w * y, tz = a * y - b * x + w * z; return [x + 2 * (b * tz - c * ty), y + 2 * (c * tx - a * tz), z + 2 * (a * ty - b * tx)]; };
 const fallen = new Map();
-function fallOf(mat) { let C = fallen.get(mat); if (!C) { C = mat.clone(); C.side = 2; C.onBeforeCompile = mat.onBeforeCompile; if (mat.customProgramCacheKey) C.customProgramCacheKey = mat.customProgramCacheKey; C.name = (mat.name || '') + ':fallen'; C.userData = { ...mat.userData, fallen: true }; fallen.set(mat, C); } return C; }
+function fallOf(mat) { let C = fallen.get(mat); if (!C) { C = mat.clone(); C.onBeforeCompile = mat.onBeforeCompile; if (mat.customProgramCacheKey) C.customProgramCacheKey = mat.customProgramCacheKey; C.name = (mat.name || '') + ':fallen'; C.userData = { ...mat.userData, fallen: true }; fallen.set(mat, C); } return C; }
+
+// A long facade triangle crossing a partition can have its centre closer
+// to that partition than to its own plane. Tag exact wall and slab ranges
+// while rebuilding a damaged block, leaving intact towns alone.
+export function markSections(mb, snap) {
+  mb.markSection = wi => {
+    for (const [mat,g] of mb.groups) {
+      const ranges = g.sections ||= [];
+      const end = g.idx.length - (snap.get(mat)?.i || 0);
+      if (end > (ranges.at(-1)?.end || 0)) ranges.push({ end, wi });
+    }
+  };
+}
 
 // S: gen/structure.js structureOf(b, plan). opt.gone: the numbers of its parts that are down, in the order they fell; opt.fresh: a Set of those only now
 // coming down (the rest already lie); opt.flat; opt.glass: the materials that are glass (all of it is out of a building that's been hit); opt.anim
 export function collapsePass(mb, snap, frame, b, plan, S, opt = {}) {
+  delete mb.markSection;
   const [o, ex, ez] = frame, flat = !!opt.flat, H = plan.H, Htot = plan.F * plan.H, R = k => rnd(b.key, k), gone = opt.glass || new Set();
   const walls = S.walls, gx = S.gx, gz = S.gz, gy = S.gy, order = new Map((opt.gone || []).map((i, n) => [S.nodes[i].key, n]));
   const G = []; let wallG = null, most = 0;
@@ -105,17 +119,37 @@ export function collapsePass(mb, snap, frame, b, plan, S, opt = {}) {
       T = out; }
     return T; };
   // every triangle to the part it's of: a panel of the wall it lies on, or a square of floor, roof or whatever else
+  // Preserve complete triangles on unaffected walls and storeys. Cutting
+  // and duplicating all the rooms of a tower for a doorway is expensive.
+  const wallDamage = new Set(), slabDamage = new Set();
+  for (const i of opt.gone || []) {
+    const n = S.nodes[i];
+    if (n.wall) wallDamage.add(n.wall.wi);
+    else slabDamage.add(n.lvl);
+  }
   const pieces = new Map(), list = [];
   const pieceOf = (key, W) => { let P = pieces.get(key); if (!P) { P = { i: list.length, key, W, tris: [], bb: [1e9, 1e9, 1e9, -1e9, -1e9, -1e9] }; pieces.set(key, P); list.push(P); } return P; };
   G.forEach((q, gi) => { const g = q.g, T0 = g.idx.slice(q.s.i); g.idx.length = q.s.i;
+    const sections = g.sections || [];
+    delete g.sections;
+    let section = 0;
     for (let i = 0; i < T0.length; i += 3) { const a = T0[i], e = T0[i + 1], d = T0[i + 2]; if (a === e || e === d || a === d) continue;
       const cx = (lx(g, a) + lx(g, e) + lx(g, d)) / 3, cy = (ly(g, a) + ly(g, e) + ly(g, d)) / 3, cz = (lz(g, a) + lz(g, e) + lz(g, d)) / 3; let W = null, bd = 1e9;
-      for (const w of walls) { if (cy < w.wl.y0 - 0.1 || cy > w.wl.y1 + 0.1) continue; const al = w.alongX ? cx : cz, pp = Math.abs((w.alongX ? cz : cx) - w.cc); if (pp > w.m || al < w.a0 - 0.3 || al > w.a1 + 0.3) continue; if (pp < bd) { bd = pp; W = w; } }
+      while (section < sections.length && i >= sections[section].end) section++;
+      if (section < sections.length) W = walls[sections[section].wi] || null;
+      else for (const w of walls) { if (cy < w.wl.y0 - 0.1 || cy > w.wl.y1 + 0.1) continue; const al = w.alongX ? cx : cz, pp = Math.abs((w.alongX ? cz : cx) - w.cc); if (pp > w.m || al < w.a0 - 0.3 || al > w.a1 + 0.3) continue; if (pp < bd) { bd = pp; W = w; } }
+      if (!flat && (W ? !wallDamage.has(W.wi) : !slabDamage.size ||
+          !slabDamage.has(cellOf(gy, cy)) && cellOf(gy,ly(g,a)) === cellOf(gy,ly(g,e)) && cellOf(gy,ly(g,a)) === cellOf(gy,ly(g,d)))) {
+        g.idx.push(a,e,d);
+        q.own[a] = q.own[e] = q.own[d] = -1;
+        continue;
+      }
       let T = [a, e, d];
       if (W) { T = cut(g, T, W.alongX ? lx : lz, W.cuts); T = cut(g, T, ly, W.ys); } else { T = cut(g, T, lx, gx); T = cut(g, T, lz, gz); T = cut(g, T, ly, gy); }
       for (let k = 0; k < T.length; k += 3) { const x = (lx(g, T[k]) + lx(g, T[k + 1]) + lx(g, T[k + 2])) / 3, y = (ly(g, T[k]) + ly(g, T[k + 1]) + ly(g, T[k + 2])) / 3, z = (lz(g, T[k]) + lz(g, T[k + 1]) + lz(g, T[k + 2])) / 3;
         const P = W ? pieceOf('w' + W.wi + ':' + cellOf(W.cuts, W.alongX ? x : z) + ':' + Math.max(0, Math.min(1, Math.floor((y - W.wl.y0) / W.Hh))), W) : pieceOf('f' + cellOf(gx, x) + ':' + cellOf(gz, z) + ':' + cellOf(gy, y), null);
         P.tris.push(gi, T[k], T[k + 1], T[k + 2]); } } });
+  for (const q of G) q.fixed = q.g.idx.length;
   // each corner belongs to one part only (where two meet at a corner, each gets its own), and how big each part is
   for (const P of list) { const t = P.tris, bb = P.bb;
     for (let k = 0; k < t.length; k += 4) { const q = G[t[k]], g = q.g; for (let j = 1; j <= 3; j++) { let v = t[k + j]; const w = q.own[v]; if (w !== undefined && w !== P.i) { let dup = (q.dup ||= new Map()).get(v + ':' + P.i); if (dup === undefined) { dup = mix(g, v, v, 0); q.dup.set(v + ':' + P.i, dup); } v = t[k + j] = dup; } q.own[v] = P.i;
@@ -123,7 +157,7 @@ export function collapsePass(mb, snap, frame, b, plan, S, opt = {}) {
       g.idx.push(t[k + 1], t[k + 2], t[k + 3]); } }
   // the broken stuff inside a panel or a slab, seen at its edges: a block of it, just under its faces
   { const g = wallG.g, gi = G.indexOf(wallG); mb.setFrame(...frame);
-    for (const P of list) { const bb = P.bb, W = P.W, v0 = g.p.length / 3, k = 0.2 + 0.1 * R(300 + P.i), col = [k, k * 0.96, k * 0.92]; let box = null;
+    for (const P of list) { const bb = P.bb, W = P.W, v0 = g.p.length / 3, k = 0.2 + 0.1 * R(300 + (S.index.get(P.key) ?? 0)), col = [k, k * 0.96, k * 0.92]; let box = null;
       if (W) { const al0 = W.alongX ? bb[0] : bb[2], al1 = W.alongX ? bb[3] : bb[5]; if (al1 - al0 < 0.3 || bb[4] - bb[1] < 0.3) continue;
         if (W.wl.openings.some(op => op.a < al1 - 0.05 && op.b > al0 + 0.05 && W.wl.y0 + op.y0 < bb[4] - 0.05 && W.wl.y0 + op.y1 > bb[1] + 0.05)) continue;
         const t = Math.max(0.02, W.t / 2 - 0.015); box = W.alongX ? [al0, bb[1], W.cc - t, al1, bb[4], W.cc + t] : [W.cc - t, bb[1], al0, W.cc + t, bb[4], al1]; }
@@ -134,8 +168,8 @@ export function collapsePass(mb, snap, frame, b, plan, S, opt = {}) {
   for (const P of list) { const bb = P.bb, W = P.W; P.c = [(bb[0] + bb[3]) / 2, (bb[1] + bb[4]) / 2, (bb[2] + bb[5]) / 2];
     P.n = order.get(P.key); P.fall = bb[4] > 0.3 && (flat ? !P.key.endsWith(':0') || !!W : P.n !== undefined); }
   // (the glass of a part that's come down is gone: what's still in its wall stays in its frame)
-  G.forEach((q, gi) => { if (!q.glass) return; const g = q.g; g.idx.length = q.s.i; for (const P of list) { if (P.fall) continue; const t = P.tris; for (let k = 0; k < t.length; k += 4) if (t[k] === gi) g.idx.push(t[k + 1], t[k + 2], t[k + 3]); } });
-  for (const P of list.filter(P => P.fall).sort((p, q) => (p.n ?? 1e9) - (q.n ?? 1e9) || p.bb[1] - q.bb[1] || p.i - q.i)) { const bb = P.bb, W = P.W, i = P.i, dx = Math.max(0.06, bb[3] - bb[0]), dy = Math.max(0.06, bb[4] - bb[1]), dz = Math.max(0.06, bb[5] - bb[2]);
+  G.forEach((q, gi) => { if (!q.glass) return; const g = q.g; g.idx.length = q.fixed; for (const P of list) { if (P.fall) continue; const t = P.tris; for (let k = 0; k < t.length; k += 4) if (t[k] === gi) g.idx.push(t[k + 1], t[k + 2], t[k + 3]); } });
+  for (const P of list.filter(P => P.fall).sort((p, q) => (p.n ?? 1e9) - (q.n ?? 1e9) || p.bb[1] - q.bb[1] || p.i - q.i)) { const bb = P.bb, W = P.W, i = S.index.get(P.key) ?? P.i, dx = Math.max(0.06, bb[3] - bb[0]), dy = Math.max(0.06, bb[4] - bb[1]), dz = Math.max(0.06, bb[5] - bb[2]);
     const thin = W ? (W.alongX ? 'z' : 'x') : dy <= dx && dy <= dz ? 'y' : dx < dz ? 'x' : 'z', th = thin === 'y' ? dy : thin === 'x' ? dx : dz;
     let sgn = R(420 + i) < 0.5 ? -1 : 1; const outw = W?.wl.exterior && R(440 + i) < 0.45; if (W?.wl.exterior) { const o1 = W.cc < (W.alongX ? b.d : b.w) / 2 ? -1 : 1; sgn = outw ? o1 : -o1; }
     let q = [0, 0, 0, 1], cx = P.c[0] + (R(460 + i) - 0.5) * 1.2, cz = P.c[2] + (R(480 + i) - 0.5) * 1.2; const yb = Math.max(0, bb[1]), throwD = sgn * (dy / 2 + yb * (0.1 + 0.5 * R(500 + i)));
@@ -145,22 +179,64 @@ export function collapsePass(mb, snap, frame, b, plan, S, opt = {}) {
       let ax = 0, ay = 0, az = 0; { const t = P.tris; for (let k = 0; k < t.length; k += 4) { const g = G[t[k]].g, a = t[k + 1], e = t[k + 2], d = t[k + 3], ux = lx(g, e) - lx(g, a), uy = ly(g, e) - ly(g, a), uz = lz(g, e) - lz(g, a), vx = lx(g, d) - lx(g, a), vy = ly(g, d) - ly(g, a), vz = lz(g, d) - lz(g, a); let nx2 = uy * vz - uz * vy, ny2 = uz * vx - ux * vz, nz2 = ux * vy - uy * vx; if (nx2 * ax + ny2 * ay + nz2 * az < 0) { nx2 = -nx2; ny2 = -ny2; nz2 = -nz2; } ax += nx2; ay += ny2; az += nz2; } }
       const al = Math.hypot(ax, ay, az); if (al > 1e-6) { ax /= al; ay /= al; az /= al; if (ay < 0) { ax = -ax; ay = -ay; az = -az; } const hz = Math.hypot(ax, az); if (hz > 0.25) { q = qax(-az / hz, 0, ax / hz, Math.acos(Math.min(1, ay))); const out = dy / 2 + yb * (0.1 + 0.4 * R(500 + i)); cx -= ax / hz * out * hz; cz -= az / hz * out * hz; } } }
     const lim = outw || !W && bb[1] > Htot - 0.5 ? ap - 0.8 : -0.4; cx = Math.max(-lim, Math.min(b.w + lim, cx)); cz = Math.max(-lim, Math.min(b.d + lim, cz));
+    // A panel still caught by the neighbouring bay leaves a wedge of cover.
+    const adjacent = W && S.nodes[S.index.get(P.key)]?.side.some(j => !order.has(S.nodes[j].key));
+    const caught = !flat && adjacent && R(735+i) < .34;
+    if (caught) q = W.alongX ? qax(1,0,0,sgn*.97) : qax(0,0,1,-sgn*.97);
     const tilt = (flat ? 0.05 : (0.08 + 0.34 * R(560 + i)) * Math.min(1, 1.4 / Math.max(dx, dy, dz))) * (R(580 + i) < 0.5 ? -1 : 1), ph = R(600 + i) * Math.PI * 2;
     q = qmul(qax(Math.cos(ph), 0, Math.sin(ph), tilt), qmul(qax(0, 1, 0, (R(620 + i) - 0.5) * (flat ? 1.2 : 0.7)), q));
     // (how it lies, turned: its lowest corner is what touches, and how far it reaches round)
     let lowY = 0, reach = 0.3; { const t = P.tris; for (let k = 0; k < t.length; k += 4) { const g = G[t[k]].g; for (let j = 1; j <= 3; j++) { const v = t[k + j], w = qrot(q, lx(g, v) - P.c[0], ly(g, v) - P.c[1], lz(g, v) - P.c[2]); if (w[1] < lowY) lowY = w[1]; const h = Math.hypot(w[0], w[2]); if (h > reach) reach = h; } } }
-    const r = Math.min(2.2, reach * 0.6);
+    // Use a compact footprint. The old broad maximum propagated one
+    // high corner across an entire street's worth of debris.
+    const r = Math.min(1.42, reach * .43);
     let mx = 0, sum = 0, n = 0; const i0 = Math.max(0, Math.floor(cx - r - x0)), i1 = Math.min(nx - 1, Math.floor(cx + r - x0)), j0 = Math.max(0, Math.floor(cz - r - z0)), j1 = Math.min(nz - 1, Math.floor(cz + r - z0));
     for (let j = j0; j <= j1; j++) for (let ii = i0; ii <= i1; ii++) { const h = hgt[j * nx + ii]; if (h > mx) mx = h; sum += h; n++; }
-    const base = n ? 0.55 * mx + 0.45 * sum / n : 0, top = base + Math.min(th, 0.3) * (flat ? 0.2 : 0.6); for (let j = j0; j <= j1; j++) for (let ii = i0; ii <= i1; ii++) if (hgt[j * nx + ii] < top) hgt[j * nx + ii] = top;
-    let cy = base - lowY + 0.02; if (flat) cy = Math.min(cy, -lowY + 0.25 * R(640 + i));
+    const base = n ? .25*mx + .75*sum/n : 0, top = base + Math.min(th, .38) * (flat ? .2 : .68); for (let j = j0; j <= j1; j++) for (let ii = i0; ii <= i1; ii++) if (hgt[j * nx + ii] < top) hgt[j * nx + ii] = top;
+    const street = cx < 0 || cz < 0 || cx > b.w || cz > b.d;
+    // Small fittings and hanging trim may protrude well below the
+    // main face. Bed those into the heap instead of balancing on them.
+    const depth = Math.min(-lowY, Math.max(.12, .5*th) + Math.abs(tilt)*reach + (caught ? dy*.31 : .06));
+    let cy = base + depth + (street ? -.16 : .008); if (flat) cy = Math.min(cy, -lowY + 0.25 * R(640 + i));
+    if (W && yb < .4) {
+      P.pivot = -dy*.5;
+      P.tip = qrot(q,0,P.pivot,0);
+    }
     P.q = q; P.d = [cx - P.c[0], cy - P.c[1], cz - P.c[2]]; P.dust = 0.58 + 0.27 * R(660 + i);
-    const drop = Math.max(0.3, P.c[1] - cy); P.T = Math.min(1.9, Math.max(0.4, Math.sqrt(2 * drop / 9.8) * 1.15)); P.t0 = 0.3 * R(680 + i) + Math.min(0.5, yb * 0.02); }
+    const drop = Math.max(0.3, P.c[1] - cy); P.T = Math.min(2.6, Math.max(P.pivot ? .71 : .42, Math.sqrt(2 * drop / 9.8) * 1.06)); P.t0 = 0.3 * R(680 + i) + Math.min(0.5, yb * 0.02); }
+  // Spalled concrete and stone. A bounded batch shares the wall material,
+  // release time and collision buffer. No per-fragment scene objects.
+  if (!flat) {
+    const g = wallG.g;
+    let chips = 0;
+    for (const panel of list.filter(p => p.fall && p.W).sort((a,b) => a.n-b.n)) {
+      const w = panel.W, ni = S.index.get(panel.key);
+      const out = w.cc < (w.alongX ? b.d : b.w)*.5 ? -1 : 1;
+      for (let j = 0; j < 6 && chips < 120; j++, chips++) {
+        const noise = k => R(310000 + ni*197 + j*17 + k);
+        const side = (noise(0)-.5)*1.55, y = panel.c[1]+(noise(1)-.5)*.9;
+        const x = w.alongX ? panel.c[0]+side : w.cc;
+        const z = w.alongX ? w.cc : panel.c[2]+side;
+        const r = .045+.135*noise(2), v0 = g.p.length/3, tone = .25+.4*noise(3);
+        mb.box(wallG.mat, x-r,y-r*.58,z-r*.75,x+r,y+r*.58,z+r*.75,[tone,tone*.96,tone*.91]);
+        const spill = (w.wl.exterior ? out : (noise(4)-.5)*2)*(.3+noise(5)*3);
+        const tx = x + (w.alongX ? 2*noise(6)-1 : spill);
+        const tz = z + (w.alongX ? spill : 2*noise(6)-1);
+        const street = tx<0 || tz<0 || tx>b.w || tz>b.d;
+        const ty = r*.62 + (street ? -.15 : 0);
+        const chip = { i:list.length, key:panel.key, fall:true, c:[x,y,z], d:[tx-x,ty-y,tz-z],
+          dust:.83, q:qmul(qax(0,1,0,noise(7)*6),qax(1,0,0,noise(8)*1.15)), T:panel.T, t0:panel.t0 };
+        list.push(chip);
+        for (let v = v0; v < g.p.length/3; v++) wallG.own[v] = chip.i;
+      }
+    }
+  }
   if (flat) for (let k = 0; k < hgt.length; k++) hgt[k] = Math.min(hgt[k], 0.5);
-  const lain = [];      // the triangles of everything that's come down, where it lies (building-local): what's walked on and round (pileTris)
-  piles.set(b.key, { x0, z0, nx, nz, h: hgt, tris: null, v: (piles.get(b.key)?.v || 0) + 1 });
+  const batches = new Map([[0, []]]);      // the triangles of everything that's come down, where it lies (building-local): what's walked on and round (pileTris)
+  const pile = { x0, z0, nx, nz, h: hgt, tris: null, v: (piles.get(b.key)?.v || 0) + 1 };
+  piles.set(b.key, pile);
   // every corner taken where its part went (a standing one stays, dusted), then all of it onto surfaces seen from both sides (a part lies any way up)
-  const anim = opt.anim ? { o, ex, ez, groups: [], node: list.map(P => S.index.get(P.key)), pieces: list.map(P => { const ni = S.index.get(P.key), on = opt.carry?.get(ni); return P.fall && (!opt.fresh || opt.fresh.has(ni) || on !== undefined) ? { c: P.c, q: P.q, d: P.d, T: P.T, t0: on !== undefined ? on : P.t0 } : null; }), t: 0, T: 0 } : null;      // (carry: parts still in the air from the last time, with when each started, reckoned from now)
+  const anim = opt.anim ? { o, ex, ez, groups: [], node: list.map(P => S.index.get(P.key)), pieces: list.map(P => { const ni = S.index.get(P.key), on = opt.carry?.get(ni); return P.fall && (!opt.fresh || opt.fresh.has(ni) || on !== undefined) ? { c: P.c, q: P.q, d: P.d, pivot:P.pivot, tip:P.tip, T: P.T, t0: on ?? opt.times?.get(ni) ?? P.t0 } : null; }), t: 0, T: 0 } : null;      // (carry: parts still in the air from the last time, with when each started, reckoned from now)
   for (const q of G) { const g = q.g, s = q.s, n = g.p.length / 3 - s.v, loc = anim && new Float32Array(3 * n), pid = anim && new Int32Array(n).fill(-1), fin = q.glass ? null : new Float32Array(3 * n).fill(NaN);
     for (let v = s.v; v < g.p.length / 3; v++) { const P = list[q.own[v]]; if (!P) continue; if (P.fall) g.lit[v] = 0; const x = lx(g, v), y = ly(g, v), z = lz(g, v);
       if (anim) { loc[3 * (v - s.v)] = x; loc[3 * (v - s.v) + 1] = y; loc[3 * (v - s.v) + 2] = z; }
@@ -170,23 +246,86 @@ export function collapsePass(mb, snap, frame, b, plan, S, opt = {}) {
       if (fin) { const f = 3 * (v - s.v); fin[f] = X; fin[f + 1] = flat ? Math.min(Y, 0.4 + 0.12 * P.dust) : Y; fin[f + 2] = Z; }
       const nlx = g.n[3 * v] * ex[0] + g.n[3 * v + 2] * ex[2], nlz = g.n[3 * v] * ez[0] + g.n[3 * v + 2] * ez[2], [mx2, my2, mz2] = qrot(P.q, nlx, g.n[3 * v + 1], nlz);
       g.n[3 * v] = ex[0] * mx2 + ez[0] * mz2; g.n[3 * v + 1] = my2; g.n[3 * v + 2] = ex[2] * mx2 + ez[2] * mz2; }
-    if (fin) for (let k = s.i; k + 2 < g.idx.length; k += 3) { const a = 3 * (g.idx[k] - s.v), e = 3 * (g.idx[k + 1] - s.v), d = 3 * (g.idx[k + 2] - s.v); if (a < 0 || e < 0 || d < 0 || fin[a] !== fin[a] || fin[e] !== fin[e] || fin[d] !== fin[d]) continue; lain.push(fin[a], fin[a + 1], fin[a + 2], fin[e], fin[e + 1], fin[e + 2], fin[d], fin[d + 1], fin[d + 2]); }
+    if (fin) for (let k = s.i; k + 2 < g.idx.length; k += 3) { const a = 3 * (g.idx[k] - s.v), e = 3 * (g.idx[k + 1] - s.v), d = 3 * (g.idx[k + 2] - s.v); if (a < 0 || e < 0 || d < 0 || fin[a] !== fin[a] || fin[e] !== fin[e] || fin[d] !== fin[d]) continue; const part = anim?.pieces[pid?.[a / 3]];
+      const batch = part ? Math.ceil((part.t0 + part.T) * 5) : 0;
+      if (!batches.has(batch)) batches.set(batch, []);
+      batches.get(batch).push(fin[a], fin[a + 1], fin[a + 2], fin[e], fin[e + 1], fin[e + 2], fin[d], fin[d + 1], fin[d + 2]); }
     const C = fallOf(q.mat), h = mb.g(C), base = h.p.length / 3 - s.v; if (q.glass) C.userData.glassy = true;
     for (let k = 3 * s.v; k < g.p.length; k++) { h.p.push(g.p[k]); h.n.push(g.n[k]); h.c.push(g.c[k]); } for (let k = 2 * s.v; k < g.uv.length; k++) h.uv.push(g.uv[k]); for (let k = s.v; k < g.lit.length; k++) h.lit.push(g.lit[k]);
-    for (let k = s.i; k < g.idx.length; k++) h.idx.push(g.idx[k] + base);
+    // Reuse the town's compiled material variants. Reverse only detached
+    // faces, avoiding new double-sided programs for every finish at impact.
+    for (let k = s.i; k < g.idx.length; k += 3) {
+      const a = g.idx[k], b = g.idx[k+1], c = g.idx[k+2];
+      h.idx.push(a+base,b+base,c+base);
+      if (C.side !== 2 && list[q.own[a]]?.fall) h.idx.push(c+base,b+base,a+base);
+    }
     g.p.length = 3 * s.v; g.n.length = 3 * s.v; g.uv.length = 2 * s.v; g.c.length = 3 * s.v; g.lit.length = s.v; g.idx.length = s.i;
-    if (anim) anim.groups.push({ mat: C, v0: base + s.v, n, loc, pid }); }
-  piles.get(b.key).tris = new Float32Array(lain);
-  if (anim) for (const P of anim.pieces) if (P) anim.T = Math.max(anim.T, P.t0 + P.T);
+    if (anim) {
+      // A small breach should only animate the vertices of the loose panels.
+      const active = [];
+      for (let i = 0; i < n; i++) if (pid[i] >= 0) active.push(i);
+      if (active.length) anim.groups.push({ mat: C, v0: base + s.v, loc, pid, active: new Uint32Array(active) });
+    } }
+  // One packed buffer. Extend the walkable part only as each wave lands.
+  let count = 0;
+  for (const batch of batches.values()) count += batch.length;
+  const all = new Float32Array(count), landings = [];
+  let end = 0;
+  for (const [k, batch] of [...batches].sort((a,b) => a[0]-b[0])) {
+    all.set(batch, end);
+    end += batch.length;
+    if (k) landings.push({ time: k / 5, end });
+    else pile.tris = all.subarray(0, end);
+  }
+  if (anim) {
+    pile.moving = true;
+    pile.released = new Set(opt.gone);
+    const release = [];
+    for (let j = 0; j < anim.pieces.length; j++) {
+      const part = anim.pieces[j];
+      if (!part) continue;
+      anim.T = Math.max(anim.T, part.t0 + part.T);
+      if (part.t0 > 0) {
+        pile.released.delete(anim.node[j]);
+        release.push({ time: part.t0, node: anim.node[j] });
+      }
+    }
+    anim.contacts = { pile, all, landings, release: release.sort((a,b) => a.time-b.time) };
+  }
   return anim;
 }
 // the fall played: every part from where it stood to where it lies, turning as it drops. pos(mat) → the positions it's drawn from (or null).
 // → false once it's all down
 export function fallStep(A, dt, pos) {
   A.t += dt; const done = A.t >= A.T, { o, ex, ez } = A;
-  for (const Gp of A.groups) { const arr = pos(Gp.mat); if (!arr) continue; const { loc, pid, v0, n } = Gp; let last = -2, P = null, f = 0, q = null, dx = 0, dy = 0, dz = 0;
-    for (let v = 0; v < n; v++) { const pi = pid[v]; if (pi < 0) continue;
-      if (pi !== last) { last = pi; P = A.pieces[pi]; const e = Math.max(0, Math.min(1, (A.t - P.t0) / P.T)); f = e * e; const w = Math.max(-1, Math.min(1, P.q[3])), ang = 2 * Math.acos(w), sn = Math.sqrt(1 - w * w) || 1; q = qax(P.q[0] / sn, P.q[1] / sn, P.q[2] / sn, ang * f); dx = P.d[0] * e; dy = P.d[1] * f; dz = P.d[2] * e; }
+  if (A.contacts) {
+    const { pile, all, landings, release } = A.contacts;
+    let change = false, landed = false;
+    while (release.length && release[0].time <= A.t) {
+      pile.released.add(release.shift().node);
+      change = true;
+    }
+    while (landings.length && (done || landings[0].time <= A.t)) {
+      pile.tris = all.subarray(0, landings.shift().end);
+      pile.v++;
+      landed = true;
+    }
+    if (done) { pile.moving = false; pile.released = null; }
+    if (change || landed || done) A.onChange?.(landed, done, A.t);
+  }
+  for (const Gp of A.groups) { const arr = pos(Gp.mat); if (!arr) continue; const { loc, pid, v0, active } = Gp; let last = -2, P = null, f = 0, q = null, dx = 0, dy = 0, dz = 0;
+    for (const v of active) { const pi = pid[v]; if (pi < 0) continue;
+      if (pi !== last) { last = pi; P = A.pieces[pi]; const e = Math.max(0, Math.min(1, (A.t - P.t0) / P.T)); f = e * e; const w = Math.max(-1, Math.min(1, P.q[3])), ang = 2 * Math.acos(w), sn = Math.sqrt(1 - w * w) || 1; q = qax(P.q[0] / sn, P.q[1] / sn, P.q[2] / sn, ang * f); const travel = e * (2 - e);
+        dx = P.d[0] * travel; dy = P.d[1] * f; dz = P.d[2] * travel;
+        if (P.pivot) {
+          // Rotate the foot of a ground-level panel about its sill. Only
+          // slide the residual distance from that arc to the landing point.
+          const tip = qrot(q,0,P.pivot,0);
+          dx = (P.d[0]+P.tip[0])*f - tip[0];
+          dy = (P.d[1]+P.tip[1]-P.pivot)*f + P.pivot - tip[1];
+          dz = (P.d[2]+P.tip[2])*f - tip[2];
+        }
+      }
       const [rx, ry, rz] = qrot(q, loc[3 * v] - P.c[0], loc[3 * v + 1] - P.c[1], loc[3 * v + 2] - P.c[2]), X = P.c[0] + dx + rx, Y = P.c[1] + dy + ry, Z = P.c[2] + dz + rz, k = 3 * (v0 + v);
       arr[k] = o[0] + ex[0] * X + ez[0] * Z; arr[k + 1] = o[1] + Y; arr[k + 2] = o[2] + ex[2] * X + ez[2] * Z; } }
   return !done;

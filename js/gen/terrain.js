@@ -99,11 +99,16 @@ export function rawHeight(planet, x, z) {
 // is fluted with gullies running straight down it, and each finer set of gullies follows the ones it runs into, so they branch like
 // real drainage. Stripes aligned to the local fall line, in overlapping patches (Phacelle noise). Only + - * / and sqrt, as all generation.
 const LAT = 64;
+// Fixed-size slots per active planet and worker. A collision only recomputes a
+// sample. Keep full precision and never flush hundreds of thousands of entries at once.
 const lattice = new WeakMap();
 function latH(planet, i, j) {
-  let M = lattice.get(planet); if (!M) lattice.set(planet, M = new Map());
-  const k = i * 67108864 + j; let h = M.get(k); if (h !== undefined) return h;
-  h = rawHeight(planet, i * LAT, j * LAT); if (M.size > 250000) M.clear(); M.set(k, h); return h;
+  let M = lattice.get(planet);
+  if (!M) lattice.set(planet, M = { keys: new Float64Array(65536).fill(NaN), values: new Float64Array(65536) });
+  const k = i * 67108864 + j, slot = (Math.imul(i, 257) + j) & 65535;
+  if (M.keys[slot] === k) return M.values[slot];
+  const h = rawHeight(planet, i * LAT, j * LAT);
+  M.keys[slot] = k; M.values[slot] = h; return h;
 }
 const hashCell = (i, j, salt) => { let h = Math.imul(i, 0x27d4eb2d) ^ Math.imul(j, 0x165667b1) ^ salt; h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d); return (h ^ (h >>> 13)) >>> 0; };
 let GX = 0, GZ = 0;
@@ -118,14 +123,17 @@ const patches = new WeakMap();
 // One patch of gullies. Straight within itself: it takes one direction, read at its centre. Its direction is the fall of the land there plus the sides of the
 // larger gullies it lies on, so finer ones run into coarser ones and the whole thing branches like drainage.
 function patch(planet, o, i, j) {
-  let M = patches.get(planet); if (!M) patches.set(planet, M = new Map());
-  const key = (i + 2097152) * 2 ** 25 + (j + 2097152) * 8 + o; let P = M.get(key); if (P) return P;
+  let M = patches.get(planet);
+  if (!M) patches.set(planet, M = { keys: new Float64Array(32768).fill(NaN), values: new Array(32768) });
+  const key = (i + 2097152) * 2 ** 25 + (j + 2097152) * 8 + o;
+  const slot = (Math.imul(i, 181) + j + o * 5471) & 32767;
+  if (M.keys[slot] === key) return M.values[slot];
   const W = OCT[o][0], cell = W * 2.6, h = hashCell(i, j, 0x51ed + o * 977), cx = (i + ((h & 255) / 255 - 0.5) * 0.7) * cell, cz = (j + (((h >>> 8) & 255) / 255 - 0.5) * 0.7) * cell;
   fallAt(planet, cx, cz); let gx = GX, gz = GZ;
   if (o > 0) { stripes(planet, cx, cz, o - 1); gx += OCT[o - 1][1] * SW.dx * 0.55; gz += OCT[o - 1][1] * SW.dz * 0.55; }
   const len = Math.sqrt(gx * gx + gz * gz) || 1;
-  P = { px: -gz / len, pz: gx / len, cx, cz, ph: ((h >>> 16) & 255) / 255 };
-  if (M.size > 150000) M.clear(); M.set(key, P); return P;
+  const P = { px: -gz / len, pz: gx / len, cx, cz, ph: ((h >>> 16) & 255) / 255 };
+  M.keys[slot] = key; M.values[slot] = P; return P;
 }
 const SW = { v: 0, dx: 0, dz: 0 };
 function stripes(planet, x, z, o) {

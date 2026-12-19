@@ -1,18 +1,28 @@
 import * as THREE from 'three';
 
+// Keep letter sizes and UVs in design coordinates. Large settlements used
+// to allocate canvases taller than the device limit before uploading them.
+export function printSheet(width, height) {
+  const canvas = document.createElement('canvas');
+  const scale = Math.min(1, 4096 / Math.max(width, height), Math.sqrt(5242880 / (width * height)));
+  canvas.width = Math.ceil(width * scale);
+  canvas.height = Math.ceil(height * scale);
+  const ctx = canvas.getContext('2d');
+  ctx.scale(canvas.width / width, canvas.height / height);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.userData.townPrint = true;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 8;
+  return { ctx, texture };
+}
+
 // A shared printed sheet for the projecting address boards. The number is
 // the actual entrance address. Both sides are legible from the pavement.
 export function blockSigns(town, M) {
-  const canvas = document.createElement('canvas'),
-    w = 160,
-    h = 384,
-    columns = 12;
-  canvas.width = w * columns;
-  canvas.height = Math.max(1, Math.ceil(town.buildings.length / columns)) * h;
-  const ctx = canvas.getContext('2d'),
-    tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
+  const w = 160, h = 384;
+  const columns = Math.max(1, Math.ceil(Math.sqrt(town.buildings.length * h / w)));
+  const width = w * columns, height = Math.max(1, Math.ceil(town.buildings.length / columns)) * h;
+  const { ctx, texture: tex } = printSheet(width, height);
   const film = new THREE.MeshStandardMaterial({
     map: tex,
     emissiveMap: tex,
@@ -53,10 +63,10 @@ export function blockSigns(town, M) {
     ctx.restore();
     tex.needsUpdate = true;
     return [
-      (x + 2) / canvas.width,
-      (x + w - 2) / canvas.width,
-      1 - (y + h - 2) / canvas.height,
-      1 - (y + 2) / canvas.height,
+      (x + 2) / width,
+      (x + w - 2) / width,
+      1 - (y + h - 2) / height,
+      1 - (y + 2) / height,
     ];
   }
   return (mb, b, i, door, tint, paint, plan) => {

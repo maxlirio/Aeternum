@@ -15,7 +15,8 @@ export class RoadView {
   update(x, z) {
     for (const [r, G] of this.shown) if (G && away(r, x, z) > OUT) { this.group.remove(G); G.traverse(o => o.geometry?.dispose()); this.shown.delete(r); }
     if (this.busy) return;
-    let best = null, bd = IN; for (const r of knownLinks(this.planet)) { if (this.shown.has(r)) continue; const d = away(r, x, z); if (d < bd) { bd = d; best = r; } }
+    const shown = new Set([...this.shown.keys()].map(r => r.id));
+    let best = null, bd = IN; for (const r of knownLinks(this.planet)) { if (shown.has(r.id)) continue; const d = away(r, x, z); if (d < bd) { bd = d; best = r; } }
     if (best) { this.busy = true; this.shown.set(best, null); this.build(best).catch(e => console.error('road', e)).finally(() => { this.busy = false; }); }
   }
   async build(r) {

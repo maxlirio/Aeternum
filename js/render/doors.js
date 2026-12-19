@@ -32,7 +32,14 @@ export class DoorView {
   }
   // the doors of a building that's come down go with it
   drop(key) { (this.gone ||= new Set()).add(key); this.doors.forEach((d, i) => { if (d.b.key === key) this.place(i); }); }
-  place(i) { if (this.gone?.has(this.doors[i].b.key)) { this.m.makeScale(0, 0, 0); this.mesh.setMatrixAt(i, this.m); this.mesh.instanceMatrix.needsUpdate = true; return; }      // (its building's come down)
+  breach(key, broken) {
+    this.doors.forEach(({b,door},i) => {
+      if (b.key !== key || !broken(door)) return;
+      (this.broken ||= new Set()).add(i);
+      this.place(i);
+    });
+  }
+  place(i) { if (this.broken?.has(i) || this.gone?.has(this.doors[i].b.key)) { this.m.makeScale(0, 0, 0); this.mesh.setMatrixAt(i, this.m); this.mesh.instanceMatrix.needsUpdate = true; return; }      // (its building's come down)
    
     const { door, frame } = this.doors[i];
     const [, ex, ez] = frame;

@@ -49,6 +49,189 @@ suites.ringreal = () => {
   check(abed === people, `at night all are in bed (${abed} of ${people})`); check(bad === 0, `and in their own houses (${bad} out of place)`);
   check(out > people * 0.9, `at midday they're out on the street (${out} of ${people})`); check(jumps === 0, `nobody jumps (${jumps})`);
 };
+suites.acoustics = async () => {
+  const { cues } = await import('../js/render/cues.js');
+  const { Sound } = await import('../js/render/sound.js');
+  const { WorldAudio } = await import('../js/render/world-audio.js');
+  const { motorState } = await import('../js/render/motor.js');
+  const sound = new Sound();
+  let memory = 0;
+  for (const bank of ['actions','motors','places']) {
+    const data = readFileSync(new URL('../assets/acoustics/' + bank + '.wav', import.meta.url));
+    const rate = data.readUInt32LE(24), channels = data.readUInt16LE(22);
+    check(data.toString('ascii',36,40)==='data' && data.readUInt32LE(40)===data.length-44 &&
+      data.readUInt16LE(20)===1 && data.readUInt16LE(34)===16 && channels<=2, bank+' PCM header');
+    let end = 0;
+    for (const [key,takes] of Object.entries(cues)) for (const [group,offset,seconds] of takes) {
+      if (group!==bank) continue;
+      const first = Math.round(rate*offset)*channels, last = first+Math.round(seconds*rate)*channels;
+      check(first>=end && 44+last*2<=data.length && seconds>0, key+' clip bounds');
+      end = last;
+      let peak=0;
+      for (let i=first;i<last;i++) peak=Math.max(peak,Math.abs(data.readInt16LE(44+2*i)));
+      check(peak>400 && peak<32767,key+' audible with headroom');
+    }
+    memory+=2*(data.length-44);
+  }
+  check(memory<25*1024*1024,'decoded sound banks below 25 MiB');
+  for (const [name,takes] of Object.entries(cues)) {
+    for (let i=0;i<12;i++) {
+      const prior=sound.last[name];
+      sound.take(name);
+      check(takes.length===1 || prior!==sound.last[name],name+' consecutive takes differ');
+    }
+  }
+  let hole=false;
+  const world={planet:{seaLevel:-12},solidAt(x,y,z,r){return !hole && Math.abs(z-5.17)<.035+r;}};
+  const audio=new WorldAudio(sound,world);
+  sound.listen([0,0,0],0);
+  check(sound.place([-3,0,2]).pan>0 && sound.place([3,0,2]).pan<0,'right side of a +Z camera is -X');
+  check(audio.blocked([0,1.4,10],10),'thin wall covers gap between probes');
+  hole=true;
+  check(!audio.blocked([0,1.4,10],10),'new breach passes sound');
+  for (const [ctrl,kind] of [[{},'soil'],[{swimming:true},'water'],[{mode:'ladder'},'metal'],
+      [{feel:{firm:true}},'stone'],[{where:{b:{type:'house'}}},'wood'],[{where:{rubble:true}},'grit']])
+    check(audio.ground({pos:[0,0,0],...ctrl},0,false)===kind,kind+' footsteps');
+  const boat=motorState({speed:12,T:{kind:'boat',top:24,W:4}});
+  check(boat.boat && boat.speed===.5 && Number.isFinite(boat.load+boat.scrub),'boat wash follows hull speed');
+};
+
+suites.fieldtools = async () => {
+  const { impactAt, fractureOf, alreadyOpen, throughCut, distance, looseSpan } = await import('../js/gen/fracture.js');
+  const { FieldTools, obscured } = await import('../js/sim/field-tools.js');
+  const { Infantry } = await import('../js/sim/infantry.js');
+  const { Armor } = await import('../js/sim/armor.js');
+  const P = makePlanet(uni(1), HOMEWORLD), s = getSettlement(P,0,0);
+  const b = s.buildings.find(b => b.type !== 'ship' && buildingPlan(P,s,b).F >= 2);
+  const design=buildingPlan(P,s,b), x=b.w*.38, at=[x,1.35,.1];
+  const scar=impactAt(design,at,2.4,true), front=design.walls[scar[4]];
+  const F=fractureOf(design,[scar]), cuts=F.walls.get(front);
+  check(F.walls.size===1 && front.side==='front' && !F.floors.size,'charge opens the impacted wall only');
+  check(!impactAt(design,[b.w/2,1,b.d/2],2.4,true),'charge must touch the wall');
+  const box=[0,0,b.w,.3,0,design.H,-1,null,{axis:0,cuts}];
+  check(throughCut(box,x,.12,.3,.33,1.76) && !throughCut(box,x+2.45,.12,1.3),'body fits inside cut, blocked outside');
+  check(!throughCut(box,x+1.56,.12,.3,.35,1.8),'shoulders and legs must clear the edge');
+  const small=impactAt(design,[x+2.26,1.17,.12],1.1,true);
+  check(alreadyOpen(design,[scar],scar) && !alreadyOpen(design,[scar],small),'repeat hit skips work while a nearby impact still widens the breach');
+  const joined=fractureOf(design,[scar,small]);
+  check(distance(joined.walls.get(front),x+2.24,1.18)<0 && distance(cuts,x+2.24,1.18)>0,'adjacent impacts join');
+  const again=fractureOf(design,JSON.parse(JSON.stringify(joined.scars)));
+  check(JSON.stringify(again.faces)===JSON.stringify(joined.faces),'reload reproduces outline');
+  const heavy=fractureOf(design,[impactAt(design,[x,design.H,1],4.2)]);
+  check(heavy.frame.some(b=>b[7]==='beam') && heavy.frame.some(b=>b[7]==='post'),'structural members survive');
+  check(heavy.floorOpen(1,x,.5) && !heavy.floorOpen(1,design.core.xc+.1,.5),'torn floor with protected stairwell');
+  check(!heavy.faces.some(f=>f.w.side==='core') && !looseSpan(design,F,0),'core stands and supported upper facade stays put');
+  const door=design.doors[design.entrance];
+  check(fractureOf(design,[impactAt(design,[door.x,1.2,door.z],1.45,true)]).brokenDoors.has(door.id),'direct hit breaks door');
+
+  // Collision must change in the same simulation tick that a slab lets
+  // go, and the ground must stay clear until its triangles actually land.
+  const { fallStep } = await import('../js/render/ruin.js');
+  const early=fractureOf(design,heavy.scars,true);
+  check(!early.floors.size && early.faces.every(f=>f.w.k===1),'first stage is confined to the storey hit');
+  const { fracturedWall, spalls }=await import('../js/render/fracture.js');
+  const { piles }=await import('../js/render/ruin.js');
+  const { CollisionWorld }=await import('../js/player/collision.js');
+  const world=new CollisionWorld(P,s,()=>false);
+  world.flora=false;
+  const point=(u,y,v)=>{
+    const [px,pz]=s.toWorld(b.O[0]+u*b.ex[0]+v*b.ez[0],b.O[1]+u*b.ex[1]+v*b.ez[1]);
+    return [px,world.baseOf(b)+y,pz];
+  };
+  const install=fracture=>{
+    world.holes=q=>q===b ? {fracture} : null;
+    world.cols.delete(b.key);
+  };
+  const low=point(x,.58,.15);
+  check(world.solidAt(...low,.01,false),'wall stops a low shot before the blast');
+  install(again);
+  const post=again.frame.find(p=>p[7]==='post');
+  check(!world.solidAt(...low,.01,false),'restored aperture passes the shot');
+  check(world.solidAt(...point((post[0]+post[2])/2,.6,.15),.01,false),'post stops a shot');
+  const [gx,gy,gz]=point(x,design.H,.5);
+  check(world.groundAt(gx,gz,gy).h>gy-.15,'storey supports a player');
+  install(heavy);
+  check(world.groundAt(gx,gz,gy).h<gy-.25,'an open slab cannot support a player');
+  const [sx,sy,sz]=point(design.core.xc+.44,design.H,.6);
+  check(world.groundAt(sx,sz,sy).h>=sy-.01,'retained stairs still have a landing');
+  const scratch=()=>({p:[],n:[],idx:[],c:[],lit:[],uv:[]});
+  const skin=scratch(), concrete=scratch(), metal=scratch(), M={concrete,metal};
+  const mb={g:m=>m,tn:(...v)=>v,tp:(...v)=>v,setFrame(){}};
+  const cut=fractureOf(design,[impactAt(design,[x,1.5,.1],1.2,true)]);
+  fracturedWall(mb,M,front,{default:skin},[1,1,1],cut.walls.get(front),x-2,x+2,0,3);
+  check(skin.idx.length && concrete.idx.length && skin.p.every(Number.isFinite),'mesh includes a solid lining at the breach');
+  let centre=false;
+  for(let i=0;i<skin.p.length;i+=9) {
+    const a=(skin.p[i]+skin.p[i+3]+skin.p[i+6])/3, y=(skin.p[i+1]+skin.p[i+4]+skin.p[i+7])/3;
+    if (Math.hypot(a-x,y-1.5)<.52) centre=true;
+  }
+  check(!centre && skin.n.includes(-1) && skin.n.includes(1),'opening passes through both sides of the mesh');
+  const ref=[[0,0,0],[1,0,0],[0,0,1]];
+  const falling=spalls(mb,M,ref,b,design,heavy,{id:0});
+  const settled=concrete.p.slice();
+  check(falling && !piles.get(b.key).tris.length,'debris starts clear of the ground');
+  fallStep(falling,0,()=>concrete.p);
+  check(concrete.p.some((x,i)=>Math.abs(settled[i]-x)>.05),'debris moves independently');
+  fallStep(falling,10,()=>concrete.p);
+  check(piles.get(b.key).tris.length>0 && concrete.p.every((x,i)=>Math.abs(settled[i]-x)<.001),'fragments settle into their collision geometry');
+  piles.delete(b.key);
+  const all = new Float32Array(18);
+  const pile = { v:1, moving:true, released:new Set(), tris:all.subarray(0,0) };
+  const anim = { t:0, T:2, groups:[], contacts:{pile,all,
+    release:[{time:.25,node:3},{time:1,node:5}],
+    landings:[{time:.8,end:9},{time:2.1,end:18}]} };
+  const step = dt => fallStep(anim,dt,()=>null);
+  check(step(.3) && pile.released.has(3) && !pile.released.has(5) && !pile.tris.length, 'floor holds while wall falls');
+  check(step(.6) && pile.tris.length===9 && !pile.released.has(5), 'first debris becomes cover');
+  check(step(.3) && pile.released.has(5), 'unsupported floor releases');
+  check(!step(.9) && !pile.moving && !pile.released && pile.tris.length===18, 'all fragments settle');
+
+  const block = { w:10,d:9 }, town = { buildings:[block] }, plan = { H:3,F:2,slabs:[{ k:1,y:3 }] };
+  let floor = 3, obstructed = false, blasts = 0;
+  const w = {
+    near:()=>[block], townOf:()=>town, toB:(_,x,z)=>[x,z], fromBVec:(_,x,z)=>[x,z], baseOf:()=>0,
+    colliders:()=>({plan}), ceilingAt:()=>Infinity, solidAt:(x,y,z)=>Math.abs(z)<.06 && y<2.9,
+    resolve:(x,z)=>[x,z], rayHard:()=>obstructed ? 1 : null, hardAt:(x,y,z)=>y<0,
+    groundAt:(x,z)=>({h:z>0 ? floor : 0,where:{b:block}})
+  };
+  const c = { pos:[5,0,-10] }, origin = [5,3,-10], dir = [0,0,1];
+  const kit = new FieldTools(w,{blast:()=>blasts++});
+  obstructed=true;
+  kit.use('grapple',c,origin,dir);
+  check(!kit.rope && !kit.cool.grapple, 'blocked approach costs no charge');
+  obstructed=false;
+  kit.use('grapple',c,origin,dir);
+  check(!!kit.rope, 'hook locks on the exposed slab');
+  kit.pull(c,.3);
+  floor=0;
+  check(!kit.pull(c,.03) && !kit.rope && !c.grounded, 'line releases on loss of support');
+  floor=3;
+  c.pos=[5,0,-10];
+  kit.step(4,c,true);
+  kit.use('grapple',c,origin,dir);
+  for(let i=0;i<150;i++) kit.pull(c,1/60);
+  check(!kit.rope && c.grounded && c.pos[2]>0 && Math.abs(c.pos[1]-3)<.1, 'arrive on real ground');
+  c.pos=[5,0,-10];
+  kit.use('breach',c,[5,1.2,-10],dir);
+  kit.step(2,c,true);
+  check(!blasts,'armed fuse');
+  kit.step(.5,c,true);
+  kit.use('breach',c,[5,1.2,-10],dir);
+  check(blasts===1 && !kit.charge,'one detonation and cooldown');
+  kit.use('smoke',c,origin,dir);
+  for(let i=0;i<180;i++) kit.step(1/60,c,true);
+  check(kit.clouds.length===1 && kit.clouds[0].p[1]<1.4, 'canister falls before bloom');
+  const p=kit.clouds[0].p, a=[p[0]-8,0,p[2]], z=[p[0]+8,0,p[2]];
+  const I = new Infantry({ground:()=>0,hooks:{obscured:(...args)=>obscured(kit.clouds,...args)}});
+  const armor = new Armor(I,{}), gun = [a[0],2,a[2]], chest = [z[0],1.1,z[2]];
+  check(!I.sees(a,z) && !armor.sees(gun,chest), 'smoke blocks infantry and armor');
+  check(!obscured(kit.clouds,a,z,8,8) && !obscured(kit.clouds,p,[p[0]+1,p[1],p[2]]), 'see over smoke and at close range');
+  check(!obscured(kit.clouds,a,[p[0]-6,0,p[2]]), 'cloud beyond target');
+  kit.step(12,c,true);
+  check(I.sees(a,z) && armor.sees(gun,chest) && !kit.clouds.length, 'visibility returns');
+};
+
+
 suites.structure = () => {
   // What holds a building up (gen/structure.js): as built nothing's unsupported; a hole in a wall is a hole, and the building stands; a storey that
   // loses its outer walls brings down everything over it and leaves what's beside and below
@@ -159,6 +342,57 @@ suites.seams = () => {
       if (!check(left === right, `seam mismatch size ${size} k ${k}`)) break;
     }
   }
+};
+
+suites.deployment = async () => {
+  const { WorldStore } = await import('../js/world/store.js');
+  const { MemoryBackend } = await import('../js/world/store-mem.js');
+  const { deploySoldier, payService } = await import('../js/game/deployment.js');
+  const { getPopulation } = await import('../js/gen/population.js');
+  const { newCharacter } = await import('../js/gen/character.js');
+  const { kitOf, fitted, recordOf } = await import('../js/game/service.js');
+  const seed=uni(27), planet=makePlanet(seed,HOMEWORLD), town=getSettlement(planet,0,0);
+  const pop=getPopulation(planet,town),backend=new MemoryBackend(),store=new WorldStore(backend);
+  store.create(seedHex(seed),1000,Date.now());
+  const life=newCharacter(seed,planet,town,pop,1,1000);
+  Object.assign(life,{hp:76,pos:[7,5,2],weapon:'knife',inventory:[{id:'ration',n:4}],credits:913});
+  store.setPlayer(life);
+  const kit=kitOf(store.meta,life.inventory);
+  kit.owned.pistol=1; kit.loadout.sidearm='pistol';
+  kit.condition={vest:{hp:86}};
+  recordOf(store.meta,life.name);
+  await store.flush();
+  const original=JSON.stringify(life), gear=JSON.stringify(fitted(kit));
+  const first=deploySoldier(store,seed,planet,town,pop,1001);
+  check(first.id!==life.id && first.name!==life.name && first.weapon===kit.loadout.primary,'WAR has a separate identity with the equipped primary');
+  check(fitted(kit).weapons.every(id=>first.inventory.some(v=>v.id===id)) &&
+    !first.inventory.some(v=>v.id==='ration'),'only fitted weapons are issued');
+  first.hp=0;first.pos[0]+=60;first.inventory.length=0;
+  store.meta.kit.condition.vest.hp=0;
+  store.touchPlayer();
+  await store.flush();
+  const backup=store.exportJSON();
+  check(JSON.stringify(JSON.parse(backup).player)===original,'backup during combat retains LIFE');
+  const reload=new WorldStore(backend);await reload.open();
+  check(JSON.stringify(reload.player)===original && JSON.stringify(fitted(reload.meta.kit))===gear,'autosave preserves character and equipment');
+  const next=deploySoldier(store,seed,planet,town,pop,1200);
+  check(next.id!==first.id && next.name!==first.name && next.name!==life.name && next.hp===100 &&
+    JSON.stringify(fitted(store.meta.kit))===gear,'redeployment has fresh health, identity and copied gear');
+  const { Scheduler } = await import('../js/sim/scheduler.js');
+  const sched=new Scheduler(store);
+  let civilian=null;
+  sched.on('work.review',(_,ctx)=>{civilian=ctx.store.player;});
+  store.schedule({at:1201,kind:'work.review',target:'player/job',data:{}});
+  sched.runDue(1202,{store});
+  check(civilian===life && store.player===next && store.deployment.since===1001,'civilian jobs see LIFE without replacing the active soldier');
+  payService(store,117);
+  check(life.credits===1030 && next.credits===0,'mission reward reaches the persistent account once');
+  store.endDeployment();
+  check(store.player===life && store.meta.kit===kit && !store.deployment,'LIFE restores the original character and kit');
+  const third=deploySoldier(reload,seed,planet,town,pop,1300);
+  check(third.id!==first.id && third.name!==first.name,'deployment count survives a reload');
+  await reload.importJSON(backup);
+  check(!reload.deployment && JSON.stringify(reload.player)===original,'restore during WAR clears temporary state');
 };
 
 suites.persistence = async () => {
@@ -3215,6 +3449,35 @@ suites.geography = async () => {
   console.log(`  Ocean ${Math.round(town.water * 100)}% on chart, ${Math.round(wet / 12)}% sampled. Deepest ${Math.round(deep)} m. Max seam step ${cliff.toFixed(3)} m.`);
 };
 
+suites.streaming = async () => {
+  const { CollisionWorld } = await import('../js/player/collision.js');
+  const { getPopulation } = await import('../js/gen/population.js');
+  const { buildingPlan } = await import('../js/gen/building.js');
+  const { slopeHere, weathering } = await import('../js/gen/terrain.js');
+  const p = makePlanet(uni(2), HOMEWORLD), s = getSettlement(p, 0, 0), b = s.buildings[0];
+  const pop = getPopulation(p, s), plan = buildingPlan(p, s, b);
+  const sample = (x, z) => [slopeHere(p, x, z), weathering(p, x, z, rawHeight(p, x, z))];
+  const before = sample(57, -37);
+  for (let i = 1; i <= 220; i++) {
+    getSettlement(p, i, 1);
+    sample(57 + 64 * i, -37 - 257 * 64 * i);
+  }
+  check(getSettlement(p, 0, 0) === s, 'a still occupied town survives eviction from recent regions');
+  check(getPopulation(p, s) === pop && buildingPlan(p, s, b) === plan, 'active residents and plans keep their identity');
+  check(digest(sample(57, -37)) === digest(before), 'terrain samples survive deliberate cache collisions');
+  const world = new CollisionWorld(p, s, () => false);
+  const first = world.colliders(b);
+  for (let i = 0; i < 430; i++) world.colliders({ ...b, key: 'temporary-' + i, plan });
+  check(world.cols.size <= 384 && !world.cols.has(b.key), 'old collision sets leave memory');
+  const again = world.colliders(b);
+  check(again !== first && digest(again.walls) === digest(first.walls), 'returning recreates the same walls');
+  const craft = { ...b, key: 'returning-ship', plan };
+  world.addStructure(craft);
+  world.colliders(craft);
+  world.removeStructure(craft);
+  check(!world.cols.has(craft.key), 'departing ship releases collision data');
+};
+
 suites.gencache = async () => {
   // explore-to-generate, remembered: far country is let go (memory stays flat over a long trip), and what comes back is the same; the cache round-trips; where you've been is noted
   const R = await import('../js/gen/rivers.js'), { GenCache, noteExplored } = await import('../js/world/gencache.js');
@@ -3265,6 +3528,8 @@ suites.front = async () => {
   const tally = { peace: 0, cold: 0, 'border war': 0, war: 0 }; for (let n = 1; n < 120; n++) for (const r of makePlanet(uni(n), HOMEWORLD).genome.society.relations) tally[r.state]++;
   console.log('  relations over 120 worlds: ' + JSON.stringify(tally));
 };
+suites.deckshift = async () => (await import('./test-deck-shift.mjs')).testDeckShift();
+
 suites.fleetdecks = async () => {
   // every great ship has its own insides: its own layout, the deck length the game places it by matching that layout, and its own model file
   const { fleetOf } = await import('../js/gen/capital.js'), L = JSON.parse(readFileSync(new URL('../assets/ships/capital.json', import.meta.url), 'utf8'));

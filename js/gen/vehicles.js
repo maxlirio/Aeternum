@@ -19,10 +19,11 @@ export const typeOf = v => TYPES[v.type || 'speeder'];
 export const SPEEDER = { L: 2.6, W: 1.0, H: 1.05, seat: 0.86, price: 1800 };   // (the original bike; kept for old saves and tests)
 export const VEHICLE_COLOURS = 7;   // render/props.js PAINTS_VEHICLE
 
-const cache = new Map();
+const cache = new WeakMap();
 export function parkedVehicles(planet, s) {
   const ck = (planet.frontier || 0) + '|' + planet.universeSeed.join(':') + '|' + s.key;
-  if (cache.has(ck)) return cache.get(ck);
+  const cached = cache.get(s);
+  if (cached?.ck === ck) return cached.value;
   const pop = getPopulation(planet, s), rng = new Rng(derive(planet.universeSeed, 'vehicles', [hashStr(5, s.key)]));
   const want = new Map();                        // building key → [{ type, owner, ownerName, forSale }]
   const add = (b, v) => (want.get(b.key) || want.set(b.key, []).get(b.key)).push(v);
@@ -44,7 +45,7 @@ export function parkedVehicles(planet, s) {
       out.push({ id: `${b.key}~${i++}`, kind: T.kind, b: b.key, ...v, pos: sp.pos, facing: sp.facing, colour: T.paint ? -1 : rng.int(0, VEHICLE_COLOURS - 1) });
     }
   }
-  cache.set(ck, out);
+  cache.set(s, { ck, value: out });
   return out;
 }
 

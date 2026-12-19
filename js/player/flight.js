@@ -68,7 +68,7 @@ export class Flight {
   }
   feet(x, z, f = this.facing) {
     const fx = Math.sin(f), fz = Math.cos(f), rx = -Math.cos(f), rz = Math.sin(f), a = this.L.D * 0.32, b = this.L.W * 0.3;
-    return [[a, b], [a, -b], [-a, b], [-a, -b]].map(([u, v]) => { const px = x + fx * u + rx * v, pz = z + fz * u + rz * v; return Math.max(this.world.groundAt(px, pz, this.pos[1] + 2).h, this.planet.seaLevel); });
+    return [[a, b], [a, -b], [-a, b], [-a, -b]].map(([u, v]) => { const px = x + fx * u + rx * v, pz = z + fz * u + rz * v; return Math.max(this.world.groundAt(px, pz, this.pos[1] + 2, this.ai).h, this.planet.seaLevel); });
   }
   // the top of the highest boulder (or rock standing out of a hillside) under the hull: its middle, its four corners and its nose
   rockUnder(x, z, f = this.facing) {
@@ -143,7 +143,7 @@ export class Flight {
     else if (this.vtol && this.throttle > 0.15 && V > this.vs) this.vtol = false;
     let h;
     if (this.assist && this.vtol && U[1] > 0.55) {
-      const agl = this.pos[1] - Math.max(this.world.groundAt(this.pos[0], this.pos[2], this.pos[1]).h, this.planet.seaLevel);
+      const agl = this.pos[1] - Math.max(this.world.groundAt(this.pos[0], this.pos[2], this.pos[1], this.ai).h, this.planet.seaLevel);
       const want = inp.up ? 10 + Math.min(20000, Math.max(0, agl) * 0.25) : inp.down && agl > 2000 ? -Math.min(20000, agl * 0.25) : inp.down ? -Math.min(8, 0.6 + agl * 0.35) : 0, uy = Math.max(0.2, U[1]);   // a hover descent flares near the ground
       const need = m * (G + 2.2 * (want - this.vel[1])) - (force[1] + m * G);
       h = this.onGround && !inp.up ? 0 : clamp(need / (this.hoverMax * (1 + vac * 60 + sstep(200, 1500, y0) * 2.5) * uy), 0, 1);
@@ -198,14 +198,22 @@ export class Flight {
     // move; the town's walls are in the way
     let [x, y, z] = add(this.pos, this.vel, dt);
     const nf = this.fwd, hl = Math.hypot(nf[0], nf[2]) || 1, hx = nf[0] / hl, hz = nf[2] / hl;
+    // An AI pilot already measured its clearance before this short step.
+    // Skip tree, boulder and landing-gear samples high over open ground.
+    // Keep the wall sweep, and all checks for the player's ship, the
+    // megacity, elevated structures, steep approaches and low passes.
+    const city = this.world.city;
+    const high = this.ai && inp.clearance > 200 && !this.onGround && this.airspeed < 950 &&
+      !this.planet.genome?.noGround && (!city || Math.abs(x-city.cx) > city.R+1500 || Math.abs(z-city.cz) > city.R+1500) &&
+      !this.world.near?.(x, z)?.length;
     let push = 0;
     for (const k of [-0.3, 0, 0.3]) {
       const cx = x + hx * this.L.D * k, cz = z + hz * this.L.D * k;
-      const [rx, rz] = this.world.resolve(cx, cz, y, this.L.W * 0.45, this.L.H, false, false, false);
+      const [rx, rz] = this.world.resolve(cx, cz, y, this.L.W * 0.45, this.L.H, false, false, false, high);
       if (rx !== cx || rz !== cz) { x += rx - cx; z += rz - cz; push = Math.max(push, Math.hypot(rx - cx, rz - cz)); }
     }
     // a tree in the way: a hull going at it breaks it and goes on, a little slower and dented, the more so the bigger the tree (a car's way with a sapling)
-    if (this.world.flora && !this.onGround) { const r = this.L.W * 0.45, sp = len(this.vel);
+    if (!high && this.world.flora && !this.onGround) { const r = this.L.W * 0.45, sp = len(this.vel);
       floraNear(this.planet, x, z, r + 1.5, P => { if (!P.solid || P.felled || y > P.y + P.size || y + this.L.H < P.y || Math.hypot(x - P.x, z - P.z) > r + P.solid) return;
         if (sp < 12) { const dx = x - P.x, dz = z - P.z, d = Math.hypot(dx, dz) || 1, R = r + P.solid; x = P.x + dx / d * R; z = P.z + dz / d * R; return; }     // (slow, a trunk's a trunk: it holds you off, as it holds off someone walking)
         felledOf(this.planet).set(fellKey(P), +this.facing.toFixed(2)); P.felled = { a: this.facing }; this.felled++;
@@ -213,13 +221,13 @@ export class Flight {
         this.impact = Math.max(this.impact, Math.min(18, 4 + P.size * 0.3 + P.solid * 4)); this.struck ??= 'a tree'; });
     }
     // a rock in the way: up to about half the hull's height it rides up over it, scraping (sparks, a dent, a hop, a little speed lost); taller, it's a wall
-    { const hs = Math.hypot(this.vel[0], this.vel[2]), top = hs > 12 ? this.rockUnder(x, z, Math.atan2(hx, hz)) : -Infinity;
+    { const hs = Math.hypot(this.vel[0], this.vel[2]), top = !high && hs > 12 ? this.rockUnder(x, z, Math.atan2(hx, hz)) : -Infinity;
       if (top > y) { const step = top - y;
         if (step < this.L.H * 0.5) { y = top; this.vel[1] = Math.max(this.vel[1], Math.min(6, step * 5)); const k = 1 - Math.min(0.06, step * 0.04); this.vel = this.vel.map(v => v * k); this.impact = Math.max(this.impact, Math.min(18, 5 + step * 8)); this.belly = true; this.struck = 'a rock'; }
         else { this.impact = Math.max(this.impact, hs); this.struck = 'a rock'; this.vel[0] *= 0.2; this.vel[2] *= 0.2; } } }
     if (push > 0.01 && Math.hypot(this.vel[0], this.vel[2]) > 3) { this.impact = Math.max(this.impact, Math.hypot(this.vel[0], this.vel[2])); this.struck = 'a wall'; this.vel[0] *= 0.2; this.vel[2] *= 0.2; }
     // the ground: gear takes a gentle touchdown; hard, steep or banked is a crash
-    const g = Math.max(...this.feet(x, z, Math.atan2(hx, hz)));
+    const g = high ? -Infinity : Math.max(...this.feet(x, z, Math.atan2(hx, hz)));
     if (y <= g) {
       const sink = -this.vel[1], hspd = Math.hypot(this.vel[0], this.vel[2]);
       if (!this.onGround && (sink > LAND_SINK * 2 || Math.abs(this.roll) > 0.45 || this.pitch < -0.25)) { this.impact = Math.max(this.impact, sink + hspd * 0.3); this.belly = sink > hspd; }
@@ -240,7 +248,7 @@ export class Flight {
   get airspeed() { return len(this.vel); }
   get stalled() { return this.stall > 0.5; }
   get vs_() { return this.vel[1]; }
-  altitude() { return this.pos[1] - Math.max(this.world.groundAt(this.pos[0], this.pos[2], this.pos[1]).h, this.planet.seaLevel); }
+  altitude() { return this.pos[1] - Math.max(this.world.groundAt(this.pos[0], this.pos[2], this.pos[1], this.ai).h, this.planet.seaLevel); }
   landingProblem() {
     if (!this.onGround) return 'not on the ground';
     if (this.speed > LAND_SPEED) return 'still moving';

@@ -1,7 +1,5 @@
-// The game over the world: one of you, who keeps everything they earn. You fit yourself out from your armoury (what you own: guns, blades,
-// armour, what you carry), choose where to go (a deployment on the war, or just a life in the world, with the same kit either way), and what
-// you do there pays: credits, to buy more with, and standing, which is what the world calls your name. Going down ends the deployment, not
-// you: you're carried out, and everything you own and have earned is still yours. Pure: no three.js, no store, no DOM.
+// One persistent LIFE character owns the armoury. WAR assigns each
+// deployment a new soldier and a copy of the fitted equipment.
 import { weaponCard } from '../gen/weapon-options.js';
 import { ARMS } from '../gen/weapons.js';
 import { WARDROBE, ISSUE_OUTFIT } from './outfits.js';
@@ -16,8 +14,8 @@ export const TIERS = [
 ];
 // where you can go; ready false: not open yet (it says what it will be)
 export const AREAS = [
-  { key: 'war', name: 'Deploy', say: 'Choose where on the war you go, and how you go in: in a fighter, or on foot with what you\'ve fitted out.', ready: true },
-  { key: 'life', name: 'A life', say: 'No orders. Work, people, trouble: the world as it is, with everything you own.', ready: true },
+  { key: 'war', name: 'WAR', say: 'Deploy as a new soldier with your fitted loadout. Mission pay and standing carry over.', ready: true },
+  { key: 'life', name: 'LIFE', say: 'Return to your character, home, work and belongings.', ready: true },
   { key: 'heist', name: 'Heists', say: 'Plan it, break in, get out with it, lose the law.', ready: false },
   { key: 'law', name: 'Law enforcement', say: 'The other side of a heist: answer the call, give chase, bring them in.', ready: false },
 ];

@@ -469,3 +469,24 @@ export function slidePose(at, facing, t) {
     lf: limb(within(trail, hipOf(pelvis, R, -1), LEG * 0.99)), rf: limb(within(lead, hipOf(pelvis, R, 1), LEG * 0.99)) };
   return poseOf('slide', pelvis, n, lean, limbs, add(add(pelvis, F, 4), [0, 0.8, 0]));
 }
+
+// A powered reel in the right hand, the left hand guards the line. Bring
+// the leading knee up under tension and extend both feet for the landing.
+export function grapplePose(at, facing, anchor, amount) {
+  const n = [-Math.sin(facing), 0, -Math.cos(facing)], { f, R } = frame(n);
+  const k = Math.sin(Math.PI*clamp(amount,0,1));
+  const pelvis = add(at,[0,BODY.hipHeight+.08*k,0]);
+  const lean = -.23*k, up = add([0,1,0], f, lean);
+  const rh = add(add(add(pelvis,R,.13),f,.43),[0,.51+k*.14,0]);
+  const d = sub(anchor,rh), lh = add(add(rh,d,.15/Math.max(.3,len(d))),R,-.18);
+  const foot = s => {
+    const p = add(add(at,R,s*.13),f,(s === 1 ? .34 : -.19)*k);
+    p[1] += BODY.ankle + (s === 1 ? .38 : .18)*k;
+    return limb(within(p,hipOf(pelvis,R,s),LEG*.99));
+  };
+  return poseOf('hold',pelvis,n,lean,{
+    rh:limb(within(rh,shoulderOf(pelvis,up,R,1),ARM)),
+    lh:limb(within(lh,shoulderOf(pelvis,up,R,-1),ARM)),
+    rf:foot(1),lf:foot(-1)
+  },anchor);
+}

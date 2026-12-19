@@ -1,3 +1,4 @@
+import { workDeck } from '../gen/work-decks.js';
 // Ships as they are now: generated on their pads (gen/ships.js), with what has happened
 // laid over — bought, stolen, flown, landed somewhere else, ramp raised or forced.
 // `ship/<id>` = { at?: { c: [x, y, z] ground point under the centre, facing }, flying?,
@@ -47,6 +48,10 @@ export function frameOf(s, sh) {
 // resting on uneven ground stands on its highest foot, so the stern may be above the grass).
 export function structureOf(s, sh, doorPassable, planet = null) {
   let plan = shipPlan(sh.model);
+  if (sh.fleet) {
+    const work = workDeck(sh.model.replace(/_decks$/, ''),plan.layout);
+    if (work) plan = { ...plan, work, props: plan.props.concat(work.fixtures) };
+  }
   const fr = frameOf(s, sh), { W, D } = plan.layout;
   if (planet) {
     const R = plan.layout.ramp, lx = (R.x0 + R.x1) / 2, lz = R.z0, u = fr.O[0] + fr.ex[0] * lx + fr.ez[0] * lz, v = fr.O[1] + fr.ex[1] * lx + fr.ez[1] * lz;

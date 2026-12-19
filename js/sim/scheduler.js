@@ -28,8 +28,18 @@ export class Scheduler {
       const h = this.handlers.get(j.kind);
       if (!h) console.warn('no handler for job', j.kind);
       else {   // something set going in another town runs there: its people, its law, and anything it sets going in turn
-        const was = this.store.jobTown; this.store.jobTown = j.town || null;
-        try { h(j, j.town && this.ctxFor ? this.ctxFor(j.town, ctx) : ctx); } finally { this.store.jobTown = was; }
+        const was = this.store.jobTown;
+        this.store.jobTown = j.town || null;
+        // Timed civilian jobs (shift, application, family, sentence) belong
+        // to LIFE even while the active controller is a deployed soldier.
+        const soldier = this.store.deployment && this.store.player;
+        if (soldier) this.store.player = this.store.savedPlayer;
+        try {
+          h(j, j.town && this.ctxFor ? this.ctxFor(j.town, ctx) : ctx);
+        } finally {
+          if (soldier) this.store.player = soldier;
+          this.store.jobTown = was;
+        }
       }
       ran.push(j);
     }
