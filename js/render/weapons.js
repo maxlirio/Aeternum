@@ -175,7 +175,7 @@ function advObject(A, W) {
       : { x: W.hi[0], y: 0, z: tip, span: .022 };
   }
   let M = advMade.get(W.id); if (!M) advMade.set(W.id, M = new GLTFLoader().loadAsync(new URL(`../../assets/weapons/${W.id}.glb`, import.meta.url).href).then(q => { q.scene.traverse(o => { if (o.isMesh) { o.castShadow = true; o.frustumCulled = false; } }); return q.scene; }));
-  M.then(scene => { g.add(scene.clone(true)); g.userData.ready = true; }).catch(e => console.warn('weapon model', W.id, e));
+  M.then(scene => { g.add(scene.clone(true)); g.userData.ready = true; }).catch(e => { g.userData.failed = true; console.warn('weapon model', W.id, e); });
   return g;
 }
 // a make's parts as plain geometry in the hand's frame (the middle of the palm at the origin, +z down the bore), each with its material: for

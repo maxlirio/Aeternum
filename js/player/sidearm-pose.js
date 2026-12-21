@@ -139,9 +139,9 @@ export function sidearmHands(by) {
         .applyQuaternion(frame);
       return { offset, q: frame.clone().multiply(local), length };
     },
-    close(i, gun, grip, frame, q, engage) {
+    close(i, gun, grip, frame, q, engage, support = 1) {
       if (i) {
-        for (const [joint, rotation] of fingers) joint.quaternion.copy(rotation);
+        for (const [joint, rotation] of fingers) joint.quaternion.slerp(rotation, support);
         return;
       }
       if (last !== gun) {

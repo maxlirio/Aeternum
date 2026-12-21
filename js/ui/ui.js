@@ -63,7 +63,7 @@ export class UI {
         if (tab === 'outfit' && !ev.target.closest('button[data-tab], button[data-a]')) { if (!ev.target.closest('button')?.disabled && await wardrobe.click(ev)) draw(); return; }
         const b = ev.target.closest('button'); if (!b || b.disabled) return; note = '';
         if (b.dataset.tab) { tab = b.dataset.tab; return draw(); }
-        if (b.dataset.buy) { const r = await A.buy(b.dataset.buy); if (!r.ok) note = `Can't buy that: ${r.why}.`; return draw(); }
+        if (b.dataset.buy) { const r = await A.buy(b.dataset.buy,tab); if (!r.ok) note = `Can't buy that: ${r.why}.`; return draw(); }
         if (b.dataset.fit !== undefined) { await A.fit(tab, b.dataset.fit || null); return draw(); }
         const a = b.dataset.a; if (!a) return;
         if (a === 'new' && hasSave && !confirm('Erase this character, their universe, everything they own and everything that happened?')) return;
@@ -140,7 +140,7 @@ export class UI {
     lw.innerHTML = player.custody ? `<b class="late">In custody</b> until ${formatHour(solarHour(planet, player.custody.until))}`
       : player.warrant ? `<b class="late">Wanted</b> — ${esc(player.warrant.reason)}` : owed ? `Owes ${owed} cr in fines` : '';
     const armed = player.weapon && (player.inventory || []).some(x => x.id === player.weapon), wp = player.waypoint, here = g.pos || player.pos;
-    $('.way', this.hud).textContent = [duty && g.flying ? 'Flying ' + g.flying : armed ? `In hand: ${ITEMS[player.weapon].name}` : '', wp ? `→ ${wp.label} · ${Math.round(Math.hypot(wp.x - here[0], wp.z - here[2]))} m` : ''].filter(Boolean).join(' · ');
+    $('.way', this.hud).textContent = [duty && g.flying ? 'Flying ' + g.flying : g.handling || (armed ? `In hand: ${ITEMS[player.weapon].name}` : ''), wp ? `→ ${wp.label} · ${Math.round(Math.hypot(wp.x - here[0], wp.z - here[2]))} m` : ''].filter(Boolean).join(' · ');
     const jb = $('.job', this.hud), pj = player.job, sh = player.shift;
     if (duty) jb.textContent = player.footDuty ? 'Infantry' : g.flying ? 'Fighter pilot' : 'Active duty';
     else if (!pj) jb.textContent = 'Unemployed';

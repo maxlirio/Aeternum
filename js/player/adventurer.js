@@ -10,6 +10,7 @@ import { recoilMotion } from '../game/weapon-feel.js';
 import {soldierMotion} from './soldier-motion.js';
 import { haftPose } from './haft-pose.js';
 import { bladePose, dropBlade } from './blade-pose.js';
+import { weaponCarry } from './weapon-carry.js';
 import {firearmPose} from './firearm-pose.js';
 import { advanceAction, HAFT_IMPACT, haftDuration } from '../sim/performance.js';
 import { copyRig } from '../render/sparring.js';
@@ -378,6 +379,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
   const sampledPose = Object.values(by).filter(b => b.isBone).map(b => [b, b.userData.q0.clone()]);
   const sampledHips = pelvis0?.clone();
   const resetBones = () => { for (const [bone, q] of sampledPose) bone.quaternion.copy(q); if (sampledHips) by.pelvis.position.copy(sampledHips); };
+  let mounts;
   const api = {
     object: root, rig, isPlaceholder: false,
     streetClips: g.animations.filter(clip => /^(idle|walk|box_jab|box_cross|td_fight_a)$/.test(clip.name)),
@@ -416,9 +418,18 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       if (Math.abs(o - opacity) < 0.01) return; opacity = o; root.visible = o > 0.02;
       for (const m of mats) { m.transparent = o < 0.99 || m.userData.t0; m.opacity = o; m.depthWrite = o >= 0.99 ? m.userData.d0 : false; }
     },
-    // Only the armoury preview skips the gameplay draw and stow clips.
+    setLoadout(loadout, inventory) {
+      mounts ??= weaponCarry(root, by, freeHands, held, id => this.equipHeld(id,true), fitGun.sling);
+      mounts.load(this.planet,loadout,inventory);
+    },
+    handling() { return mounts?.handling(); },
+    weaponReady(id) { return !mounts || mounts.ready(id); },
     presentWeapon(pose) { presentation = pose; },
     setHeld(id, preview = false) {
+      if (mounts) return preview ? mounts.instant(id) : mounts.request(id);
+      this.equipHeld(id,preview);
+    },
+    equipHeld(id, preview) {
       this._requested = id;
       if (this._stowing) return;
       if (heldId === id) return; const was = heldId && WEAPONS[heldId], W = id && WEAPONS[id];
@@ -538,7 +549,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       lastSpeed = speed; if (onWall) { onWall = false; root.quaternion.identity(); }
       if (climb || pose) { fitGun.reset(); if(plume)plume.visible=false; }
       if (climb || pose) for (const take of takes) if (take.swing) take.out = true;
-      if (climb && !pose) return;       // (the climber puts every joint; climb() comes after this)
+      if (climb && !pose) { mounts?.align(); return; }       // (the climber puts every joint; climb() comes after this)
       held.visible = !pose;
       resetBones();
       // Smooth abrupt pose requests (including the armoury preview).
@@ -677,6 +688,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       }
       held.quaternion.identity(); if (held.userData.slung) { held.position.set(0, 0, 0); held.userData.slung = false; }
 
+      if (fitted && !long && !presentation && gunUp < .76) freeHands[1]?.pose('rest');
       if (!fitBlade && both && fight.hilt && stored.l) leftOn(1);
       if (paired > 0 && by.hand_l) { root.updateMatrixWorld(true); const r = (by.socket_hand_r || by.hand_r).getWorldPosition(new THREE.Vector3()), l = (by.socket_hand_l || by.hand_l).getWorldPosition(new THREE.Vector3()), d = l.sub(r), n = d.length();
         if (n > 0.1 && n < 1.2) { d.normalize(); { const m = held.children[0]?.userData.meta; if (lay && m?.off && m.grip && m.off[2] < m.grip[2]) d.negate(); }      /* (the second hand behind the first on it, as on a greatsword's hilt: the thing points the other way along them) */ const X = new THREE.Vector3().crossVectors(UP, d).normalize(), Y = new THREE.Vector3().crossVectors(d, X), want = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(X, Y, d));
@@ -697,14 +709,15 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       // a take with the whole body (a death, a fall, a flinch, getting up) or lying stunned: the clip guides, the ground and the walls stop it
       if (contactQ && !climb && pose !== 'sit' && pose !== 'swim' && (fullK() > 0.02 || pose === 'lie')) { root.updateMatrixWorld(true); contact.apply(contactQ, dt, root.getWorldPosition(_v).y); }
       else contact.reset();
-      if (contactQ && grounded && !climb && !pose && takes.some(take => take.swing && !take.upper)) {
-        groundBoots ??= bootContact(root);
+      if (contactQ && grounded && !climb && !pose && ((contactQ.walker && !prone && fullK() < .02) || takes.some(take => take.swing && !take.upper))) {
+        groundBoots ??= bootContact(root, !!contactQ.walker);
         groundBoots(0, root.position.y, 0, 0, contactQ);
       }
       // Body contact and recoil must finish before constraining the weapon.
       if (fallingBlade?.(dt)) fallingBlade = null;
       if (fitBlade && !pose && !climb) fitBlade(takes, speed);
       if (fitted) fitGun(held.children[0], stored, ARMS[heldId], dt, speed, prone ? 1 : gunUp, gunPitch, kick, riflePhase, shotAge, sightFit, presentation);
+      mounts?.update(dt);
       if (plume) flashAt(plume, held.children[0], shotAge, ARMS[heldId], 1+.17*Math.sin(shotIndex*8.4));
       for (const take of takes) {
         if (!take.touch || take.out || dt <= 0 || take.t < take.startCheck || take.k < 0.45) continue;

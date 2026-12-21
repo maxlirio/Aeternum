@@ -1,7 +1,7 @@
 // One persistent LIFE character owns the armoury. WAR assigns each
 // deployment a new soldier and a copy of the fitted equipment.
 import { weaponCard } from '../gen/weapon-options.js';
-import { ARMS } from '../gen/weapons.js';
+import { ARMS, ARMS_BY_MODEL } from '../gen/weapons.js';
 import { WARDROBE, ISSUE_OUTFIT } from './outfits.js';
 
 export const TIERS = [
@@ -63,9 +63,13 @@ export const payOf = R => TURNOUT + PAY * Math.max(0, Math.round(R?.total || 0))
 export function deedLine(D) { return `${D.who}: ${D.what}`; }
 
 // ---- the armoury: what there is to own, what you own, and what you've fitted out with
-// Slots: primary (a long gun, two hands), sidearm, melee, armour (its shield on the line), carry (what's on your belt). Each thing has a
-// price in credits; what you start with is issue, and free.
-const slotOf = A => A.ranged ? (A.two ? 'primary' : 'sidearm') : 'melee';
+// Keep the save keys stable. Only short blades and compact tools clear the
+// knee when strapped to a thigh. A one-handed sword still needs a back mount.
+export const MOUNTS = ['primary', 'sidearm', 'melee'];
+const slotOf = a => a.two || (!a.ranged && !(ARMS_BY_MODEL[a.adv]?.len <= .42))
+  ? 'primary' : a.ranged ? 'sidearm' : 'melee';
+const otherLeg = slot => slot === 'sidearm' ? 'melee' : slot === 'melee' ? 'sidearm' : null;
+const fits = (slot, item) => !!item && (slot === item.slot || otherLeg(slot) === item.slot);
 const ARMOUR = {
   vest: { name: 'Field vest', slot: 'armour', shield: 60, value: 0, say: 'Issue. A shield cell good for 60.' },
   plate: { name: 'Plate carrier', slot: 'armour', shield: 95, value: 1500, say: 'Ceramic plate over a larger cell: a shield of 95.' },
@@ -81,10 +85,10 @@ export const CATALOGUE = {
   ...Object.fromEntries(Object.entries(ARMS).map(([id, A]) => [id, { name: A.name, slot: slotOf(A), value: A.value, weapon: true, say: say(A) }])),
   ...ARMOUR, ...CARRY, ...WARDROBE,      // (the looks and the dyes: game/outfits.js)
 };
-export const SLOTS = [['primary', 'Primary'], ['sidearm', 'Sidearm'], ['melee', 'Blade or tool'], ['armour', 'Armour'], ['carry', 'Carried'], ['outfit', 'Outfit']];
+export const SLOTS = [['primary', '1 · Back'], ['sidearm', '2 · Right thigh'], ['melee', '3 · Left thigh'], ['armour', 'Armour'], ['carry', 'Carried'], ['outfit', 'Outfit']];
 export const ISSUE = { rifle: 1, knife: 1, vest: 1, webbing: 1, [ISSUE_OUTFIT]: 1 };      // what everyone starts with
 for (const id of Object.keys(ISSUE)) CATALOGUE[id] = { ...CATALOGUE[id], value: 0, issue: true };
-export const itemsOf = slot => Object.entries(CATALOGUE).filter(([, C]) => C.slot === slot).map(([id, C]) => ({ id, ...C })).sort((a, b) => a.value - b.value);
+export const itemsOf = slot => Object.entries(CATALOGUE).filter(([, C]) => fits(slot, C)).map(([id, C]) => ({ id, ...C })).sort((a, b) => a.value - b.value);
 
 // your kit on the save: { owned: { id: 1 }, loadout: { slot: id | null } }. Anything you carry that's a weapon is yours (inventory: the
 // player's, so what was bought over a counter or taken off a field in a life counts too).
@@ -92,26 +96,42 @@ export function kitOf(meta, inventory = null) {
   const K = meta.kit ??= { owned: { ...ISSUE }, loadout: { primary: 'rifle', sidearm: null, melee: 'knife', armour: 'vest', carry: 'webbing', outfit: ISSUE_OUTFIT } };
   for (const id of Object.keys(ISSUE)) K.owned[id] ??= 1;
   if (inventory) for (const it of inventory) if (CATALOGUE[it.id]?.weapon) K.owned[it.id] = 1;
-  for (const [slot] of SLOTS) { const id = K.loadout[slot]; if (id && (!K.owned[id] || CATALOGUE[id]?.slot !== slot)) K.loadout[slot] = null; }
+  // Older saves could have both a long gun and a large melee weapon.
+  // Preserve the primary if present. The other remains owned in the armoury.
+  const L = K.loadout;
+  if (L.melee && K.owned[L.melee] && fits('primary', CATALOGUE[L.melee])) {
+    if (!K.owned[L.primary] || !fits('primary', CATALOGUE[L.primary])) L.primary = L.melee;
+    L.melee = null;
+  }
+  if (L.melee && L.melee === L.sidearm) L.melee = null;
+  for (const [slot] of SLOTS) { const id = K.loadout[slot]; if (id && (!K.owned[id] || !fits(slot, CATALOGUE[id]))) K.loadout[slot] = null; }
   K.loadout.armour ||= 'vest'; K.loadout.carry ||= 'webbing'; K.loadout.outfit ||= ISSUE_OUTFIT;
   return K;
 }
 export const owns = (K, id) => !!K.owned[id];
 // buy a thing with the credits in `purse` ({ credits }): → { ok, why }
-export function buy(K, purse, id) {
+export function buy(K, purse, id, requested = null) {
   const C = CATALOGUE[id]; if (!C) return { ok: false, why: 'no such thing' }; if (K.owned[id]) return { ok: false, why: 'already yours' };
   if ((purse.credits ?? 0) < C.value) return { ok: false, why: `${C.value - (purse.credits ?? 0)} cr short` };
-  purse.credits = (purse.credits ?? 0) - C.value; K.owned[id] = 1; if (C.slot !== 'dye' && !K.loadout[C.slot]) K.loadout[C.slot] = id; return { ok: true };
+  purse.credits = (purse.credits ?? 0) - C.value; K.owned[id] = 1;
+  const slot = requested && fits(requested,C) ? requested : C.slot;
+  if (slot !== 'dye' && !K.loadout[slot]) K.loadout[slot] = id;
+  return { ok: true };
 }
 // fit a slot with something you own (null: leave it empty; armour and what you carry are never empty)
 export function fit(K, slot, id) {
   if (id == null) { if (slot === 'armour' || slot === 'carry' || slot === 'outfit') return false; K.loadout[slot] = null; return true; }
-  const C = CATALOGUE[id]; if (!C || C.slot !== slot || !K.owned[id]) return false; K.loadout[slot] = id; return true;
+  const C = CATALOGUE[id]; if (!fits(slot, C) || !K.owned[id]) return false;
+  const other = otherLeg(slot);
+  if (other && K.loadout[other] === id) K.loadout[other] = K.loadout[slot] || null;
+  K.loadout[slot] = id;
+  return true;
 }
 // what you go in with: the weapons in the order you'd reach for them, the shield your armour gives, what's on your belt
 export function fitted(K) {
   const L = K.loadout, A = CATALOGUE[L.armour] || ARMOUR.vest, C = CATALOGUE[L.carry] || CARRY.webbing;
-  return { weapons: [L.primary, L.sidearm, L.melee].filter(Boolean), hand: L.primary || L.sidearm || L.melee || null, shield: Math.ceil(A.shield * (K.condition?.[L.armour]?.hp ?? 100) / 100), nades: C.nades, rockets: C.rockets + (ARMS[L.primary]?.launcher ? 5 : 0) };      // (a launcher comes with rounds of its own)
+  const mounts = MOUNTS.map(slot => L[slot] || null);
+  return { mounts, weapons: mounts.filter(Boolean), hand: L.primary || L.sidearm || L.melee || null, shield: Math.ceil(A.shield * (K.condition?.[L.armour]?.hp ?? 100) / 100), nades: C.nades, rockets: C.rockets + (ARMS[L.primary]?.launcher ? 5 : 0) };      // (a launcher comes with rounds of its own)
 }
 
 

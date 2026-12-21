@@ -225,11 +225,14 @@ export class Controller {
     } else this.vel[1] -= GRAVITY * dt;
 
     // horizontal move + wall resolution
-    const g0 = w.groundAt(x, z, y);
+    const ground = (u, v, level) => w.walkGround ? w.walkGround(u, v, level) : w.groundAt(u, v, level);
+    const move = (u, v) => w.walkMove ? w.walkMove(x, z, y, u, v, this.slide ? 1 : 1.75)
+      : w.resolve(u, v, y, undefined, this.slide ? 1 : undefined, false, true);
+    const g0 = ground(x, z, y);
     let nx = x + this.vel[0] * dt, nz = z + this.vel[2] * dt;
-    [nx, nz] = w.resolve(nx, nz, y, undefined, this.slide ? 1.0 : undefined, false, true);
+    [nx, nz] = move(nx, nz);
     if (this.slide && Math.hypot(nx - x - this.vel[0] * dt, nz - z - this.vel[2] * dt) > Math.hypot(this.vel[0], this.vel[2]) * dt * 0.6 + 0.01) this.slide = null;      // (into something: it stops you)
-    let g1 = w.groundAt(nx, nz, y + 1.2);         // (look a little higher: a steep slope rises fast)
+    let g1 = ground(nx, nz, y + 1.2);         // (look a little higher: a steep slope rises fast)
     const run = Math.hypot(nx - x, nz - z);
     // raw terrain too steep to walk: scramble up it slowly, or not at all when exhausted
     const slope = run > 1e-5 && !g1.where && !g0.where ? (g1.h - g0.h) / run : 0;
@@ -238,19 +241,19 @@ export class Controller {
       else {
         const f = Math.max(0.08, Math.min(0.5, 0.5 * MAX_SLOPE / slope)) * Math.min(1, 3 / Math.max(3, Math.hypot(this.vel[0], this.vel[2])));      // (hands and feet up a face: no faster for having come at it running)
         nx = x + (nx - x) * f; nz = z + (nz - z) * f;
-        g1 = w.groundAt(nx, nz, y + 1.2);
+        g1 = ground(nx, nz, y + 1.2);
         this.climbing = true;
       }
-    } else if (!g1.where && g1.h > y + 0.6 && this.grounded) g1 = w.groundAt(nx, nz, y);
+    } else if (!g1.where && g1.h > y + 0.6 && this.grounded) g1 = ground(nx, nz, y);
     // a loose face runs under you: above its angle of repose you slide down it, and going up you lose half of every step
     if (F && F.loose > 0.02 && this.grounded && !g1.where && !g0.where && !g1.rock && !g0.rock) {
-      const e = 0.7, gx = (w.groundAt(x + e, z, y + 3).h - w.groundAt(x - e, z, y + 3).h) / (2 * e), gz = (w.groundAt(x, z + e, y + 3).h - w.groundAt(x, z - e, y + 3).h) / (2 * e), gr = Math.hypot(gx, gz);
+      const e = 0.7, gx = (ground(x + e, z, y + 3).h - ground(x - e, z, y + 3).h) / (2 * e), gz = (ground(x, z + e, y + 3).h - ground(x, z - e, y + 3).h) / (2 * e), gr = Math.hypot(gx, gz);
       const over = gr - REPOSE;
       if (over > 0) {
         const going = Math.hypot(nx - x, nz - z), up = going > 1e-5 ? ((nx - x) * gx + (nz - z) * gz) / going / gr : 0, slip = F.loose * Math.min(2.6, 0.7 + over * 7);
         if (up > 0) { const k = 1 - 0.55 * up * F.loose; nx = x + (nx - x) * k; nz = z + (nz - z) * k; }
-        [nx, nz] = w.resolve(nx - gx / gr * slip * dt, nz - gz / gr * slip * dt, y, undefined, undefined, false, true);
-        g1 = w.groundAt(nx, nz, y + 1.2); this.sliding = slip;
+        [nx, nz] = move(nx - gx / gr * slip * dt, nz - gz / gr * slip * dt);
+        g1 = ground(nx, nz, y + 1.2); this.sliding = slip;
       } else this.sliding = 0;
     } else this.sliding = 0;
     x = nx; z = nz;
@@ -260,7 +263,7 @@ export class Controller {
     if (this.climbing) { y = Math.max(y, g1.h); this.vel[1] = 0; }
     const ceil = w.ceilingAt(x, z, this.pos[1]), hh = this.slide ? 1.0 : 1.8;
     if (y + hh > ceil && this.vel[1] > 0) { y = ceil - hh; this.vel[1] = 0; }
-    const g = w.groundAt(x, z, Math.max(y, this.pos[1]));
+    const g = ground(x, z, Math.max(y, this.pos[1]));
     if(this.hullSupport){
       const floor=w.climbContact?.hullFloor([x,y,z]);
       if(floor==null || this.vel[1]>0 || floor<g.h-.1)this.hullSupport=false;

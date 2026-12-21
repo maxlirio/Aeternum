@@ -98,3 +98,14 @@ export function chunkData(planet, lod, i, j) {
 }
 
 const mix3 = (a, b, t) => { t = t < 0 ? 0 : t > 1 ? 1 : t; return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]; };
+
+// Sample the same two triangles as the top grid, excluding the skirts.
+// Local positions keep the fractional part accurate far from world zero.
+export function chunkFloor(pos, dx, dz) {
+  const u = dx * CHUNK_RES / CHUNK, v = dz * CHUNK_RES / CHUNK;
+  const a = Math.min(CHUNK_RES - 1, Math.floor(u)), b = Math.min(CHUNK_RES - 1, Math.floor(v));
+  const x = u - a, z = v - b, row = (CHUNK_RES + 1) * 3, i = b * row + a * 3 + 1;
+  const right = pos[i + 3], bottom = pos[i + row];
+  if (x + z <= 1) return pos[i] * (1 - x - z) + right * x + bottom * z;
+  return pos[i + row + 3] * (x + z - 1) + right * (1 - z) + bottom * (1 - x);
+}

@@ -213,7 +213,16 @@ export function armoury(A) {
   // gets a performance, once the persistence callback has succeeded.
   const take = id => {
     show.stop();
-    if (!avatar || inHand===id) return;
+    if (!avatar) return;
+    // A preview occupies the selected mount without changing the saved kit.
+    const preview = { ...A.kit().loadout };
+    if (isWeapon(tab)) {
+      const other = tab === 'sidearm' ? 'melee' : tab === 'melee' ? 'sidearm' : null;
+      if (other && id && preview[other] === id) preview[other] = preview[tab];
+      preview[tab] = id;
+    }
+    avatar.setLoadout(preview);
+    if (inHand===id) return;
     inHand=id;
     avatar.aimGun(0,0);
     avatar.setHeld(id,true);
@@ -247,7 +256,7 @@ export function armoury(A) {
     const cards = items.map(it => { const own = !!K.owned[it.id], adv = ARMS[it.id]?.adv, W = ARMS[it.id];
       return `<button class="kit${own ? ' own' : ''}${it.id === on ? ' on' : ''}${it.id === cur?.id ? ' see' : ''}${!own && cr < it.value ? ' far' : ''}" data-see="${it.id}"><span class="kt">${it.id === on ? 'Equipped' : own ? 'Owned' : it.value + ' cr'}</span><div class="pic">${adv ? `<img data-pic="${adv}" alt="">` : `<i>${e(it.name.split(' ').map(w => w[0]).join('').slice(0, 3).toUpperCase())}</i>`}</div>${W?.effect ? `<span class="ability">${e(W.effect.label)}</span>` : ''}<div class="nm"><b>${e(it.name)}</b><small>${W ? `${W.dmg} dmg · ${W.ranged ? Math.round(60 / W.every) + '/min · ' + W.reach + ' m' : W.reach + ' m reach'}` : e(it.say || '')}</small></div></button>`; }).join('');
     const own = cur && !!K.owned[cur.id], fixed = tab === 'armour' || tab === 'carry';
-    const act = !cur ? '' : cur.id === on ? `<small class="equipped">✓ Equipped</small>${fixed ? '' : `<button data-fit="" class="ghost">Unequip</button>`}` : own ? `<button data-fit="${cur.id}" class="primary">Equip</button>` : `<button data-buy="${cur.id}" class="primary" ${hasSave && cr >= cur.value ? '' : 'disabled'}>Buy &amp; equip · ${cur.value} cr</button><small>${!hasSave ? 'Buying opens once you\'ve begun.' : cr < cur.value ? `${cur.value - cr} cr short` : ''}</small>`;
+    const act = !cur ? '' : cur.id === on ? `<small class="equipped">✓ Equipped</small>${fixed ? '' : `<button data-fit="" class="ghost">Unequip</button>`}` : own ? `<button data-fit="${cur.id}" class="primary">${(tab === 'sidearm' && K.loadout.melee === cur.id) || (tab === 'melee' && K.loadout.sidearm === cur.id) ? 'Swap sides' : 'Equip'}</button>` : `<button data-buy="${cur.id}" class="primary" ${hasSave && cr >= cur.value ? '' : 'disabled'}>Buy &amp; equip · ${cur.value} cr</button><small>${!hasSave ? 'Buying opens once you\'ve begun.' : cr < cur.value ? `${cur.value - cr} cr short` : ''}</small>`;
     const scroll = $('.cards')?.scrollTop || 0;
     $('.stock').innerHTML = `<h3>${e(label)} <span>${items.filter(q => K.owned[q.id]).length} of ${items.length} owned</span></h3><div class="cards">${cards}</div><div class="kd">${cur ? `<span class="eyebrow">${cur.id===on?'In your loadout':own?'Owned':'Preview'} · ${e(label)}</span><b>${e(cur.name)}</b><p>${e(note || cur.say || '')}</p>${statBars(cur)}<div class="act">${act}</div>` : ''}</div>`;
     $('.cards').scrollTop = scroll;
@@ -285,7 +294,7 @@ export function armoury(A) {
         b.disabled = true;
         try {
           if (b.dataset.buy) {
-            const result=await A.buy(id);
+            const result=await A.buy(id,slot);
             if (!result.ok) { note=result.why; return; }
           }
           await A.fit(slot,id);

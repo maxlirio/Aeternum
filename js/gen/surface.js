@@ -96,7 +96,7 @@ export function railHold(planet, x, z, yFeet, reach) {
 }
 // Do this before the expensive geology and crater queries. A single street
 // can be sampled thousands of times by soldiers, vehicles and visibility rays.
-function streetAt(planet,x,z) {
+export function streetAt(planet,x,z) {
   const s=settlementNear(planet,x,z);
   if (!s || Math.abs(x-s.cx)>s.R+30 || Math.abs(z-s.cz)>s.R+30) return null;
   return pavementAt(s,...s.toLocal(x,z));

@@ -9,7 +9,7 @@ const foot = [
   ['Marksmanship','Wait for the exhale','Hold [Shift] while scoped to steady your aim. Save your breath until the target slows down.'],
   ['Cover','Get below the sights','Press [X] to go prone behind a low ridge. Move along it before you peek over again.'],
   ['Ordnance','Clear a corner','On the line, [G] throws a grenade. Use it when a wall cuts off your shot.'],
-  ['Equipment','Keep a second option','Switch weapons with [1], [2] or [3]. Check your close-range slot before heading indoors.']
+  ['Equipment','Keep a second option','Back [1], right thigh [2], left thigh [3]. Tap the same key again to put it away.']
 ];
 const air = [
   ['Bastion','Launch from the hangar','Walk to the centre fighter. Press [E] to board and [Space] to launch. Steering unlocks beyond the hangar.'],

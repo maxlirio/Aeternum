@@ -7,7 +7,7 @@ import { trunkAt } from '../gen/street-trees.js';
 // building-local coordinates. No three.js here.
 import { throughCut } from '../gen/fracture.js';
 import { cellOf } from '../gen/structure.js';
-import { surfaceHeight } from '../gen/surface.js';
+import { surfaceHeight, streetAt } from '../gen/surface.js';
 import { rawHeight } from '../gen/terrain.js';
 import { buildingPlan, SLAB_T } from '../gen/building.js';
 import { settlementNear } from '../gen/settlement.js';
@@ -276,7 +276,7 @@ export class CollisionWorld {
   inside(b, lx, lz, m = 0) { return lx >= -m && lz >= -m && lx <= b.w + m && lz <= b.d + m; }
 
   // Highest walkable surface at (x, z) no higher than yFeet + STEP.
-  groundAt(x, z, yFeet, airborne = false, includeVehicles = true) {
+  groundAt(x, z, yFeet, airborne = false, includeVehicles = true, terrain = null) {
     if (yFeet > SPACE) return { h: this.planet.seaLevel, where: null };
     if(this.flightDecks)for(const base of this.flightDecks){
       if(yFeet+STEP>=base.y && Math.abs(x-base.x)<180 && overDeck(base,x,z))
@@ -285,7 +285,9 @@ export class CollisionWorld {
     // well clear of anything built (the megacity's towers and anything standing up there aside), the land's own shape answers: asking for the towns, rivers and roads under
     // a ship going over at thousands of metres a second would have every one of them worked out as it passes
     { const c = this.city; if (!(c && Math.abs(x - c.cx) < c.R + 1500 && Math.abs(z - c.cz) < c.R + 1500)) { const raw = rawHeight(this.planet, x, z); if (yFeet - raw > (airborne && !this.planet.genome?.noGround ? 350 : 2500) && !this.near(x, z).length) return { h: raw, where: null }; } }     // (a ring's floor, a great ship's deck: those are asked about as usual)
-    let best = surfaceHeight(this.planet, x, z), where = null;
+    let best = terrain == null ? surfaceHeight(this.planet, x, z)
+      : Math.max(terrain, streetAt(this.planet, x, z) ?? -Infinity);
+    let where = null;
     { const d = deckAt(this.planet, x, z); if (d !== null && d <= yFeet + STEP && d > best) { best = d; where = { bridge: true }; } }
     const street=roadDeck(this.planet,x,z,yFeet,STEP,Infinity);
     if(street && street.h>best)best=street.h;
@@ -341,6 +343,35 @@ export class CollisionWorld {
     return { h: best, where, rock };
   }
 
+  // Only the local walker and boots need the streamed surface. Keep authored
+  // structures, water passages and raised roads independent of terrain LOD.
+  walkGround(x, z, y) {
+    const surface = y < SPACE ? this.terrainFloor?.(x,z) : null;
+    return this.groundAt(x,z,y,false,true,Number.isFinite(surface) ? surface : null);
+  }
+
+  // Sweep in increments smaller than the radius. A vehicle or a crowd can
+  // otherwise depenetrate us through a thin wall in a single resolve pass.
+  walkMove(x, z, y, tx, tz, height = 1.75) {
+    const count = Math.max(1, Math.ceil(Math.hypot(tx - x, tz - z) / .14));
+    const dx = (tx - x) / count, dz = (tz - z) / count;
+    for (let i = 0; i < count; ++i) {
+      let [u, v] = this.resolve(x + dx, z + dz, y, .32, height, false, true);
+      if ((u-x)**2 + (v-z)**2 > .23**2) {
+        // Walls take priority over separating overlapping people. Recheck
+        // without the dynamic shove, including the player's soft props.
+        [u, v] = this.resolve(x + dx, z + dz, y, .32, height, false, true, true, false, true);
+        if ((u-x)**2 + (v-z)**2 > .23**2) {
+          // A closing door or freshly streamed wall may already overlap us.
+          // Resolve the starting point, so movement cannot pick the far face.
+          return this.resolve(x, z, y, .32, height, false, true, true, false, true);
+        }
+      }
+      x = u; z = v;
+    }
+    return [x,z];
+  }
+
   // Lowest ceiling above the head at (x, z), or Infinity.
   ceilingAt(x, z, yFeet) {
     if (yFeet > SPACE) return Infinity;
@@ -369,7 +400,7 @@ export class CollisionWorld {
   }
 
   // Push a vertical capsule (radius r, height h) out of walls and furniture.
-  resolve(x, z, yFeet, r = 0.32, h = 1.75, ownDoors = false, you = false, natural = true, aboveSites = false) {     // (ownDoors: someone with the keys, whose doors open for them, sim/jostle.js; you: the player, who's also kept out of the people about, this.bodies; natural false: only what's built, not trees and rocks: a ship at speed breaks the one and skids on the other, player/flight.js)
+  resolve(x, z, yFeet, r = 0.32, h = 1.75, ownDoors = false, you = false, natural = true, aboveSites = false, staticOnly = false) {     // (ownDoors: someone with the keys, whose doors open for them, sim/jostle.js; you: the player, who's also kept out of the people about, this.bodies; natural false: only what's built, not trees and rocks: a ship at speed breaks the one and skids on the other, player/flight.js)
     if (yFeet > SPACE) return [x, z];
     const C = this.city;
     { const held = railHold(this.planet, x, z, yFeet, r); if (held) { x = held[0]; z = held[1]; } }
@@ -394,7 +425,7 @@ export class CollisionWorld {
       });
       this.crownNear(x, z, r, (G, lx, lz, K) => { const q = pushIn(G, lx, lz, r / K.k, (yFeet + STEP + 0.06 - K.y) / K.k, (yFeet + h - K.y) / K.k); if (!q) return; const pu = q[0] * K.k, pv = q[1] * K.k; x += pu * C.cos - pv * C.sin; z += pu * C.sin + pv * C.cos; moved = true; }, yFeet + h);
       // vehicles standing or passing: their own boxes, turned with them (set each frame by main.js; empty while you're driving one)
-      if (this.carBoxes) for (const V of this.carBoxes) {
+      if (!staticOnly && this.carBoxes) for (const V of this.carBoxes) {
         const dx = x - V.x, dz = z - V.z; if (Math.abs(dx) > V.reach + r || Math.abs(dz) > V.reach + r || yFeet > V.y + V.h - 0.12 || yFeet + h < V.y) continue;
         const fx = V.fx, fz = V.fz, lu = dx * fx + dz * fz, lv = dx * fz - dz * fx, pu = V.hl + r - Math.abs(lu), pv = V.hw + r - Math.abs(lv); if (pu <= 0 || pv <= 0) continue;
         if (pv < pu) { const q = Math.sign(lv || 1) * pv; x += q * fz; z -= q * fx; } else { const q = Math.sign(lu || 1) * pu; x += q * fx; z += q * fz; } moved = true;
@@ -403,12 +434,12 @@ export class CollisionWorld {
       if (this.stones) for (const S of this.stones) { if (yFeet > S.y + S.h - 0.05 || yFeet + h < S.y) continue; const dx = x - S.x, dz = z - S.z, d = Math.hypot(dx, dz), Rr = r + S.r; if (d >= Rr) continue;
         const ux = d > 1e-6 ? dx / d : 1, uz = d > 1e-6 ? dz / d : 0; x = S.x + ux * Rr; z = S.z + uz * Rr; moved = true; }
       // the works of a fighting line, and its armour (sim/infantry.js): sandbags you can jump, wire you can't, hedgehogs, hulls
-      if (this.field) { const q = this.field.push(x, z, yFeet, h, r); if (q) { x = q[0]; z = q[1]; moved = true; } }
+      if (!staticOnly && this.field) { const q = this.field.push(x, z, yFeet, h, r); if (q) { x = q[0]; z = q[1]; moved = true; } }
       // the hull of a great ship brought down (gen/hulk.js; this.hulks set by main.js): out of it sideways, at knee and at chest height
       if (this.hulks) for (const H of this.hulks) for (const up of [STEP + 0.15, h - 0.2]) { const q = hulkPush(H, [x, yFeet + up, z], r); if (!q) continue; const l = Math.hypot(q[0], q[2]);
         if (l > 1e-4) { const k = Math.hypot(q[0], q[1], q[2]) / l; x += q[0] * Math.min(k, 3); z += q[2] * Math.min(k, 3); moved = true; } }
       // people (and soldiers) standing or walking: you can't go through them any more than through a wall (set each frame by main.js)
-      if (you && this.bodies) for (const P of this.bodies) {
+      if (!staticOnly && you && this.bodies) for (const P of this.bodies) {
         if (yFeet + h < P[1] || yFeet > P[1] + 1.6) continue; const dx = x - P[0], dz = z - P[2], d = Math.hypot(dx, dz), Rr = r + 0.26; if (d >= Rr) continue;
         const ux = d > 1e-6 ? dx / d : 1, uz = d > 1e-6 ? dz / d : 0; x = P[0] + ux * Rr; z = P[2] + uz * Rr; moved = true;
       }

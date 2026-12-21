@@ -258,7 +258,7 @@ async function openArmoury(plan) {
   const saveKit = async () => { if (!hasSave) return; store.dirty.meta = true; store.touchPlayer(); try { await store.flush(); } catch (e) { console.warn('saving the armoury', e); } };
   const door = ({ plan, onReady:reveal, hasSave, record: rec, tier: rec ? tierOf(rec.renown) : null, areas: AREAS, slots: SLOTS, itemsOf, kit: K, credits: () => P?.credits ?? 0,
     member: P ? { name: P.name, age: P.age, where: `${P.birthplaceName || ''}${P.planetName ? ', ' + P.planetName : ''}` } : null,
-    buy: async id => { const q = buyKit(K(), P, id); if (q.ok) await saveKit(); return q; }, fit: async (slot, id) => { if (fitKit(K(), slot, id)) await saveKit(); },
+    buy: async (id,slot) => { const q = buyKit(K(), P, id,slot); if (q.ok) await saveKit(); return q; }, fit: async (slot, id) => { if (fitKit(K(), slot, id)) await saveKit(); },
     dye: async (look, zone, id) => { if (setDye(K(), look, zone, id)) await saveKit(); }, body: './assets/soldier.glb' });
   // the armoury (ui/armoury.js): the room you stand in, what you own on its rack, what there is as cards with a picture of each; the plain list if it can't be opened (?door=list asks for that)
   let r = null; if (params.get('door') !== 'list') try { r = await (await import('./ui/armoury.js')).armoury(door); } catch (e) { console.warn('armoury', e); document.querySelector('.arm')?.remove(); }
@@ -567,9 +567,13 @@ async function start(fresh) {
   // what you have on (game/outfits.js): the look you've fitted and its dyes; ?look=<id>&dyes=zone:hex,… puts one on for a test
   let LOOK = (() => { const q = params.get('look'); if (q && hasLook(q)) return { ...worn({ owned: { ['outfit_' + q]: 1 }, loadout: { outfit: 'outfit_' + q } }), dyes: Object.fromEntries((params.get('dyes') || '').split(',').filter(Boolean).map(s => { const [k, v] = s.split(':'); return [k, '#' + v]; })) };
     try { return worn(kitOf(store.meta, store.player?.inventory)); } catch (e) { console.warn('outfit', e); return worn(null); } })();
-  const bodyReady = params.get('body') === 'placeholder' ? null : loadAdventurer(params.get('body') === 'bare' ? './assets/adventurer.glb' : './assets/soldier.glb', params.get('body') === 'bare' ? null : LOOK).then(A => { const old = avatar; A.planet = planet; A.lib = propLib; A.setWorld(probe, fromRender); A.setContact?.(bodyContact); A.object.position.copy(old.object.position); A.object.quaternion.copy(old.object.quaternion); A.object.visible = old.object.visible; scene.remove(old.object); scene.add(A.object); avatar = A; const K=kitOf(store.meta);for(const mark of K.condition?.[K.loadout.armour]?.marks||[])if(mark.outfit===K.loadout.outfit)attachDamage(A.object,mark); window.__body = 'adventurer'; }).catch(e => console.warn('body', e));
+  const bodyReady = params.get('body') === 'placeholder' ? null : loadAdventurer(params.get('body') === 'bare' ? './assets/adventurer.glb' : './assets/soldier.glb', params.get('body') === 'bare' ? null : LOOK).then(A => { const old = avatar; A.planet = planet; A.lib = propLib; A.setWorld(probe, fromRender); A.setContact?.({ ...bodyContact, walker: true, floor(x,y,z) {
+    const W = fromRender(x,y,z);
+    return world.walkGround(W[0],W[2],W[1]).h - origin[1];
+  }}); A.object.position.copy(old.object.position); A.object.quaternion.copy(old.object.quaternion); A.object.visible = old.object.visible; scene.remove(old.object); scene.add(A.object); avatar = A; const K=kitOf(store.meta);for(const mark of K.condition?.[K.loadout.armour]?.marks||[])if(mark.outfit===K.loadout.outfit)attachDamage(A.object,mark); window.__body = 'adventurer'; }).catch(e => console.warn('body', e));
   let inSpace = false, geoAtX = 0, geoAtZ = 0;
   const world = new CollisionWorld(planet, s, (b, id) => { const q = world.townOf(b), T = q === homeS ? homeTown : towns.full.get(q.key); return !!T?.doorView && T.doorView.isPassable(T.doorIndex.get(b.key + '#' + id)); });   // (a town not built yet keeps its doors shut)
+  world.terrainFloor = (x,z) => terrain.floorAt(x,z);
   const b2w = (b, ...at) => buildingToWorld(world.townOf(b), b, ...at);
   const sea = makeSea(planet); scene.add(sea);
   // a world with no ground (gen/skyisles.js): no land to stream, no sea; its decks and the cloud sea below instead
@@ -798,7 +802,10 @@ async function start(fresh) {
     if (e.code === 'KeyI') showInventory();
     if (e.code === 'KeyL') switchLight();
     if (e.code === 'KeyR') attack();
-    if (/^Digit[1-3]$/.test(e.code) && !flight && !ride) { const id = fitted(kitOf(store.meta, player.inventory)).weapons[+e.code.slice(5) - 1]; if (id && inventoryOf(player).some(q => q.id === id) && player.weapon !== id) { player.weapon = id; store.touchPlayer(); sound.blip?.(520); } }      // (what you're fitted out with, in the order you'd reach for it)
+    if (/^Digit[1-3]$/.test(e.code) && !e.repeat && !flight && !ride && !tankV && !gunPost) {
+      const id = fitted(kitOf(store.meta, player.inventory)).mounts[Number(e.code.at(-1)) - 1];
+      if (id && inventoryOf(player).some(q => q.id === id)) selectWeapon(id);
+    }
     if (e.code === 'KeyF' && myCraft) { if (myCraft.lockT < 1.2 || !war.fireMissile(myCraft)) ui.toast(myCraft.missiles ? (myCraft.lock && myCraft.lockT > 1.2 ? 'Reloading.' : 'No lock: keep a target ahead of you, from behind, for a second.') : 'No missiles left.', 'warn', 2000); else if (myCraft.lockT < 1.2) {} }
     if (e.code === 'KeyG' && myCraft) war.dropFlares(myCraft); else if (e.code === 'KeyG' && onLine()) throwGrenade();
     if (e.code === 'KeyX' && flight) { flight.assist = !flight.assist; ui.toast(flight.assist ? 'Flight assist on: wings level themselves, the hover holds height.' : 'Flight assist <b>off</b>. Nothing will catch you.', flight.assist ? '' : 'warn', 4000); }
@@ -1170,11 +1177,27 @@ async function start(fresh) {
     clock.advance(sec); advanceBody(player, 'rest', sec, planet); store.touchPlayer();
     ui.toast(`You slept ${(sec / planet.dayLength * 24).toFixed(1)} hours. Fatigue ${Math.round(player.fatigue * 100)}%, hunger ${Math.round(player.hunger * 100)}%.`, '', 7000);
   }
+  function selectWeapon(id) {
+    trigger = wantShot = false;
+    player.weapon = player.weapon === id ? null : id;
+    store.touchPlayer();
+    ui.toast(player.weapon ? `Drawing ${ITEMS[id].name}.` : `Stowing ${ITEMS[id].name}.`);
+  }
   async function showInventory() {
     await modal(async () => {
       for (;;) {
         const r = await ui.inventory({ player, limit: carryLimit(player) });
-        if (r.a === 'equip') { const it = inventoryOf(player)[r.idx]; player.weapon = player.weapon === it.id ? null : it.id; store.touchPlayer(); ui.toast(player.weapon ? `${ITEMS[it.id].name} in hand.` : 'Put away.'); continue; }
+        if (r.a === 'equip') {
+          const {id} = inventoryOf(player)[r.idx], K = kitOf(store.meta, player.inventory);
+          if (!fitted(K).weapons.includes(id)) {
+            const slot = CATALOGUE[id]?.slot;
+            const spare = slot === 'sidearm' ? 'melee' : 'sidearm';
+            if (!slot || !fitKit(K, slot !== 'primary' && K.loadout[slot] && !K.loadout[spare] ? spare : slot, id)) continue;
+            store.dirty.meta = true;
+          }
+          selectWeapon(id);
+          continue;
+        }
         if (r.a !== 'eat') break;
         const it = inventoryOf(player)[r.idx], res = consume(player, r.idx); store.touchPlayer();
         if (res.ok) ui.toast(`${ITEMS[it.id].cat === 'drink' ? 'Drank' : ITEMS[it.id].cat === 'medicine' ? 'Took' : 'Ate'} the ${ITEMS[it.id].name.toLowerCase()}. Hunger ${Math.round(player.hunger * 100)}%.`);
@@ -2310,7 +2333,7 @@ async function start(fresh) {
   let proned = false, proneK = 0, lastStun = 0;      // prone (X on foot): down on your front behind the rifle
   let crouched = false, crouchK = 0, rockets = 0, tankV = null, zoomBy = {}, breath = 1, gasp = 0, holding = false, swayT = 0, sway = [0, 0];
   let SHIELD = 60; const baseFov = camera.fov;      // (SHIELD: what your armour's cell holds, game/service.js; set when you kit up)
-  const scoped = () => aimK > 0.5 && (!!tankV || heldRanged() && !flight && !ride && ctrl.mode === 'walk');
+  const scoped = () => aimK > 0.5 && (!!tankV || heldRanged() && !flight && !ride && ctrl.mode === 'walk' && avatar.weaponReady?.(player.weapon) !== false);
   const fireControl = new FireControl(), trails = new RoundTrails(scene,toRender);
   const zoomRange = () => tankV ? [2, 8, 3.5] : opticLimits(WEAPONS[player.weapon]);
   const zoomNow = () => { const k = tankV ? 'tank' : player.weapon, [, , d] = zoomRange(); return zoomBy[k] ?? d; };
@@ -2320,7 +2343,7 @@ async function start(fresh) {
   const aboardDread = () => !!strikeView?.board && !flight && !ride && strikeView.board.inside(ctrl.pos), fighting = () => onLine() || aboardDread();      // (in a fight on foot: the line, or the decks of a dreadnought you've boarded)
   // kitted from what you're fitted out with (game/service.js): your armour's shield, what's on your belt; arm(): its weapons in your hands
   const kit = () => { const F = fitted(kitOf(store.meta, player.inventory)); SHIELD = F.shield; shield = SHIELD; nades = F.nades; rockets = F.rockets; };
-  const arm = () => { const F = fitted(kitOf(store.meta, player.inventory)); for (const id of F.weapons) if (!inventoryOf(player).some(q => q.id === id)) giveItem(player, id); if (F.hand) player.weapon = F.hand; store.touchPlayer(); kit(); return F; };
+  const arm = () => { const F = fitted(kitOf(store.meta, player.inventory)); for (const id of F.weapons) if (!inventoryOf(player).some(q => q.id === id)) giveItem(player, id); player.weapon = F.hand; store.touchPlayer(); kit(); return F; };
   // the carbine's underslung launcher: an anti-armour round where you're looking
   function fireLauncher(what = 'rocket', weapon = null) {      // (what: sim/armor.js LAUNCH — a shoulder launcher's own round, or the underslung one's rocket)
     if (rockets <= 0) { sound.blip(260); return; }
@@ -2502,11 +2525,15 @@ async function start(fresh) {
   }
 
   function attack() {
-    if (fieldTools.rope) return;
+    if (fieldTools.rope || ctrl.swimming || airlift.player) return;
     if (paused || ctrl.mode !== 'walk' || ride || flight) return;
     const id = player.weapon && inventoryOf(player).some(x => x.id === player.weapon) ? player.weapon : 'fists', W = gunPost ? EMPLACED : WEAPONS[id];
+    if (!tankV && !gunPost && avatar.weaponReady?.(id === 'fists' ? null : id) === false) {
+      wantShot = !!W.ranged;
+      return;
+    }
     // a long gun at your side comes up to the shoulder first; the round goes when it's there (a click while it's coming up still fires, then)
-    if (W.ranged && W.two && !tankV && gunK < 0.8) { wantShot = true; return; } wantShot = false;
+    if (W.ranged && !tankV && !gunPost && gunK < (W.two ? 0.8 : 0.84)) { wantShot = true; return; } wantShot = false;
     const now = performance.now() / 1000; if (now - lastAttack < W.every) return; lastAttack = now;
     const t = clock.now(); if (W.ranged) { lastShotAt = t; scare(ctrl.pos, t); fauna?.scare(ctrl.pos[0], ctrl.pos[2], W.reach); }
     if (W.launcher && !gunPost) { fireLauncher(W.launcher,W); avatar.fired?.(); return; }      // (a shoulder launcher: its round flies and bursts, sim/armor.js; nothing is hit by pulling the trigger)
@@ -4383,7 +4410,7 @@ async function start(fresh) {
         airlift.step(dt);
         if(transport && age<.36 && transport.t>=.36)sound.door(transport.c,true);
       }
-      if(transport || pilot?.phase==='walk')trigger=wantShot=aimHeld=aimStick=false;
+      if(transport || ctrl.swimming || pilot?.phase==='walk')trigger=wantShot=aimHeld=aimStick=false;
       if (settling.size) settleDamage(dt);
       fieldTools.step(dt, ctrl, canUseTools());
       { const now = performance.now() / 1000, armed = heldRanged() && !flight && !ride && ctrl.mode === 'walk' && !tankV;
@@ -4408,12 +4435,12 @@ async function start(fresh) {
         const W = WEAPONS[player.weapon]; bloom *= Math.exp(-dt * 3.5);
         if (recoilDebt > 0 && now - lastFired > Math.max(0.09, (W?.every || 0.1) * 1.2)) { const back = recoilDebt * Math.min(1, dt * 8); cam.pitch += back * 0.8; recoilDebt -= back; if (recoilDebt < 1e-4) recoilDebt = 0; }
         if (!armed) wantShot = false;
-        input.aim = armed && aimHeld; input.face = armed && (aimHeld || trigger || wantShot || now - lastFired < 1.5) ? (window.__faceYaw ?? cam.yaw) : undefined;      // (kept up a moment after the last shot, then back down to your side)
+        input.aim = armed && aimHeld; input.face = armed && (aimHeld || trigger || wantShot || now - lastFired < (W?.two ? 1.5 : .32)) ? (window.__faceYaw ?? cam.yaw) : undefined;      // (kept up a moment after the last shot, then back down to your side)
         // Backpedal through a blade recovery instead of turning your back mid-cut.
         if (W?.form === 'blade' && clock.now() < bladeRecovery && !input.run && input.fwd <= 0 && (input.fwd || input.right)) input.face = cam.yaw;
         if (scrap && !armed && input.face == null) input.face = Math.atan2(scrap.pos[0] - ctrl.pos[0], scrap.pos[2] - ctrl.pos[2]);      // (squared up to someone: you face them, and step round them)
         avatar.guard?.(!!scrap && !armed);      // (__faceYaw: photographs from the side)
-        { const want = input.face != null ? 1 : crouched && armed ? 0.6 : 0; gunK += (want - gunK) * Math.min(1, dt * (want > gunK ? 9 : 4.5)); }      // (up to the shoulder in about a third of a second; down again slower)
+        { const want = input.face != null ? 1 : crouched && armed && W?.two ? 0.6 : 0; gunK += (want - gunK) * Math.min(1, dt * (want > gunK ? 9 : 4.5)); }      // (up to the shoulder in about a third of a second; down again slower)
         avatar.aimGun?.(gunK, input.face != null ? cam.pitch : 0.15);      // (crouched, the gun's held up ready, level, as riflemen hold it waiting)
         // the shield: down to nothing, it waits for a few quiet seconds, then comes back up
         if (fighting()) { if (now - hurtT > 4 && shield < SHIELD) { if (shield <= 0) sound.shieldUp(); shield = Math.min(SHIELD, shield + dt * 30); } } }
@@ -4507,7 +4534,7 @@ async function start(fresh) {
         }
       } else {
         carsSolid();
-        { const V = ctrl.where?.V; if (V && ctrl.grounded && (V.vx || V.vz)) { const [nx, nz] = world.resolve(ctrl.pos[0] + V.vx * dt, ctrl.pos[2] + V.vz * dt, ctrl.pos[1]); ctrl.pos = [nx, ctrl.pos[1], nz]; } }     // standing on something moving
+        { const V = ctrl.where?.V; if (V && ctrl.grounded && (V.vx || V.vz)) { const [nx, nz] = world.walkMove(ctrl.pos[0], ctrl.pos[2], ctrl.pos[1], ctrl.pos[0] + V.vx * dt, ctrl.pos[2] + V.vz * dt); ctrl.pos = [nx, ctrl.pos[1], nz]; } }     // standing on something moving
         { const rb = ringHere(); ctrl.spin = rb ? spinOf(world, rb) : null; }
         if (bootHold) {      // just loaded: if the floor you were saved on isn't there yet (a deck, a ship, a town still building), you wait where you were for it
           const gap = bootHold.y - world.groundAt(bootHold.x, bootHold.z, bootHold.y + 0.3).h;
@@ -4587,7 +4614,7 @@ async function start(fresh) {
     const inside = !shot && driver.active(ride || tankV) && !scoped();
     document.body.classList.toggle('driving',inside);
     const rp = toRender(...ctrl.pos);
-    avatar.object.position.set(rp[0], rp[1] - (ctrl.grounded && !ctrl.where && ctrl.feel ? ctrl.feel.sink : 0), rp[2]);
+    avatar.object.position.set(rp[0], rp[1], rp[2]);
     avatar.object.rotation.set(0, ctrl.facing, 0);
     if (ctrl.mode === 'seat') { // same placement as the crowd's sitters and sleepers (render/crowd.js)
       const fx = Math.sin(ctrl.facing), fz = Math.cos(ctrl.facing);
@@ -4595,7 +4622,9 @@ async function start(fresh) {
       else avatar.object.position.set(rp[0] - fx * 0.12, rp[1], rp[2] - fz * 0.12);
     }
     const climbPose = ctrl.mode === 'ladder' ? { moving: ctrl.climbing, lean: 0 } : ctrl.mode === 'mantle' || ctrl.mode === 'vault' || ctrl.slide && !avatar.slide ? { moving: true, lean: 0.5 } : null;      // (over something: the body's put by the move, player/moves.js; up a steep slope you walk, slowly)
-    avatar.setHeld?.(!airlift.player && !fieldTools.rope && player.weapon && inventoryOf(player).some(x => x.id === player.weapon) && !ride && !flight && ctrl.mode !== 'seat' ? player.weapon : null);
+    const stow = !!(airlift.player || fieldTools.rope || ride || flight || climbPose || ctrl.mode === 'wall' || ctrl.mode === 'seat' || ctrl.swimming);
+    avatar.setLoadout?.(store.meta.kit?.loadout, inventoryOf(player));
+    avatar.setHeld?.(!stow && player.weapon && inventoryOf(player).some(x => x.id === player.weapon) ? player.weapon : null, stow);
     { const v = ctrl.vel || [0, 0, 0], a = Math.atan2(v[0], v[2]) - ctrl.facing; avatar.moveDir?.(Math.atan2(Math.sin(a), Math.cos(a))); }
     if ((ctrl.stun || 0) > 0.3 && !(lastStun > 0) && avatar.knockedDown) avatar.knockedDown(ctrl.stun + 0.6); lastStun = ctrl.stun || 0;
     avatar.setProne?.(proneK > 0.5);
@@ -4762,14 +4791,8 @@ async function start(fresh) {
       if (ev === 'done') pursuit = null;
       if (pursuit) agents = agents.filter(a => a.id !== pursuit.person.id).concat(pursuit.agent());
     }
-    for (const a of ride || flight ? [] : agents) { // people are solid to the player (not the other way round yet)
-      if (a.pose === 'lie' || Math.abs(a.pos[1] - ctrl.pos[1]) > 1.2) continue;
-      const dx = ctrl.pos[0] - a.pos[0], dz = ctrl.pos[2] - a.pos[2], d = Math.hypot(dx, dz);
-      if (d < 0.6) { // exactly on top of each other: step back the way they came
-        const ux = d > 1e-4 ? dx / d : -Math.sin(a.facing), uz = d > 1e-4 ? dz / d : -Math.cos(a.facing);
-        ctrl.pos[0] = a.pos[0] + ux * 0.6; ctrl.pos[2] = a.pos[2] + uz * 0.6;
-      }
-    }
+    // world.bodies already includes these agents. A second push here used
+    // to bypass both the walls and the final ground sample.
     if (!paused && !flight && t > hitUntil && !ride && ctrl.mode === 'walk') {       // traffic doesn't stop for you
       const me = ctrl.pos, near = traffic.filter(v => !trafficGone.has(v.id) && Math.abs(v.pos[0] - me[0]) < 12 && Math.abs(v.pos[2] - me[2]) < 12);
       for (const v of cityTraffic.nearby) if (!v.parked && !v.ship && !trafficGone.has('city:'+v.car?.i) && v.car !== mayhem?.rider?.car && Math.abs(v.pos[0] - me[0]) < 12 && Math.abs(v.pos[2] - me[2]) < 12) near.push(v);
@@ -4927,7 +4950,7 @@ async function start(fresh) {
         // through the sight: the eye at it, looking where you aim (and where its wander takes it)
         if (scoped()) { const y = cam.yaw + sway[0], pt = cam.pitch + sway[1], d = [Math.sin(y) * Math.cos(pt), -Math.sin(pt), Math.cos(y) * Math.cos(pt)];
           let e; if (tankV) { const V = tankV, b = armor.pivot(V), fx = Math.sin(V.turret), fz = Math.cos(V.turret); e = [b[0] + fx * 2.2, b[1] + 0.5, b[2] + fz * 2.2]; }
-          else e = [ctrl.pos[0] + Math.sin(y) * 0.12, ctrl.pos[1] + (ctrl.grounded && ctrl.feel ? 1.6 - (ctrl.feel.sink || 0) : 1.6) - 0.52 * crouchK - 1.3 * proneK, ctrl.pos[2] + Math.cos(y) * 0.12];
+          else e = [ctrl.pos[0] + Math.sin(y) * 0.12, ctrl.pos[1] + 1.6 - 0.52 * crouchK - 1.3 * proneK, ctrl.pos[2] + Math.cos(y) * 0.12];
           const a = toRender(...e), b2 = toRender(e[0] + d[0], e[1] + d[1], e[2] + d[2]); camera.position.set(...a); camera.lookAt(...b2); camera.updateMatrixWorld(); }
       }
     }
@@ -5223,7 +5246,7 @@ async function start(fresh) {
     }
     ui.quiet = !flight && (t - lastShotAt < 12 || performance.now() / 1000 - lastAttack < 8 || !!mayhem?.officers.length || !!(pursuit && pursuit.state !== 'return'));
     const cp = cityPlace(cityView.city, ctrl.pos[0], ctrl.pos[2]);
-    ui.updateHud({ planet, flying:flight?.ship.model, mission:store.deployment && flight ? recent?.name : null, s: (d => d > s.R + 3000 ? { ...s, name: `${Math.round(d / 1000).toLocaleString()} km from ${s.name}` } : s)(surfaceDistance(globeOf(planet), s.cx, s.cz, ctrl.pos[0], ctrl.pos[2])), player, t, located: loc, atWork, cell: holdingCell(planet, s, polity), weather: wx, pos: ctrl.pos, cityAt: cp && { label: cp.label, city: cityView.city.name } });
+    ui.updateHud({ planet, handling: !stow && avatar.handling?.(), flying:flight?.ship.model, mission:store.deployment && flight ? recent?.name : null, s: (d => d > s.R + 3000 ? { ...s, name: `${Math.round(d / 1000).toLocaleString()} km from ${s.name}` } : s)(surfaceDistance(globeOf(planet), s.cx, s.cz, ctrl.pos[0], ctrl.pos[2])), player, t, located: loc, atWork, cell: holdingCell(planet, s, polity), weather: wx, pos: ctrl.pos, cityAt: cp && { label: cp.label, city: cityView.city.name } });
     if(orbitalBusy()){
       ui.hud.querySelector('.place').textContent=(quays.deck?.p||passage.port).name;
       ui.hud.querySelector('.where .sub').textContent=planet.name+' · '+(passage?'In transit':quays.deck.p.type);
@@ -5322,7 +5345,7 @@ async function start(fresh) {
   if (liveWar) { const nat = myNation(), Fs = nat ? frontsOf(planet, nat) : []; front.pin = Fs.find(onLand) || Fs[0] || null; }      // (the war's going on from the first: the battle on a front of ours is fought wherever you are)
   setTimeout(() => { window.ORBIS.ready = true; document.title = 'READY'; }, 1500);
   // whatever you're doing, what you're fitted out with is on you (game/service.js): in a life it's in your pack, not in your hands
-  { const F = fitted(kitOf(store.meta, player.inventory)); let got = false; for (const id of F.weapons) if (!inventoryOf(player).some(q => q.id === id)) { giveItem(player, id); got = true; } if (got) store.touchPlayer(); }
+  { const F = fitted(kitOf(store.meta, player.inventory)); if (player.weapon && !F.weapons.includes(player.weapon)) player.weapon = null; let got = false; for (const id of F.weapons) if (!inventoryOf(player).some(q => q.id === id)) { giveItem(player, id); got = true; } if (got) store.touchPlayer(); }
   if (deploying) showInsertion(ui.insertion);
   if (AREA === 'sky') skyBegin(); else if (AREA === 'ground') groundBegin();
 }

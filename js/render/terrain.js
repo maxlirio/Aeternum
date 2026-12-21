@@ -5,7 +5,7 @@
 import { deep } from './deepz.js';
 import * as THREE from 'three';
 import { CHUNK, CHUNK_RES, MAX_LOD } from '../core/units.js';
-import { chunkData } from '../gen/chunk.js';
+import { chunkData, chunkFloor } from '../gen/chunk.js';
 import { texture } from './textures.js';
 import { groundTextures } from './materials.js';
 import { prevailing } from '../gen/land.js';
@@ -402,6 +402,12 @@ export class TerrainStreamer {
     if (this.queue.some(job => job.dist <= radius)) return true;
     for (const job of this.inflight?.values() || []) if (job.dist <= radius && this.desired.has(job.k)) return true;
     return false;
+  }
+  floorAt(x, z) {
+    const i = Math.floor(x / CHUNK), j = Math.floor(z / CHUNK);
+    const tile = this.tiles.get(this.key(0, i, j));
+    if (!tile || tile.sunk) return null;
+    return chunkFloor(tile.mesh.geometry.attributes.position.array, x - i * CHUNK, z - j * CHUNK);
   }
   get pending() { return this.queue.length + (this.inflight?.size || 0) + this.dirty.size; }
   get count() { return this.tiles.size; }

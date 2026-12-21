@@ -82,6 +82,9 @@ export function firearmPose(by, root, motion = null) {
     const pistol = !weapon.two,
       launcher = !!weapon.launcher;
     const ready = MathUtils.smoothstep(aim, 0, 1);
+    // The firing hand carries the pistol clear of the holster. The other
+    // hand joins only as the gun comes up to the sight line.
+    const single = pistol && !display ? 1 - MathUtils.smoothstep(aim, 0.06, 0.76) : 0;
     const free = 1 - ready;
     clock += dt;
     pace = MathUtils.damp(pace, MathUtils.smoothstep(speed, 0.4, 4.6), 8, dt);
@@ -120,7 +123,7 @@ export function firearmPose(by, root, motion = null) {
     lastCarry = reset ? carry : MathUtils.damp(lastCarry, carry, response, dt);
     lastYaw = reset ? yaw : MathUtils.damp(lastYaw, yaw, response, dt);
     roll = reset ? bank : MathUtils.damp(roll, bank, response, dt);
-    const tilt = mix(lastCarry + 0.058 * bounce, pitch, ready) - kick;
+    const tilt = mix(lastCarry + 0.058 * bounce, pitch, ready) + single * (0.81 - 0.26 * pace) - kick;
     const heading = free * (lastYaw + 0.024 * swing) + (display?.turn || 0);
     const frame = base
       .clone()
@@ -183,6 +186,13 @@ export function firearmPose(by, root, motion = null) {
       const offset = mountAt.applyQuaternion(socketQ).negate().sub(socket.position.clone().applyQuaternion(q));
       return { offset, q, length };
     });
+    if (single) {
+      const atHip = shoulder[0].clone()
+        .addScaledVector(right, .105 + .012 * swing)
+        .addScaledVector(front, .255 + .095 * pace + .05 * swing)
+        .addScaledVector(up, -.49 + .112 * pace + .017 * bounce);
+      anchor.lerp(atHip.sub(modelPoint(model.grip)), single);
+    }
     if (pistol && by.eye_r) {
       presentSidearm(
         anchor,
@@ -262,14 +272,26 @@ export function firearmPose(by, root, motion = null) {
         .addScaledVector(down, 0.42)
         .addScaledVector(outward, i ? -0.2 : 0.26 + (bare ? 0.26 : 0.117) * free)
         .addScaledVector(front, -0.12 * free);
+      if (single) {
+        hint.lerp(shoulder[i].clone().addScaledVector(right, i ? -.20 : .20)
+          .addScaledVector(up, -.31).addScaledVector(front,-.20),single);
+        if (i) {
+          const loose = shoulder[i].clone().addScaledVector(right,-.128)
+            .addScaledVector(up, -.534 + .11 * pace)
+            .addScaledVector(front,.123 - .165 * swing + .09 * pace);
+          wrist.lerp(loose,single);
+          wrist.addScaledVector(front,.095 * Math.sin(Math.PI * single));
+        }
+      }
       const pole = poles[i].lerp(hint, pistol ? 0.77 : i ? 0.61 : 0.7);
       solveLimb(top, elbow, hand, wrist, bendGuide(history[i], shoulder[i], wrist, pole, base, dt));
+      if (i && single) q.slerp(rotation(elbow).multiply(hand.userData.q0),single);
       set(hand, q);
       if (pistol) {
         const engage = display
           ? 0
           : Math.max(MathUtils.smoothstep(aim, 0.58, 0.95), 1 - MathUtils.smoothstep(shotAge, 0.11, 0.25));
-        hands.close(i, gun, grips.r, frame, q, engage);
+        hands.close(i, gun, grips.r, frame, q, engage, 1 - single);
         hand.updateMatrixWorld(true);
       }
       const spread = i && !pistol && gloveSpread(model.id);
