@@ -173,6 +173,8 @@ try {
       const receiver = mode === 'hafts' ? await loadAdventurer('./assets/soldier.glb') : null;
       const { haftDuration, HAFT_IMPACT } = await import('/js/sim/performance.js');
       let maxGap = 0, maxBend = 0, maxStep = 0, impacts = 0;
+      const swings = [];
+      const pelvis = root.getObjectByName('pelvis'), foot = root.getObjectByName('foot_l');
       for (const id of ids) {
         a.setHeld(id);
         for (let j = 0; j < 48; j++) a.update(1 / 30, 0, true);
@@ -199,10 +201,13 @@ try {
           });
           // Repeat the standing moves against a real opponent. Returning
           // from a stopped blow follows a different path from a full miss.
-          for (const [speed, contact] of receiver ? [[0, false], [2.5, false], [0, true]] : [[0, false], [2.5, false]]) {
+          const cases = [[0, false], [2.5, false]];
+          if (receiver) cases.push([0, true]);
+          if (receiver && meta.two) cases.push([0, true, true]);
+          for (const [speed, contact, inside = false] of cases) {
             if (contact) {
               receiver.object.rotation.y = Math.PI;
-              receiver.object.position.z = meta.two ? 1.32 : 1;
+              receiver.object.position.z = inside ? .92 : meta.two ? 1.32 : 1;
               receiver.update(1 / 30, 0, true);
               receiver.object.updateMatrixWorld(true);
             }
@@ -211,13 +216,32 @@ try {
             for (let cut = 0; cut < 3; cut++) {
               let elapsed = 0;
               const times = [];
+              const heavy = mode === 'hafts' && meta.two && speed === 0;
+              const hipY = pelvis.getWorldPosition(new V()).y;
+              const face = meta.strikeFace;
+              const headAt = () => gun.localToWorld(new V(face.x, face.y, face.z));
+              let last = heavy && headAt(), plant, drift = 0, drop = 0, peak = 0, when = 0, windup = 0, low = Infinity;
               const hit = () => { times.push(elapsed); impacts++; return true; };
               hit.model = () => receiver.object;
               if (!a.melee(id, contact ? hit : null)) throw Error('No cut for ' + id);
               for (let i = 0; i < (mode==='hafts'?38:32); i++) {
                 elapsed = (i + 1) / 30;
                 a.update(1 / 30, speed, true);
-                const state = { speed, cut, frame: i, contact };
+                if (heavy) {
+                  const phase = elapsed / haftDuration(ARMS[id]);
+                  const pos = headAt(), velocity = pos.distanceTo(last) * 30;
+                  last = pos;
+                  if (phase < .4) windup = Math.max(windup, velocity);
+                  if (velocity > peak) { peak = velocity; when = phase; }
+                  if (phase > .36 && phase < .69) {
+                    const toe = foot.getWorldPosition(new V());
+                    plant ??= toe;
+                    drift = Math.max(drift, toe.distanceTo(plant));
+                    drop = Math.max(drop, hipY - pelvis.getWorldPosition(new V()).y);
+                  }
+                  if (phase > .50) low = Math.min(low, pos.y);
+                }
+                const state = { speed, cut, frame: i, contact, inside };
                 check(state);
                 for (const m of marks) {
                   const {side,socket,handle,palm}=m;
@@ -240,6 +264,15 @@ try {
                   if (!(gap <= .003)) failures.push({ id, state, side, gap });
                   maxGap = Math.max(maxGap, gap);
                 }
+              }
+              if (heavy) {
+                // The legs should carry the load, with the planted foot
+                // steady through impact. A miss carries well past a hit.
+                const motion = { id, cut, contact, inside, peak, when, windup, drift, drop, low };
+                swings.push(motion);
+                if (drift > .04 || drop < .09 || (contact ? low < 1.05 :
+                    low > .88 || peak < windup * 1.6 || when < .47 || when > .63))
+                  failures.push({ id, motion });
               }
               if (contact) {
                 const expected = HAFT_IMPACT * haftDuration(ARMS[id]);
@@ -293,7 +326,7 @@ try {
           }
         }
       }
-      return { suit, mode, soldierId, weapons: ids.length, frames, impacts, maxGap, maxBend, maxStep, failures };
+      return { suit, mode, soldierId, weapons: ids.length, frames, impacts, maxGap, maxBend, maxStep, swings, failures };
     },
     { suit, mode, soldierId },
   );

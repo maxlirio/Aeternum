@@ -160,7 +160,8 @@ function damage(I,m,e,dmg,blast=false,trace=null){
   if(e.player){
     I.hooks.hitPlayer?.(Math.max(1,Math.round(dmg*.57)),I.F.b.name,m.pos);
   }else{
-    I.hurt(e,dmg*.69,m.side,[e.pos[0]-m.pos[0],e.pos[2]-m.pos[2]],blast?'blast':null);
+    const how = blast ? 'blast' : ARMS[m.weapon]?.form === 'maul' ? 'hammer' : null;
+    I.hurt(e,dmg*.69,m.side,[e.pos[0]-m.pos[0],e.pos[2]-m.pos[2]],how);
   }
   I.events.push({type:'contact',weapon:m.weapon,p:e.pos,down:!e.hp});
   I.assault.log.push({t:I.assault.elapsed,from:m.id,to:e.id,id:m.weapon,down:!e.hp});

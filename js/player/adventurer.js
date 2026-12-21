@@ -374,7 +374,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     setWorldQuat(bone, deltaQ);
   }
   const contact = adventurerContact(by); let contactQ = null, airT = 0, lastSpeed = 0;
-  let groundBoots;
+  let groundBoots, hammerAge = Infinity;
   const sampledPose = Object.values(by).filter(b => b.isBone).map(b => [b, b.userData.q0.clone()]);
   const sampledHips = pelvis0?.clone();
   const resetBones = () => { for (const [bone, q] of sampledPose) bone.quaternion.copy(q); if (sampledHips) by.pelvis.position.copy(sampledHips); };
@@ -468,6 +468,12 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       const take = play(name, { rate: 1.08, upper: lastSpeed > 0.6 });
       if (take && fight.haft && fitBlade) {
         take.haft = true;
+        // Use the clip clock only for heavy blows. Its sword footwork
+        // would otherwise pull the hips off the planted feet.
+        if (W.two) {
+          take.heavy = true;
+          take.w = 0;
+        }
         take.rate = (take.to - take.from) / haftDuration(W);
       }
       return gesture(take, notify);
@@ -495,6 +501,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     knockedDown(sec = 3) { const I = infoOf('get_up'); if (!I) return; play('get_up', { from: 1.6, to: 6.6, rate: Math.max(1, Math.min(3.2, 5 / sec)), still: true }); },
     // killed: the way the shot (or whatever it was) took you; held there
     die(kind = 'dying', terrain = contactQ) {
+      hammerAge = Infinity;
       if (fitBlade && held.children[0]) {
         fallingBlade = dropBlade(root, held.children[0], terrain);
         fitBlade = fight = stored.r = stored.l = null;
@@ -512,7 +519,13 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       const id = crouchK > 0.5 ? 'nade_crouch' : 'nade_stand'; if (clip(id)) { const moving = lastSpeed > 0.6, [from, rel, to] = id === 'nade_stand' ? [1.0, 1.97, 2.6] : [1.1, 2.0, 2.9], rate = 1.6;
         play(id, { from, to, rate, still: true, upper: moving }); return (rel - from) / rate; }
       const a = act.throw; if (!a) return; if (oneShot) oneShot.stop(); oneShot = a; a.reset(); a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = false; a.weight = 1; a.timeScale = 1.6; a.play(); return 0; },
-    flinch(kind = null, event = null) { if (prone || takes.some(T => !T.upper && !T.out && T.k * T.w > 0.5 && !/^(hit_a|hit_b|punched)$/.test(T.id))) return; if (kind === 'punch' && clip('punched')) { play('punched', { from: 0.9, to: 2.5, rate: 1.4, w: 0.85, still: true }); return; }
+    flinch(kind = null, event = null) {
+      if (kind === 'hammer' && !prone) {
+        for (const t of takes) if (t.swing) t.out = true;
+        hammerAge = 0;
+        return;
+      }
+      if (prone || takes.some(T => !T.upper && !T.out && T.k * T.w > 0.5 && !/^(hit_a|hit_b|punched)$/.test(T.id))) return; if (kind === 'punch' && clip('punched')) { play('punched', { from: 0.9, to: 2.5, rate: 1.4, w: 0.85, still: true }); return; }
       const id = (motion ? motion.hitSide(event) : Math.random() < 0.5) ? 'hit_a' : 'hit_b';
       const rate = motion?.hitRate ?? 1;
       if (clip(id)) {
@@ -565,7 +578,21 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       root.updateMatrixWorld(true);
       const flying = takes.some(T => !T.out && (AIR.test(T.id) || T.id === 'land_hard')), acting = takes.some(T => !T.out && !AIR.test(T.id) && T.id !== 'land_hard');
       const busy = !flying && fullK() > 0.5;      // (a take with the whole body: a fall, a death, prone, a draw's reach; the IK keeps out of it)
-      if (crouchK > 0.01 && !pose && !climb && grounded && !busy) crouchLegs(crouchK);
+      // A descending blow drives the receiver down onto bent legs.
+      // Retain their existing crouch and leave both boots on the ground.
+      hammerAge += dt;
+      if (!pose && !climb && grounded && !busy) {
+        const crush = hammerAge < .58 ? THREE.MathUtils.smoothstep(hammerAge, 0, .115)
+          * (1 - THREE.MathUtils.smoothstep(hammerAge, .16, .58)) : 0;
+        const knee = crouchK + (1 - crouchK) * .43 * crush;
+        if (knee > .01) crouchLegs(knee);
+        if (crush) {
+          root.getWorldQuaternion(basis);
+          inverseBasis.copy(basis).invert();
+          posture(by.spine_02, .21 * crush, -.11 * crush, .10 * crush);
+          posture(by.neck_01, .20 * crush, 0, 0);
+        }
+      }
       // Follow steep sights with the chest and neck so the shoulders share
       // the reach. Ease across the horizon and yield to authored actions.
       const slope = ranged && !pose && !prone && !climb
@@ -684,11 +711,17 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
         if (take.haft && take.t > take.from + .73 * (take.end - take.from)) { take.touch=null; continue; }
         if (take.id.startsWith('box_') && take.t > .5) { take.touch=null; continue; }
         const person = take.notify.model();
-        const strike=take.touch(person);if (!strike) continue;
+        const previous = take.lastSample ?? take.t;
+        take.lastSample = take.t;
+        const strike = take.touch(person);
+        if (!strike) continue;
         take.touch = null;
         if (take.notify(strike)) {
-          take.contact = { pending: false, hold: 0.06 };
-          if (fitBlade) take.struckAt = take.t;
+          take.contact = { pending: false, hold: take.heavy ? .02 : .06 };
+          if (take.heavy && fitBlade) {
+            take.struckAt = previous + (take.t - previous) * (strike.fraction ?? 1);
+            fitBlade(takes, speed, true);
+          } else if (fitBlade) take.struckAt = take.t;
           else {
             take.to = Math.min(take.to, take.t + 0.235 * take.rate);
             take.rate *= 0.64;

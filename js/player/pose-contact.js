@@ -17,6 +17,8 @@ export function poseContact(prop, hands) {
   const line = new THREE.Line3(), center = new THREE.Vector3(), nearest = new THREE.Vector3();
   const tip = prop?.userData.meta?.tip;
   const face = prop?.userData.meta?.strikeFace;
+  const heavy = face && prop.userData.meta.two;
+  const delta = new THREE.Vector3(), offset = new THREE.Vector3();
   // A closed fist leads with the knuckles. Sweep both ends of each
   // proximal phalanx so a fast jab can make contact between frames.
   const contacts = [];
@@ -52,6 +54,22 @@ export function poseContact(prop, hands) {
       for (let i = 0; i < points.length; i++) {
         const p = points[i], q = before[i];
         const travel = q.distanceToSquared(p);
+        // A fast head may travel most of a metre per frame. Find the first
+        // entry into the target, so the displayed swing can stop there.
+        if (heavy && initialized && travel > 1e-8 && travel < 4) {
+          delta.subVectors(p, q);
+          offset.subVectors(q, center);
+          const b = offset.dot(delta), c = offset.lengthSq() - (radius + .032) ** 2;
+          const discriminant = b*b - travel*c;
+          if (discriminant < 0 || (c > 0 && b >= 0)) continue;
+          const fraction = Math.max(0, (-b - Math.sqrt(discriminant)) / travel);
+          if (fraction > 1 || fraction >= (contact?.fraction ?? Infinity)) continue;
+          nearest.copy(q).addScaledVector(delta, fraction);
+          const dir = center.clone().sub(nearest).normalize();
+          contact = { a: nearest.clone().addScaledVector(dir, -.18).toArray(), b: center.toArray(), fraction };
+          distance = -1;
+          continue;
+        }
         if (!initialized || travel < 1e-8 || travel > 1.44) nearest.copy(p);
         else line.set(q, p).closestPointToPoint(center, true, nearest);
         const gap = nearest.distanceTo(center) - radius - (face ? .032 : tip ? .06 : contacts[i].radius);

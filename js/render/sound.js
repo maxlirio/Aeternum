@@ -1,4 +1,6 @@
 import { weaponFeel } from '../game/weapon-feel.js';
+import { ARMS } from '../gen/weapons.js';
+import { HAFT_IMPACT, haftDuration } from '../sim/performance.js';
 import { cues } from './cues.js';
 import { clamp, Loops, preload, sample } from './acoustics.js';
 
@@ -174,7 +176,18 @@ export class Sound {
     this.play(p,layers,{gain:quiet?.39:local?.95:.72,reach:quiet?4:13,cutoff:quiet?2500:17700});
   }
   swing(p,id=''){
-    const heavy=/hammer|sledge|battle|great|maul/.test(id);
+    const arm = ARMS[id];
+    const duration = arm?.two && haftDuration(arm);
+    if (duration) {
+      // Cloth on the lift, air displacement only as the head comes over.
+      const hammer = arm.form === 'maul';
+      const rate = (hammer ? .79 : .93) * vary(.045);
+      const delay = duration * HAFT_IMPACT - .165 / rate;
+      this.play(p, [['cloth', .16, .81], ['swing', hammer ? .49 : .41, rate, delay, .274]],
+        {limit: 27, reach: 5});
+      return;
+    }
+    const heavy=/great/.test(id);
     this.play(p,[['swing',heavy?.36:.24,(heavy?.73:1.14)*vary(.11)],['cloth',.09,.87]],{limit:23,reach:4});
   }
   step(p,ground='stone',pace=3,landing=0){
@@ -195,9 +208,11 @@ export class Sound {
   crack(p){this.play(p,[['whiz',.4,vary(.17)*1.34],['rim',.29,1.65,.016,.068]],
     {immediate:true,limit:14,key:'near',interval:.085});}
   contact(p,amount=1,fall=false,id='fists'){
-    const steel=weaponFeel(id).metallic;
-    const layers=[['punch',.68,vary(.1)*(fall?.81:1)],['slap',.33,vary(.16),.008]];
-    if(steel) layers.push(['steel',.39,.83*vary(.18),.008]);
+    const hammer = ARMS[id]?.form === 'maul';
+    const layers = hammer
+      ? [['concrete', .57, .72*vary(.08)], ['punch', .81, .68*vary(), .004], ['steel', .48, .65*vary(), .012]]
+      : [['punch',.68,vary(.1)*(fall?.81:1)],['slap',.33,vary(.16),.008]];
+    if (!hammer && weaponFeel(id).metallic) layers.push(['steel',.39,.83*vary(.18),.008]);
     if(fall) layers.push(['cloth',.24,.7,.24],['wood',.46,.65,.31]);
     this.play(p,layers,{gain:clamp(amount,0,1.35),limit:38,reach:5});
   }

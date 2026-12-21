@@ -28,8 +28,8 @@ export function performanceAt(name, elapsed, previous = elapsed, impact) {
 // needs this timing when the actor is too far away to pose its skeleton.
 export const HAFT_IMPACT = .57;
 export function haftDuration(weapon) {
-  if (weapon.form === 'maul') return 1.13;
-  if (weapon.form === 'axe') return weapon.two ? 1.02 : .71;
+  if (weapon.form === 'maul') return weapon.adv === 'k_sledge' ? 1.13 : 1.205;
+  if (weapon.form === 'axe') return weapon.two ? 1.08 : .71;
   return 0;
 }
 
@@ -40,7 +40,8 @@ export function advanceAction(take, dt) {
     beat.pending = false;
     const until = Math.max(0, beat.time - take.t) / take.rate;
     if (beat.notify()) {
-      beat.hold = Math.max(0, 0.06 - (dt - until));
+      if (take.heavy) take.struckAt = beat.time;
+      beat.hold = Math.max(0, (take.heavy ? .02 : .06) - (dt - until));
       return until;
     }
   }

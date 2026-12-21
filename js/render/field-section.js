@@ -173,7 +173,7 @@ export class FieldSection{
         s.dead=true;
         a.die(Math.cos(m.fall-m.facing)>0?'death_back':'death_front',this.contact);
       } else if(m.hp){
-        if(m.hitTime>s.hit){s.hit=m.hitTime;a.flinch(null,Math.round(m.hitTime*1000));}
+        if(m.hitTime>s.hit){s.hit=m.hitTime;a.flinch(m.hitKind,Math.round(m.hitTime*1000));}
         if(m.firedT>s.fired){s.fired=m.firedT;a.fired();}
         if(m.stab>s.stab){
           s.stab=m.stab;

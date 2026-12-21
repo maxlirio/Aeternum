@@ -464,11 +464,12 @@ export class Infantry {
     if (M.hp <= 0) return false;
     if(this.assault){
       M.hitTime=this.t;
+      M.hitKind=how;
       if(by==='player')this.assault.log.push({t:this.assault.elapsed,from:'player',to:M.id,id:part,down:M.hp<=dmg});
     }
     M.hp -= dmg; M.flinch = Math.min(0.7, 0.22 + dmg / 180); M.sup = Math.min(1, M.sup + 0.35); if (by === 'player') M.threat = 10;      // (stopped by it, longer by a heavier round)
     // knocked back along the way it came, a short step (not a man at a window, on a ladder or on the gun)
-    if (dir && M.hp > 0 && !M.post && !M.walk && !M.gun) { const l = Math.hypot(dir[0], dir[1]) || 1, k = Math.min(0.45, 0.1 + dmg / 300); let x = M.pos[0] + dir[0] / l * k, z = M.pos[2] + dir[1] / l * k; const q = this.push(x, z, this.ground(x, z), 1.7, 0.3); if (q) [x, z] = q; if (this.resolve) [x, z] = this.resolve(x, z, this.ground(x, z)); M.pos = [x, this.ground(x, z), z]; }
+    if (dir && M.hp > 0 && !M.post && !M.walk && !M.gun) { const l = Math.hypot(dir[0], dir[1]) || 1, k = how === 'hammer' ? .105 : Math.min(0.45, 0.1 + dmg / 300); let x = M.pos[0] + dir[0] / l * k, z = M.pos[2] + dir[1] / l * k; const q = this.push(x, z, this.ground(x, z), 1.7, 0.3); if (q) [x, z] = q; if (this.resolve) [x, z] = this.resolve(x, z, this.ground(x, z)); M.pos = [x, this.ground(x, z), z]; }
     if (dir) M.fall = Math.atan2(dir[0], dir[1]);
     if (M.hp <= 0) {
       M.hp = 0; M.moving = false; M.dead = 0; if (M.climb) { M.climb = false; M.pos[1] = this.ground(M.pos[0], M.pos[2]); } if (M.gun) { if (M.gun.gun.crew === M) M.gun.gun.crew = null; M.gun = null; } if (how === 'blast') { M.diedBy = 'blast'; if (dir) M.facing = Math.atan2(-dir[0], -dir[1]); } if (M.goal?.C?.by === M.id) M.goal.C.by = null; this.events.push({ type: 'down', M, by });

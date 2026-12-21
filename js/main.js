@@ -2532,7 +2532,7 @@ async function start(fresh) {
           if(!victim.hp||dying||paused||!clearShot(ctrl.pos,victim.pos)||infantry.near(ctrl.pos,victim.pos)>W.reach+.35)return false;
           if(strike)infantry.hooks.impact(victim,strike,id,W.dmg);
           if(W.effect?.type==='arc')specialHits(W,id,W.dmg,victim,[victim.pos[0],victim.pos[1]+1,victim.pos[2]],null,0,null);
-          const kill=infantry.hurt(victim,W.dmg,'player',[Math.sin(ctrl.facing),Math.cos(ctrl.facing)]);
+          const kill=infantry.hurt(victim,W.dmg,'player',[Math.sin(ctrl.facing),Math.cos(ctrl.facing)],W.form==='maul'?'hammer':null);
           chud.hit(kill);sound.contact(victim.pos,1,kill,id);return true;
         };
         if (infantryView.field?.slots.has(victim.id)) touch.model=()=>infantryView.field?.slots.get(victim.id)?.actor;
