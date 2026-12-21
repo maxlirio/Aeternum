@@ -63,31 +63,109 @@ function routeBetween(s, G, A, B) {
   out.push(clean.at(-1));
   return out;
 }
-function tripOf(planet, s, G, car, n) {
-  if (car.tn === n) return car.trip;
-  const A = stopOf(planet, s, G, car, n - 1), B = stopOf(planet, s, G, car, n), same = A.out !== undefined ? A.out === B.out : A.road === B.road && A.f === B.f && A.dir === B.dir, t0 = (n - car.off) * car.period + 6;
-  const pts = same ? null : routeBetween(s, G, A, B); let cum = null;
-  if (pts) { cum = [0]; for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][2] - pts[i - 1][2])); }
-  const speed = pts && cum.at(-1) / PACE > car.period * 0.85 ? cum.at(-1) / (car.period * 0.85) : A.out !== undefined || B.out !== undefined ? OPEN_PACE : PACE;
-  car.tn = n; car.trip = { t0, pts, cum, speed, A: stopPoint(s, G, A), B: stopPoint(s, G, B), wasOut: A.out !== undefined || (pts === null && B.out !== undefined) };
-  return car.trip;
+function makeTrip(s,G,car,n,A,B) {
+  const same=A.out!==undefined ? A.out===B.out : A.road===B.road && A.f===B.f && A.dir===B.dir;
+  const t0=(n-car.off)*car.period+6;
+  const pts=same?null:routeBetween(s,G,A,B);
+  let cum=null;
+  if(pts){
+    cum=[0];
+    for(let i=1;i<pts.length;i++)cum.push(cum[i-1]+Math.hypot(pts[i][0]-pts[i-1][0],pts[i][2]-pts[i-1][2]));
+  }
+  const speed=pts && cum.at(-1)/PACE>car.period*.85 ? cum.at(-1)/(car.period*.85) :
+    A.out!==undefined || B.out!==undefined ? OPEN_PACE : PACE;
+  return {t0,pts,cum,speed,A:stopPoint(s,G,A),B:stopPoint(s,G,B),
+    wasOut:A.out!==undefined || (!pts && B.out!==undefined)};
+}
+
+// Each set of closures shares one filtered road graph across all drivers.
+// Leave room for the lane offset, the vehicle and the rounded corners.
+function openRoads(G,closures) {
+  const old=closures.routes.get(G);
+  if(old?.version===closures.version)return old.graph;
+  const adj=new Map();
+  for(const [from,edges] of G.adj){
+    const [x,z]=G.nodeW(from);
+    adj.set(from,edges.filter(e=>{
+      const [X,Z]=G.nodeW(e.to);
+      return closures.hit(x,z,X,Z,6)===Infinity;
+    }));
+  }
+  const graph={...G,adj};
+  closures.routes.set(G,{version:closures.version,graph});
+  return graph;
+}
+function crosses(tr,closures){
+  if(!tr.pts || !closures.zones.length)return false;
+  for(let i=1;i<tr.pts.length;i++){
+    const a=tr.pts[i-1],b=tr.pts[i];
+    if(closures.hit(a[0],a[2],b[0],b[2],3)!==Infinity)return true;
+  }
+  return false;
+}
+// A closure can appear mid-trip. Only take a detour if its fork is
+// still ahead. Otherwise RoadLife brakes on the current route.
+function sameApproach(old,next,T){
+  const d=(T-old.t0)*old.speed;
+  if(d<=0)return true;
+  for(let i=0;i<old.pts.length;i++){
+    const a=old.pts[i],b=next.pts?.[i];
+    if(!b || a[0]!==b[0] || a[2]!==b[2])return false;
+    if(old.cum[i]>d+1)return true;
+  }
+  return false;
+}
+function tripOf(planet,s,G,car,n,closures,T){
+  const prev=closures?.routes.get(car);
+  if(prev?.n===n && prev.version===closures.version)return prev.trip;
+  if(car.tn!==n){
+    car.tn=n;
+    car.from=stopOf(planet,s,G,car,n-1);
+    car.to=stopOf(planet,s,G,car,n);
+    car.trip=makeTrip(s,G,car,n,car.from,car.to);
+  }
+  if(!closures)return car.trip;
+  const active=prev?.n===n;
+  const from=active?prev.from:prev?.n===n-1?prev.to:car.from;
+  const to=car.to;
+  let trip=from===car.from?car.trip:makeTrip(s,G,car,n,from,to);
+  if(active && !prev.held)trip=prev.trip;
+  const committed=active && !prev.held && (!trip.pts || T>trip.t0);
+  let held=false;
+  if(crosses(trip,closures)){
+    const detour=makeTrip(s,openRoads(G,closures),car,n,from,to);
+    if(detour.pts && !crosses(detour,closures) && (!committed || sameApproach(trip,detour,T))){
+      if(committed){detour.t0=trip.t0;detour.speed=trip.speed;}
+      trip=detour;
+    }else if(!committed)held=true;
+  }
+  // If a trip was postponed, depart from the actual kerb when it
+  // reopens. Never jump ahead to where the timetable would put us.
+  if(active && prev.held && !held && trip.pts){
+    const t0=Math.max(T,trip.t0);
+    if(t0+trip.cum.at(-1)/trip.speed>(n+1-car.off)*car.period)held=true;
+    else trip={...trip,t0};
+  }
+  if(held)trip=makeTrip(s,G,car,n,from,from);
+  closures.routes.set(car,{n,version:closures.version,trip,from,to:held?from:to,held});
+  return trip;
 }
 // Vehicles within R of (x, z) at time t: [{ id, type, pos, facing, colour, speed, parked }]. delayOf
 // (id → seconds) lets the ones near you run behind schedule, for good reason (sim/roadlife.js).
-export function trafficNear(planet, s, t, x, z, R = 500, delayOf = null) {
+export function trafficNear(planet, s, t, x, z, R = 500, delayOf = null, closures = null) {
   const G = roads(planet, s), res = [];
   for (const car of G.cars) {
-    const T = t - (delayOf ? delayOf(car.id) : 0), n = Math.floor(T / car.period + car.off), tr = tripOf(planet, s, G, car, n), tau = T - tr.t0;
-    let px, py, pz, fx, fz, speed = 0, along = null;
+    const T = t - (delayOf ? delayOf(car.id) : 0), n = Math.floor(T / car.period + car.off), tr = tripOf(planet, s, G, car, n, closures, T), tau = T - tr.t0;
+    let px, py, pz, fx, fz, speed = 0, along = null, next = 1;
     if (!tr.pts || tau < 0 || tau * tr.speed >= tr.cum.at(-1)) {         // parked at the kerb (or gone, off down the road)
       const St = !tr.pts ? tr.B : tau < 0 ? tr.A : tr.B; [px, py, pz] = St.p; fx = St.fx ?? 1; fz = St.fz ?? 0;
     } else {
       const d = tau * tr.speed; let i = 1; while (i < tr.cum.length - 1 && tr.cum[i] < d) i++;
       const A = tr.pts[i - 1], B = tr.pts[i], f = (d - tr.cum[i - 1]) / (tr.cum[i] - tr.cum[i - 1] || 1), l = Math.hypot(B[0] - A[0], B[2] - A[2]) || 1;
-      px = A[0] + (B[0] - A[0]) * f; py = A[1] + (B[1] - A[1]) * f; pz = A[2] + (B[2] - A[2]) * f; fx = (B[0] - A[0]) / l; fz = (B[2] - A[2]) / l; speed = tr.speed; along = d;
+      px = A[0] + (B[0] - A[0]) * f; py = A[1] + (B[1] - A[1]) * f; pz = A[2] + (B[2] - A[2]) * f; fx = (B[0] - A[0]) / l; fz = (B[2] - A[2]) / l; speed = tr.speed; along = d; next = i;
     }
     if ((px - x) ** 2 + (pz - z) ** 2 > R * R) continue;
-    res.push({ id: car.id, type: car.type, pos: [px, pavementAt(s,...s.toLocal(px,pz)) ?? py + 0.05, pz], facing: Math.atan2(fx, fz), colour: car.colour, speed, parked: speed === 0, trip: tr, along });
+    res.push({ id: car.id, type: car.type, pos: [px, pavementAt(s,...s.toLocal(px,pz)) ?? py + 0.05, pz], facing: Math.atan2(fx, fz), colour: car.colour, speed, parked: speed === 0, trip: tr, along, next });
   }
   linkCars(planet,s,t,x,z,R,delayOf,res);
   for(const v of res){
@@ -127,7 +205,7 @@ function linkCars(planet, s, t, x, z, R, delayOf, res) {
       px -= uz * LAT; pz += ux * LAT;       // on the right (as the town traffic: right of heading (fx, fz) is (-fz, fx))
       if ((px - x) ** 2 + (pz - z) ** 2 > R * R) continue;
       const lap = Math.floor(trip);
-      res.push({ id, type: pickBy(hashInts(sd, [k, 7, lap]) / 4294967296), pos: [px, pavementAt(s,...s.toLocal(px,pz)) ?? A[1] + (B[1] - A[1]) * g + 0.05, pz], facing: Math.atan2(ux, uz), colour: hashInts(sd, [k, 8, lap]) % VEHICLE_COLOURS, speed: pace, parked: false });
+      res.push({ id, type: pickBy(hashInts(sd, [k, 7, lap]) / 4294967296), pos: [px, pavementAt(s,...s.toLocal(px,pz)) ?? A[1] + (B[1] - A[1]) * g + 0.05, pz], facing: Math.atan2(ux, uz), colour: hashInts(sd, [k, 8, lap]) % VEHICLE_COLOURS, speed: pace, parked: false, ...(delayOf ? {link:W,dir,next:dir>0?i+1:i} : {}) });
     }
   }
   return res;

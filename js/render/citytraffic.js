@@ -67,8 +67,13 @@ export class CityTrafficView {
     if (cam) this.view.setFromProjectionMatrix(this.projection.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
     for (let i = 0; i < this.ready; i++) {
       if (this.taken.has(i)) continue;             // (someone took it: it's the player's now)
-      if (t >= this.until[i]) this.read(i, t);
-      const e = t - this.ts[i], x = this.px[i] + this.vx[i] * e, y = this.py[i] + this.vy[i] * e, z = this.pz[i] + this.vz[i] * e, moving = this.vx[i] !== 0 || this.vz[i] !== 0 || this.vy[i] !== 0;
+      // Use the same delayed clock for lights, distant models and collisions.
+      // Otherwise a driver held outside a cordon vanishes as the scheduled
+      // position leaves the nearby simulation.
+      const car=F.cars[i];
+      const local=car.kind==='ground' ? t-this.life.delayOf(car.id) : t;
+      if (local >= this.until[i] || local<this.ts[i]) this.read(i, local);
+      const e = local - this.ts[i], x = this.px[i] + this.vx[i] * e, y = this.py[i] + this.vy[i] * e, z = this.pz[i] + this.vz[i] * e, moving = this.vx[i] !== 0 || this.vz[i] !== 0 || this.vy[i] !== 0;
       if (moving) {                                // a point of light: heads coming along +a street, tails the other way
         P[k * 3] = x; P[k * 3 + 1] = y + 0.6; P[k * 3 + 2] = z;
         const tail = (this.vx[i] * c.cos + this.vz[i] * c.sin + -this.vx[i] * c.sin + this.vz[i] * c.cos) > 0;
@@ -78,10 +83,10 @@ export class CityTrafficView {
       const dx = x - viewer[0], dz = z - viewer[2]; if (Math.abs(dx) > BOX || Math.abs(dz) > BOX) continue;
       const dy = y - viewer[1], d2 = dx*dx + dy*dy + dz*dz;
       if (d2 > BOX * BOX) continue;
-      const car = F.cars[i];
+      const closing=car.kind==='ground' && moving && this.life.closures?.near(x,z,125);
       // Cull only the visual stand-ins. Keep the light stream and all
       // nearby drivers, including the ones behind us, in the simulation.
-      if (d2 > (car.ship ? SHIP*SHIP : MANNERS*MANNERS)) {
+      if (!closing && d2 > (car.ship ? SHIP*SHIP : MANNERS*MANNERS)) {
         if (nb >= CAP) continue;
         const pos = toRender(x, y, z);
         if (cam) {
@@ -94,10 +99,10 @@ export class CityTrafficView {
       }
       const d = Math.sqrt(d2);
       let v;
-      if (car.kind === 'ground' && d < MANNERS && (moving || this.life.delayOf(car.id) > 0)) {       // running a little behind its schedule, for good reason
-        const qd = vehicleAt(F, car, t - this.life.delayOf(car.id), q);
+      if (car.kind === 'ground' && (d < MANNERS || closing) && moving) {       // running a little behind its schedule, for good reason
+        const qd = vehicleAt(F, car, local, q);
         v = { id: car.id, i, car, type: car.type, pos: [qd.x, qd.y, qd.z], facing: Math.atan2(qd.fx, qd.fz), colour: car.colour, speed: (qd.speed || 0) * this.life.rateOf(car.id), parked: !qd.moving, stop: redAhead(F, qd, t) };
-        v.pace = qd.speed || 0; managed.push(v);
+        v.pace = qd.speed || 0; v.trip=qd.trip; v.next=qd.seg; managed.push(v);
       } else v = { id: car.id, i, car, type: car.type, ship: car.ship, pos: [x, y, z], facing: Math.atan2(this.fx[i], this.fz[i]), colour: car.colour, speed: Math.hypot(this.vx[i], this.vy[i], this.vz[i]), parked: !moving, air: car.air && y > c.h + 1 };
       if (d < 70) this.nearby.push(v);
       const rp = toRender(...v.pos);

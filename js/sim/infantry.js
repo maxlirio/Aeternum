@@ -34,7 +34,7 @@ import { TownNav } from './townnav.js';
 const GUN_HP = 260, GUN_RANGE = 170;
 const R_OBJ = 16, CAP_T = 12, PER_SIDE = 16, RANGE = 130, SPAN = 220, LINE = 60, RALLY = 150, SQUAD = 4, NADE_R = 6;
 import {advanceAssault,muster} from './field-assault.js';
-export const INF = { LINE, RALLY, RANGE, NADE_R };
+export const INF = { LINE, RALLY, SPAN, RANGE, NADE_R };
 
 const rnd = seed => () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 const pick = a => a[Math.floor(Math.random() * a.length)];
