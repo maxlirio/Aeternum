@@ -1,6 +1,6 @@
 // Against a running local game server, with Chrome, Playwright and
 // three-mesh-bvh@0.8.3 available to Node (development dependencies only).
-// node tools/weapon-contact.mjs http://127.0.0.1:8517 [soldier|warden|lancer|player] [poses|movement|ladder|blades|hafts] [soldier-id]
+// node tools/weapon-contact.mjs http://127.0.0.1:8517 [soldier|warden|lancer|player] [poses|movement|ladder|blades|hafts|carry|compact] [soldier-id]
 // Checks the posed skin against the rendered weapon. The hands intentionally
 // touch the grips and are excluded. No game state or save file is loaded.
 import { createRequire } from 'node:module';
@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const modulePath = join(dirname(require.resolve('three-mesh-bvh')), 'index.module.js');
 const [url = 'http://127.0.0.1:8517', suit = 'soldier', mode = 'poses', soldierId = null] = process.argv.slice(2);
-if (!['soldier', 'warden', 'lancer', 'player'].includes(suit) || !['poses', 'movement', 'ladder', 'blades', 'hafts'].includes(mode))
+if (!['soldier', 'warden', 'lancer', 'player'].includes(suit) || !['poses', 'movement', 'ladder', 'blades', 'hafts', 'carry', 'compact'].includes(mode))
   throw Error('Invalid suit or test');
 const browser = await chromium.launch({ channel: 'chrome' });
 try {
@@ -113,8 +113,7 @@ try {
         }
       });
       const weapons = new Map();
-      const checkGeo = (parts = Object.keys(actorGroups)) => {
-        const g = a.heldObject();
+      const checkGeo = (parts = Object.keys(actorGroups), g = a.heldObject()) => {
         root.updateMatrixWorld(true);
         const key = g.userData.meta.adv;
         if (!weapons.has(key)) {
@@ -163,6 +162,36 @@ try {
       const ladder = { foot: [0, 0, 0], head: [0, 4, 0], roof: [0, 4, 1.3], facing: 0, par: 0.4 };
       const failures = [];
       let frames = 0;
+      if (mode === 'carry' || mode === 'compact') {
+        const { itemsOf } = await import('/js/game/service.js');
+        const seen = new Set();
+        for (const slot of mode === 'carry' ? ['primary'] : ['sidearm', 'melee']) {
+          for (const { id } of itemsOf(slot)) {
+            const key = slot + ARMS[id].adv;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            a.setLoadout({ [slot]: id });
+            const mounted = root.getObjectByName('carried_' + id);
+            a.setHeld(id);
+            const inHand = a.heldObject();
+            for (let j = 0; j < 500 && (!mounted.userData.ready || !inHand.userData.ready); j++)
+              await new Promise((r) => setTimeout(r, 10));
+            if (!inHand.userData.ready || !mounted.userData.ready) throw Error('Failed to load ' + id);
+            for (const next of [id, null]) {
+              a.setHeld(next);
+              for (let i = 0; i < 100 && !a.weaponReady(next); i++) {
+                a.update(1 / 60, 0, true);
+                const contacts = checkGeo(undefined, mounted.visible ? mounted : inHand);
+                frames++;
+                if (Object.keys(contacts).length)
+                  failures.push({ id, slot, stage: next ? 'draw' : 'stow', i, contacts });
+              }
+              if (!a.weaponReady(next)) throw Error('Stalled transfer ' + id);
+            }
+          }
+        }
+        return { suit, mode, frames, mounts: seen.size, failures };
+      }
       const ids = Object.keys(ARMS).filter((id) => mode === 'hafts'
         ? ['axe','maul'].includes(ARMS[id].form) && id === ARMS[id].adv
         : mode === 'blades'

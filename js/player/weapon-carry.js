@@ -1,89 +1,18 @@
 // Mounts stay on the skeleton. During a transfer the visible model follows
 // a grip-space path between that moving mount and the current combat pose.
-import {
-  Vector3 as V,
-  Quaternion as Q,
-  Euler,
-  Matrix4,
-  Group,
-  BoxGeometry,
-  MeshStandardMaterial,
-  InstancedMesh,
-  Color,
-  MathUtils,
-} from 'three';
+import { Vector3 as V, Quaternion as Q, Euler, Matrix4, Group, MathUtils } from 'three';
+import { carrierForm, makeCarrier, fitThigh } from './carrier-mesh.js';
+import { carrierPattern } from './carrier-fit.js';
 import { MOUNTS } from '../game/service.js';
 import { ARMS, ARMS_BY_MODEL } from '../gen/weapons.js';
 import { armObject } from '../render/weapons.js';
+import { shoulderDraw } from './shoulder-draw.js';
 import { solveLimb } from './limbik.js';
 
 const P = (b) => b.getWorldPosition(new V());
 const R = (b) => b.getWorldQuaternion(new Q());
 const ease = (x, a, b) => MathUtils.smootherstep(x, a, b);
 const turn = (x, y, z) => new Q().setFromEuler(new Euler(x, y, z, 'YXZ'));
-
-const box = new BoxGeometry(1, 1, 1);
-const shell = new MeshStandardMaterial({ roughness: 0.52, metalness: 0.42 });
-const web = 0x262c32,
-  frame = 0x43505a,
-  edge = 0x89959b,
-  lock = 0xdf9945;
-
-// One draw call per carrier including the bands, open mouth and release catch.
-// All dimensions are in the weapon frame, measured from the grip.
-function hardware(model, back, left, ranged) {
-  const parts = [];
-  const plate = (color, x, y, z, w, h, d) => parts.push([color, x, y, z, w, h, d]);
-  const length = model.hi[2] - model.grip[2];
-  if (back) {
-    const center = Math.min(0.29, length * 0.44);
-    plate(web, -0.067, 0, center, 0.064, 0.105, 0.44);
-    plate(frame, -0.089, 0, center, 0.078, 0.164, 0.242);
-    for (const y of [-0.067, 0.067]) plate(edge, -0.046, y, center, 0.018, 0.012, 0.207);
-    plate(frame, -0.043, 0, center, 0.018, 0.058, 0.425);
-    for (const z of [center - 0.15, center + 0.15]) {
-      plate(edge, -0.034, 0, z, 0.016, 0.126, 0.052);
-      for (const side of [-1, 1]) plate(web, -0.012, side * 0.059, z, 0.048, 0.018, 0.055);
-      plate(lock, 0.014, -0.059, z, 0.008, 0.015, 0.027);
-    }
-  } else {
-    const side = left ? 1 : -1;
-    const depth = ranged ? Math.min(0.176, length - 0.038) : length - 0.053;
-    const width = ranged ? 0.058 : 0.043;
-    const mid = ranged ? 0.057 : 0;
-    const z = 0.061 + depth / 2;
-    // Wrap two bands from the outside plate around the leg.
-    for (const at of [0.062, 0.181]) {
-      const cx = -side * 0.157;
-      for (const i of [-1, 1]) {
-        plate(web, cx, i * 0.095, at, 0.168, 0.014, 0.034);
-        plate(web, cx + i * 0.085, 0, at, 0.014, 0.185, 0.034);
-      }
-      plate(frame, -side * 0.063, 0.024, at, 0.055, 0.092, 0.041);
-    }
-    plate(web, -side * 0.043, 0.022, 0.116, 0.018, 0.132, 0.228);
-    for (const s of [-1, 1]) {
-      plate(web, s * 0.035, mid, z, 0.012, width * 2, depth);
-      plate(frame, 0, mid + width * s, z, 0.08, 0.012, depth);
-    }
-    plate(frame, side * 0.043, mid, z, 0.01, width * 1.52, depth * 0.78);
-    for (const y of [-0.68, 0.68]) plate(web, side * 0.048, mid + width * y, z, 0.008, 0.008, depth * 0.74);
-    for (const n of [-1, 0, 1])
-      plate(web, side * 0.05, mid, z + depth * (0.12 + n * 0.09), 0.008, width * 0.84, 0.006);
-    plate(edge, side * 0.05, mid, 0.076, 0.007, width * 1.7, 0.019);
-    plate(lock, side * 0.055, mid + 0.016, 0.076, 0.005, 0.019, 0.012);
-    if (!ranged) plate(web, 0, mid, z + depth * 0.5, 0.08, 0.094, 0.013);
-  }
-  const mesh = new InstancedMesh(box, shell, parts.length);
-  const mat = new Matrix4(),
-    color = new Color();
-  parts.forEach(([c, x, y, z, w, h, d], i) => {
-    mesh.setMatrixAt(i, mat.makeScale(w, h, d).setPosition(x, y, z));
-    mesh.setColorAt(i, color.setHex(c));
-  });
-  mesh.castShadow = mesh.receiveShadow = true;
-  return mesh;
-}
 
 function mount(root, by, planet, id, index, sling) {
   const back = index === 0,
@@ -93,15 +22,19 @@ function mount(root, by, planet, id, index, sling) {
   const bone = back ? by.spine_03 : left ? by.thigh_l : by.thigh_r;
   const carrier = new Group(),
     gun = armObject(planet, id);
-  const clip = hardware(model, back, left, arm.ranged);
+  const pivot = new Group();
+  const side = left ? 1 : -1;
+  let hardware,
+    depth = 0.13;
   const grip = new V(...model.grip);
+  const [mouth, , strapHeight] = carrierPattern(model, back);
   // Turn broad hammer heads and crossguards flat against the rail.
-  const flat = back && !arm.ranged && model.hi[0] - model.lo[0] > model.hi[1] - model.lo[1];
+  const flat = !arm.ranged && model.hi[0] - model.lo[0] > model.hi[1] - model.lo[1];
   const roll = flat ? turn(0, 0, Math.PI / 2) : new Q();
   carrier.name = 'mount_' + index;
   gun.name = 'carried_' + id;
   bone.add(carrier);
-  carrier.add(clip, gun);
+  carrier.add(pivot, gun);
   gun.quaternion.copy(roll);
   gun.position.copy(grip).applyQuaternion(roll).negate();
   if (back) {
@@ -110,10 +43,30 @@ function mount(root, by, planet, id, index, sling) {
     const x = new V(0, 0, -1),
       z = new V(Math.sin(angle), -Math.cos(angle), 0);
     carrier.quaternion.setFromRotationMatrix(new Matrix4().makeBasis(x, z.clone().cross(x), z));
-    carrier.position.set(-0.198, 0.12, -0.355);
+    carrier.position.set(-0.204, arm.ranged ? 0.141 : 0.305, -0.285);
   }
   const knee = left ? by.calf_l : by.calf_r;
   let fitted;
+  function disposeHardware() {
+    if (!hardware) return;
+    for (const part of [hardware.strap, hardware.shell]) {
+      part?.removeFromParent();
+      part?.geometry.dispose();
+    }
+  }
+  function build() {
+    const form = carrierForm(gun, model, roll, back);
+    const band = back ? null : fitThigh(root, bone, carrier, form, side);
+    depth = back ? -carrier.position.z : band.depth;
+    disposeHardware();
+    hardware = makeCarrier(form, back, side, depth, arm.form === 'blade', band?.h);
+    if (hardware.strap) {
+      carrier.add(hardware.strap);
+      pivot.position.z = strapHeight;
+      hardware.shell.position.z = -strapHeight;
+    }
+    pivot.add(hardware.shell);
+  }
   function align() {
     if (back) {
       // Seat the rail against the outermost worn layer. Refit only after
@@ -125,33 +78,45 @@ function mount(root, by, planet, id, index, sling) {
         const origin = P(carrier);
         sling(gun, R(carrier).multiply(roll), origin, backAxis);
         carrier.position.z = Math.min(-0.193, bone.worldToLocal(origin).z - 0.023);
+        build();
         fitted = suit;
       }
       return;
     }
+
     const z = knee.position.clone().normalize();
     const x = P(by.thigh_l).sub(P(by.thigh_r)).applyQuaternion(R(bone).invert()).projectOnPlane(z).normalize();
     const y = z.clone().cross(x);
     carrier.quaternion.setFromRotationMatrix(new Matrix4().makeBasis(x, y, z));
+    const suit = root.userData.outfit?.on || root;
+    if (fitted !== suit && gun.userData.ready) {
+      build();
+      fitted = suit;
+    }
     carrier.position
       .copy(x)
-      .multiplyScalar(left ? 0.157 : -0.157)
-      .addScaledVector(z, 0.036)
-      .addScaledVector(y, 0.016);
+      .multiplyScalar(side * depth)
+      .addScaledVector(z, 0.055)
+      .addScaledVector(y, 0.012);
   }
   return {
     id,
     back,
+    ranged: !!arm.ranged,
     left,
     carrier,
     gun,
     grip,
     roll,
-    depth: model.hi[2] - grip.z - 0.035,
+    pivot,
+    play: back ? 0 : Math.max(0.04, (model.hi[2] - grip.z - strapHeight) * 0.56),
+    blade: arm.form === 'blade',
+    // Keep the muzzle or blade moving straight until clear of the rolled lip.
+    drawLength: back ? 0 : model.hi[2] - mouth + 0.008,
     align,
     dispose() {
       carrier.removeFromParent();
-      clip.dispose();
+      disposeHardware();
     },
   };
 }
@@ -165,9 +130,45 @@ function reach(by, side, target, orientation, pole, weight) {
     wrist = by['hand_' + side];
   const start = [arm, elbow, wrist].map((b) => b.quaternion.clone());
   solveLimb(arm, elbow, wrist, target, pole);
-  wrist.quaternion.copy(R(elbow).invert().multiply(orientation));
+  if (orientation) wrist.quaternion.copy(R(elbow).invert().multiply(orientation));
+  else wrist.quaternion.copy(wrist.userData.q0);
   [arm, elbow, wrist].forEach((b, i) => b.quaternion.slerp(start[i], 1 - weight));
   arm.updateMatrixWorld(true);
+}
+
+// A pinching grip can roll as a handle leaves its sheath. Limit the
+// angle of the wrist by rolling about the grip, preserving palm contact.
+function graspAt(by, side, at, offset, orientation, pole, amount) {
+  const arm = by['upperarm_' + side],
+    elbow = by['lowerarm_' + side],
+    hand = by['hand_' + side];
+  const localPalm = P(by['middle_01_' + side])
+    .sub(P(hand))
+    .normalize()
+    .applyQuaternion(R(hand).invert());
+  const initial = arm.quaternion.clone(),
+    fore = elbow.quaternion.clone();
+  const goal = at.clone().add(offset);
+  for (let i = 0; i < 2 && amount > 0; i++) {
+    solveLimb(arm, elbow, hand, goal, pole);
+    const palm = localPalm.clone().applyQuaternion(orientation);
+    const axis = P(hand).sub(P(elbow)).normalize();
+    const bend = palm.angleTo(axis);
+    if (bend < 0.66) break;
+    const q = new Q().slerp(new Q().setFromUnitVectors(palm, axis), (1 - 0.66 / bend) * amount);
+    orientation.premultiply(q);
+    goal.copy(offset.applyQuaternion(q)).add(at);
+  }
+  arm.quaternion.copy(initial);
+  elbow.quaternion.copy(fore);
+  arm.updateMatrixWorld(true);
+  return goal;
+}
+
+function palmFrame(forward, across) {
+  const z = forward.normalize(),
+    y = across.projectOnPlane(z).normalize();
+  return new Q().setFromRotationMatrix(new Matrix4().makeBasis(y.clone().cross(z), y, z));
 }
 
 function transfer(root, by, hands, slot, source, t) {
@@ -176,49 +177,69 @@ function transfer(root, by, hands, slot, source, t) {
   const rel = (x, y, z) => new V(x, y, z).applyQuaternion(base);
   const shoulder = P(by.upperarm_r),
     other = P(by.upperarm_l);
+  if (back) {
+    gun.position.copy(grip).applyQuaternion(slot.roll).negate();
+    gun.quaternion.copy(slot.roll);
+    shoulderDraw(by, hands, slot, source, t);
+    const free = 1 - ease(t, 0.67, 0.98);
+    const rest = other.clone().add(rel(0.126, -0.514, 0.136));
+    reach(by, 'l', rest, null, other.clone().add(rel(0.22, -0.42, -0.14)), free);
+    if (t < 0.78) hands[1]?.pose('rest');
+    return;
+  }
   const center = shoulder.clone().lerp(other, 0.5);
   const ready = source.localToWorld(grip.clone()),
     end = R(source);
-  const from = P(carrier),
-    start = R(carrier).multiply(slot.roll);
+  // The shell rocks out on the hanger as the hand closes, so a wide stance
+  // doesn't aim the withdrawal into the belt. The webbing stays on the leg.
+  const { pivot } = slot,
+    sign = left ? 1 : -1;
+  const side = rel(sign, 0, 0);
+  const axis = new V(0, 0, -1).applyQuaternion(R(carrier));
+  const cant = MathUtils.clamp(0.085 - axis.dot(side), 0, 0.45);
+  const rock = ease(t, 0.08, 0.23) * (1 - ease(t, 0.5, 0.72));
+  pivot.quaternion.copy(turn(0.13 * rock, -sign * cant * rock, 0));
+  pivot.position.x = sign * rock * slot.play * cant;
+  const from = pivot.localToWorld(new V(0, 0, -pivot.position.z)),
+    start = R(pivot).multiply(slot.roll);
   const grasp = ease(t, 0, 0.22);
-  const out = ease(t, 0.21, 0.49),
-    across = ease(t, 0.46, 0.77),
+  const out = ease(t, 0.23, 0.49),
+    across = ease(t, 0.49, 0.77),
     finish = ease(t, 0.68, 1);
   const at = from.clone(),
     rotation = start.clone();
-  if (back) {
-    // Unclip sideways first. Keep the muzzle behind the shoulder until
-    // the stock clears the helmet, then swing the barrel out in front.
-    const raised = shoulder.clone().add(rel(-0.255, 0.125, -0.16));
-    const outside = shoulder.clone().add(rel(-0.29, -0.055, 0.275));
-    // Release the grips from behind the shoulder along the normal of
-    // the cradle. The rest of the swing travels around the outside.
-    at.add(new V(0.071 * ease(t, 0.21, 0.32), 0, 0).applyQuaternion(R(carrier)));
-    at.lerp(raised, out).lerp(outside, across).lerp(ready, finish);
-    rotation
-      .slerp(base.clone().multiply(turn(1.57, 0, 0)), out)
-      .slerp(base.clone().multiply(turn(0.95, 0, 0)), across)
-      .slerp(end, finish);
-  } else {
+  {
     // Draw along the sheath axis before turning the barrel or cutting edge.
-    const lift = from.clone().add(new V(0, 0, -Math.max(0.195, slot.depth)).applyQuaternion(start));
-    const meet = center.clone().add(rel(left ? 0.06 : -0.235, -0.275, 0.335));
+    const lift = from.clone().add(new V(0, 0, -Math.max(0.195, slot.drawLength)).applyQuaternion(start));
+    const meet = center.clone().add(rel(left ? 0.04 : -0.235, -0.275, 0.385));
     at.lerp(lift, out).lerp(meet, across).lerp(ready, finish);
+    const sweep = 4 * across * (1 - across);
+    at.addScaledVector(side, (left ? 0.1 : 0.05) * sweep).addScaledVector(rel(0, 0, 1), 0.09 * sweep);
+    if (left) {
+      at.addScaledVector(rel(0, 0, 1), 0.16 * 4 * finish * (1 - finish));
+      at.addScaledVector(rel(-0.075, 0, 0), 4 * finish * (1 - finish));
+    }
     rotation.slerp(base.clone().multiply(turn(0.81, 0, 0)), across).slerp(end, finish);
   }
   const local = R(carrier).invert();
   gun.quaternion.copy(local).multiply(rotation);
-  gun.position.copy(at).sub(from).applyQuaternion(local).sub(grip.clone().applyQuaternion(gun.quaternion));
+  gun.position.copy(at).sub(P(carrier)).applyQuaternion(local).sub(grip.clone().applyQuaternion(gun.quaternion));
 
   // Recover the exact gun-to-wrist transform from the fitted combat pose.
   const inverse = end.clone().invert();
   const offset = P(by.hand_r).sub(ready).applyQuaternion(inverse);
   const handQ = inverse.multiply(R(by.hand_r));
-  const right = at.clone().add(offset.applyQuaternion(rotation));
+  if (slot.blade) {
+    const twist = new Q().setFromAxisAngle(new V(0, 0, 1), -Math.PI * (1 - ease(t, 0.45, 0.76)));
+    offset.applyQuaternion(twist);
+    handQ.premultiply(twist);
+  }
+
   const wrist = rotation.clone().multiply(handQ);
-  const pole = shoulder.clone().add(rel(-0.41, back ? 0.12 - 0.52 * across : -0.32, -0.18));
-  const rest = shoulder.clone().add(rel(-0.133, -0.505, 0.107));
+  const pole = shoulder.clone().add(rel(-0.56, -0.065, -0.12 - 0.27 * across));
+  const right = graspAt(by, 'r', at, offset.applyQuaternion(rotation), wrist, pole, 1 - ease(t, 0.77, 0.95));
+  const rest = shoulder.clone().add(rel(-0.23, -0.46, 0.15));
+  if (!left && !slot.ranged && !slot.blade) right.addScaledVector(side, 0.014 * (1 - ease(t, 0.26, 0.46)));
   if (left) {
     // The left hand lifts a left-side item into reach. The right hand
     // receives it in front of the torso instead of reaching through a leg.
@@ -233,14 +254,22 @@ function transfer(root, by, hands, slot, source, t) {
   }
   reach(by, 'r', right, wrist, pole, 1 - ease(t, 0.82, 1));
   const hold = left ? grasp * (1 - ease(t, 0.66, 0.86)) : 0;
-  const support = other.clone().add(rel(0.135, -0.52, 0.135));
+  const support = other.clone().add(rel(0.192, -0.5, 0.155));
   const normal = R(by.lowerarm_l).multiply(by.hand_l.userData.q0);
+  const leftPole = other.clone().add(rel(0.48, -0.045, -0.38));
   if (left) {
-    support.lerp(at.clone().add(new V(0.026, 0.009, -0.085).applyQuaternion(rotation)), hold);
-    const contact = rotation.clone().multiply(new Q(handQ.x, -handQ.y, -handQ.z, handQ.w));
+    // The thumb leads as the left hand cups the handle. Derive the
+    // socket from this glove's knuckles instead of mirroring a gun grip.
+    const palm = palmFrame(P(by.middle_01_l).sub(P(by.hand_l)), P(by.index_01_l).sub(P(by.pinky_01_l)));
+    const forward = rel(-0.045, -0.066, 0.029).lerp(rel(-0.042, -0.01, 0.064), across);
+    const contact = palmFrame(forward, rel(0, across, 1 - across))
+      .multiply(palm.invert())
+      .multiply(R(by.hand_l));
+    const leftOffset = forward.multiplyScalar(-0.078).add(rel(0.029, 0.002, 0));
+    support.lerp(graspAt(by, 'l', at, leftOffset, contact, leftPole, 1), hold);
     normal.slerp(contact, hold);
   }
-  reach(by, 'l', support, normal, other.clone().add(rel(0.26, -0.34, -0.15)), 1 - finish);
+  reach(by, 'l', support, normal, leftPole, 1 - finish);
   if (t < 0.75) hands[1]?.pose('rest', 'cup', hold);
 }
 
@@ -252,6 +281,8 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
   const find = (id) => rack.find((slot) => slot && slot.id === id);
   function reset(slot) {
     if (!slot) return;
+    slot.pivot.position.x = 0;
+    slot.pivot.quaternion.identity();
     slot.gun.position.copy(slot.grip).applyQuaternion(slot.roll).negate();
     slot.gun.quaternion.copy(slot.roll);
   }
@@ -281,7 +312,7 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
       active = id;
       equip(id);
     }
-    action = { slot, drawing, age: 0, duration: slot.back ? 0.89 : slot.left ? 0.76 : 0.53 };
+    action = { slot, drawing, age: 0, duration: slot.back ? 1.22 : slot.left ? 0.76 : 0.53 };
   }
   return {
     load(planet, loadout, inventory) {

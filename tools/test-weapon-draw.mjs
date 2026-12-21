@@ -25,6 +25,9 @@ try {
     const kit = kitOf(store.meta, store.player.inventory);
     if (!fit(kit, 'sidearm', 'pistol')) throw Error('Test pistol missing');
   });
+  // Fitting changes the inventory immediately. Wait for the next game
+  // update to attach the new model before inspecting the unchanged rifle.
+  await page.waitForFunction(() => ORBIS.avatar.object.getObjectByName('carried_pistol')?.userData.ready);
   const wait = async (id) => {
     await page.waitForFunction(
       (id) => {
