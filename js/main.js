@@ -45,6 +45,9 @@ import { hulkPush, hulkDecks, restPose, bedsOf } from './gen/hulk.js';
 import { gangsOf } from './gen/gangs.js';
 import { FrontBattle, frontsOf, RANKS } from './sim/front.js';
 import { Infantry } from './sim/infantry.js';
+import { warmFieldKits } from './render/field-section.js';
+import { FieldMotion } from './render/field-detail.js';
+import { CombatClock, stepGround } from './sim/combat-clock.js';
 import { BattlePlan } from './sim/battleplan.js';
 import { InfantryView } from './render/infantry.js';
 import { Armor } from './sim/armor.js';
@@ -598,6 +601,13 @@ async function start(fresh) {
   residents.refresh(clock.now(), ctrl.pos, null);
   avatar.planet = planet;
   const crowd = new CrowdView(scene);
+  if (initialDeployment?.pick.kind === 'foot' || params.get('auto') === 'line') {
+    // Start these during the existing terrain stream instead of blocking
+    // the first movement key or waiting until the player sees a citizen.
+    if (navigator.userActivation?.hasBeenActive) sound.wake();
+    warmFieldKits(renderer);
+    bodyReady?.then(() => crowd.cast.prepare(avatar.streetClips));
+  }
   crowd.cast.terrain = bodyContact;
   const relation = id => player.family.parents.includes(id) ? 'your parent' : player.family.siblings.includes(id) ? 'your sibling' : null;
   let agents = [];
@@ -718,9 +728,13 @@ async function start(fresh) {
   let bootHold = null;      // (set once the world's up: below)
   let dying = false;      // (dead: sim/lineage.js, dieFlow; nothing more is saved over the death)
   let browsing = false, exiting = false, routeAfterRun = null;
+  // Only successful draws can hand control to the next soldier. A slow
+  // shader compile, a hidden tab or a stalled stream cannot expire this.
+  let deploying = !!ui.insertion || startInWar, insertion = null, lastFrontPosition = null;
+  const protectedPlayer = () => deploying || browsing || exiting || dying;
   let paused = false, jumping = false, forceHold = 0, jumpQueued = false, slideQueued = false, lastSave = performance.now();
   addEventListener('keydown', e => {
-    if (paused) return;
+    if (paused || deploying) return;
     if(e.code==='Backspace'&&!e.repeat&&shop.undo()){e.preventDefault();return;}
     sound.wake(); keys.add(e.code);
     if(e.code==='KeyO'&&!e.metaKey&&!e.ctrlKey){if(!e.repeat)orbitalBoard();return;}
@@ -779,9 +793,9 @@ async function start(fresh) {
   // puts the gun up and leaves it up till the next one, V does the same from the keys, Alt held aims while it's down; and R held is the trigger.
   let aimBtn = false, aimStick = false, aimT0 = 0, aimWasStuck = false;
   const aimSync = () => { aimHeld = aimBtn || aimStick || keys.has('AltLeft') || keys.has('AltRight'); };
-  renderer.domElement.addEventListener('mousedown', e => { if (paused || document.pointerLockElement !== renderer.domElement || flight || ride) return; if (e.button === 0 && (heldRanged() || tankV)) { trigger = true; if (!tankV) attack(); } if (e.button === 2) { aimBtn = true; aimT0 = performance.now(); aimWasStuck = aimStick; aimStick = false; aimSync(); } });
+  renderer.domElement.addEventListener('mousedown', e => { if (paused || deploying || document.pointerLockElement !== renderer.domElement || flight || ride) return; if (e.button === 0 && (heldRanged() || tankV)) { trigger = true; if (!tankV) attack(); } if (e.button === 2) { aimBtn = true; aimT0 = performance.now(); aimWasStuck = aimStick; aimStick = false; aimSync(); } });
   addEventListener('mouseup', e => { if (e.button === 0) trigger = false; if (e.button === 2) { aimBtn = false; if (!aimWasStuck && performance.now() - aimT0 < 230) aimStick = true; aimSync(); } });
-  addEventListener('keydown', e => { if (e.repeat || paused || flight || ride) return; if (e.code === 'KeyV' && !tankV) { aimStick = !aimStick; aimSync(); } if (e.code === 'AltLeft' || e.code === 'AltRight') { e.preventDefault(); aimHeld = true; } if (e.code === 'KeyR' && (heldRanged() || tankV)) trigger = true; });
+  addEventListener('keydown', e => { if (e.repeat || paused || deploying || flight || ride) return; if (e.code === 'KeyV' && !tankV) { aimStick = !aimStick; aimSync(); } if (e.code === 'AltLeft' || e.code === 'AltRight') { e.preventDefault(); aimHeld = true; } if (e.code === 'KeyR' && (heldRanged() || tankV)) trigger = true; });
   addEventListener('keyup', e => { if (e.code === 'KeyR') trigger = false; if (e.code === 'AltLeft' || e.code === 'AltRight') { keys.delete(e.code); aimSync(); } });
   renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
   addEventListener('blur', () => { trigger = false; wantShot = false; aimHeld = aimBtn = aimStick = false; });
@@ -2111,8 +2125,7 @@ async function start(fresh) {
     if (deployAfter) {
       const zone = warZones().zones.find(z => z.kind === 'front' && z.kinds.some(k => k.key === deployAfter && k.ok));
       if (!zone) return ui.toast('No front is available for this assignment.', 'warn');
-      await changeSoldier();
-      startMission({ zone, kind: deployAfter });
+      await insert({ zone, kind: deployAfter });
     }
   }
 
@@ -2130,6 +2143,7 @@ async function start(fresh) {
     if (witness && t>=voices.nextWarning) { voices.play(witness.person,'get_down',.7,witness.pos); voices.nextWarning=t+8; }
     for (const a of agents) { if (String(a.id).startsWith('tr:') || a.pose === 'lie') continue; if (Math.hypot(a.pos[0] - at[0], a.pos[2] - at[2]) < 40 && !fleeing.has(a.id)) fleeing.set(a.id, { pos: a.pos.slice(), until: t + 25 + Math.random() * 15 }); } }
   function hurtPlayer(dmg, by, from = null) {
+    if (protectedPlayer()) return;
     if (tankV) { armor.damage(tankV, dmg * 2.5, by, from ? [tankV.pos[0] - from[0], 0, tankV.pos[2] - from[2]] : null); return; }      // (in your tank, it takes it)
     const line = fighting(); hurtT = performance.now() / 1000; let shielded = false;
     if (line && shield > 0) { const take = Math.min(shield, dmg); shield -= take; dmg -= take; shielded = dmg <= 0; if (shield <= 0) sound.shieldDown(); }
@@ -2160,7 +2174,7 @@ async function start(fresh) {
   // ---- going down for good (sim/lineage.js fate): it ends the deployment, not you. You're carried out; what you did is told and paid for; you
   // come round at home with everything you own (game/service.js), and the front door is where you go from there.
   async function dieFlow(by, why, from = null) {
-    if (dying) return; dying = true; paused = true; keys.clear(); document.exitPointerLock?.();
+    if (protectedPlayer()) return; dying = true; paused = true; keys.clear(); document.exitPointerLock?.();
     // how you go down (the recorded takes): shot from in front, from behind, or anything else (a blast, a crash)
     { let kind = 'dying'; if (from && !/blast|explosion|grenade|shell|crash|fall|landing|fire/i.test(by || '')) { const a = Math.atan2(from[0] - ctrl.pos[0], from[2] - ctrl.pos[2]) - ctrl.facing; kind = Math.cos(a) > 0 ? 'death_front' : 'death_back'; }
       proned = false; crouched = false; avatar.die?.(kind); }
@@ -2172,7 +2186,7 @@ async function start(fresh) {
     if (sortie) { const st = sortie.stats('died'); last = skyRenown(st); deployed = true; sortie.end(); sortieHud.classList.add('hidden'); addDeed(store.meta, { t, who: P.name, area: 'sky', what: `went down over ${run?.town || here.name}${st.kills ? `, ${st.kills} shot down first` : ''}`, renown: last.total }); sortie = null; run = null; }
     else if (groundRun) { const st = { kills: (P.soldier?.kills || 0) - groundRun.kills0, taken: groundRun.taken }; last = groundRenown(st); deployed = true; addDeed(store.meta, { t, who: P.name, area: 'ground', what: `went down on the line against ${groundRun.front}${st.kills ? `, ${st.kills} of theirs put down first` : ''}`, renown: last.total }); groundRun = null; }
     const pay = deployed ? payOf(last) : 0; payService(store, pay);
-    await new Promise(r => setTimeout(r, 3200));      // (a moment where you fell: long enough to see yourself go down)
+    await new Promise(r => setTimeout(r, store.deployment ? 1100 : 3200));
     const tier = tierOf(rec.renown);
     if (store.deployment) {
       ui.showHud(false);
@@ -2190,10 +2204,18 @@ async function start(fresh) {
     // home, mended, some hours on; nothing you own is lost
     try { const hb = homeS.buildings.find(b => b.key === P.home), ds = hb ? doorstep(homeS, hb, buildingPlan(planet, homeS, hb)) : null; if (ds) { P.pos = ds.pos.slice(); P.facing = ds.facing; } } catch (e) { console.warn('home', e); }
     P.hp = 100; P.wounds = 0; P.fatigue = 0.2; P.footDuty = null; P.custody = null;
-    store.meta.gameTime = t + planet.dayLength / 4; store.meta.realTime = Date.now(); store.meta.fell = { at: Date.now(), pos: P.pos };
-    store.dirty.player = true; store.dirty.meta = true; running = false;
+    clock.advance(planet.dayLength / 4);
+    store.meta.gameTime = clock.now(); store.meta.realTime = Date.now(); store.meta.fell = { at: Date.now(), pos: P.pos };
+    P.piloting = P.berthed = P.aboard = P.helming = null;
+    store.dirty.player = true; store.dirty.meta = true;
+    exiting = true;
     try { await store.flush(); } catch (e) { console.warn('saving the fall', e); }
-    location.reload();
+    // Deep space and moving interiors still need to restore the surface scene.
+    if (inSpace || quays.deck || passage || docking || ftl) { running = false; location.reload(); return; }
+    clearDuty();
+    ctrl.pos = P.pos.slice(); ctrl.facing = cam.yaw = P.facing || 0;
+    dying = false;
+    return returnArmoury();
   }
   // ---- violence (sim/processes/combat.js): what's in your hand, and what happens when you use it
   let lastAttack = -1e9, bladeRecovery = -1e9;
@@ -2417,7 +2439,7 @@ async function start(fresh) {
         const dx = a.pos[0] - ctrl.pos[0], dz = a.pos[2] - ctrl.pos[2], d = Math.hypot(dx, dz);
         if (d < bd && Math.abs(a.pos[1] - ctrl.pos[1]) < 1.4 && (dx * Math.sin(ctrl.facing) + dz * Math.cos(ctrl.facing)) / (d || 1) > 0.5) { bd = d; target = a; }
       }
-      const victim=infantry.F&&infantry.men.filter(m=>m.hp>0&&m.side==='theirs'&&infantryView.field?.slots.has(m.id))
+      const victim=infantry.F&&infantry.men.filter(m=>m.hp>0&&m.side==='theirs')
         .map(m=>({m,d:Math.hypot(...m.pos.map((v,i)=>v-ctrl.pos[i]))}))
         .filter(({m,d})=>d<bd&&((m.pos[0]-ctrl.pos[0])*Math.sin(ctrl.facing)+(m.pos[2]-ctrl.pos[2])*Math.cos(ctrl.facing))>.3)
         .sort((a,b)=>a.d-b.d)[0]?.m;
@@ -2429,7 +2451,7 @@ async function start(fresh) {
           const kill=infantry.hurt(victim,W.dmg,'player',[Math.sin(ctrl.facing),Math.cos(ctrl.facing)]);
           chud.hit(kill);sound.contact(victim.pos,1,kill,id);return true;
         };
-        touch.model=()=>infantryView.field?.slots.get(victim.id)?.actor;
+        if (infantryView.field?.slots.has(victim.id)) touch.model=()=>infantryView.field?.slots.get(victim.id)?.actor;
         sound.swing(null,id);avatar.melee?.(id,touch);return;
       }
       const contact = target && (() => {
@@ -2906,6 +2928,7 @@ async function start(fresh) {
   };
   infantry.hooks.actor=()=>avatar.object;
   infantry.hooks.impact=(target,trace,id,dmg)=>{
+    if (target.player && protectedPlayer()) return;
     const actor=target.player?avatar.object:infantryView.field?.slots.get(target.id)?.actor;
     if(!actor||Math.hypot(ctrl.pos[0]-target.pos[0],ctrl.pos[2]-target.pos[2])>64)return;
     const a=trace.a||toRender(...trace.from),b=trace.b||toRender(...trace.to);
@@ -3408,7 +3431,8 @@ async function start(fresh) {
   }
   // you've come up on it: the men and the works stand as the battle has them, with what each side has left and the objectives whose they are
   function battleStart(F, unseen = false) {
-    groundWarmLeft = airWarmLeft = groundElapsed = 0;
+    groundWarmLeft = airWarmLeft = 0;
+    stopGround();
     infantryView.contact=bodyContact;
     infantry.press = pressOf(warStage({ length: recordOf(store.meta, store.savedPlayer.name).falls || 0 }, (clock.now() - EPOCH) / planet.dayLength)); infantry.setup(F); battleSaid = '';
     if(params.get('assault')==='mixed' && params.get('auto')==='line'){
@@ -3433,7 +3457,39 @@ async function start(fresh) {
       airWarmLeft = 30 + Math.random() * 60;
     }
   }
-  let groundWarmLeft = 0, airWarmLeft = 0, groundElapsed = 0, battleSeen = false;
+  let groundWarmLeft = 0, airWarmLeft = 0, battleSeen = false;
+  const combatClock = new CombatClock(), fieldMotion = new FieldMotion();
+  let combatTimer = null;
+  function stopGround() {
+    clearTimeout(combatTimer);
+    combatTimer = null;
+    combatClock.reset();
+  }
+  function groundSide() {
+    return infantry.F && battleSeen && !flight && !ride && player.soldier &&
+      nationsOf(planet)[player.soldier.nation] === infantry.F.a ? 'ours' : null;
+  }
+  function groundStep(dt) {
+    const side = groundSide();
+    const you = battleSeen ? {pos:ctrl.pos, side, alive:player.hp>0 && !protectedPlayer(), tank:tankV,
+      low:Math.max(crouchK,proneK*1.6), speed:ctrl.speed, yaw:cam.yaw} : null;
+    if (battleSeen) fieldMotion.capture(infantry.men);
+    stepGround(dt, infantry, armor, battle ? delta => battleTick(delta,side,battleSeen) : null, you);
+  }
+  function pumpGround() {
+    if (!running || protectedPlayer() || paused || document.hidden || (!infantry.F && !armor.rounds.length)) {
+      stopGround();
+      return;
+    }
+    const start = performance.now();
+    const delay = combatClock.advance(start, battleSeen || tankV, groundStep);
+    // A draw may have already consumed the tick before the timer fires.
+    if (combatTimer === null) combatTimer = setTimeout(() => {
+      combatTimer = null;
+      pumpGround();
+    }, Math.max(1, Math.ceil(delay - (performance.now() - start))));
+  }
+  document.addEventListener('visibilitychange', stopGround);
   let warmPending = false;
   function advanceDistantFront(near) {
     if (near || flight || sortie || raid || !front.F || infantry.F !== front.F) {
@@ -3569,11 +3625,24 @@ async function start(fresh) {
     store.dirty.meta = true;
     return list;
   }
-  function clearDuty() {
+  function clearDuty(keepFront = false) {
     if (tankV) leaveTank();
     if (flight) { leaveWar(); flight = null; }
-    if (infantry.F) { battleSync(true); infantry.end(); }
-    battle = null; battleSaid = sortieSaid = '';
+    if (infantry.F) {
+      battleSync(true);
+      if (!keepFront) infantry.end();
+      else {
+        if (!browsing || store.deployment) lastFrontPosition = ctrl.pos.slice();
+        // The next recruit is a new target, even on the same battlefield.
+        if (infantry.assault?.player) {
+          infantry.assault.player.hp = 0;
+          infantry.assault.player = null;
+        }
+        for (const m of infantry.men) if (m.pending?.other?.player) m.pending = null;
+      }
+    }
+    if (!keepFront) battle = null;
+    battleSaid = sortieSaid = '';
     sortieHud.classList.add('hidden');
     sortie = groundRun = run = null;
     ride = railTrip = railStep = gunPost = bootHold = null;
@@ -3583,6 +3652,8 @@ async function start(fresh) {
     trigger = wantShot = aimHeld = aimBtn = aimStick = proned = crouched = false;
     jumpQueued = slideQueued = false;
     aimK = gunK = bloom = forceHold = crouchK = proneK = 0;
+    lastAttack = bladeRecovery = lastFired = hurtT = -1e9;
+    recoilDebt = fx.shake = 0;
     ctrl.mode = 'walk'; ctrl.vel = [0,0,0]; ctrl.stun = ctrl.speed = 0;
     ctrl.slide = ctrl.wall = ctrl.seat = null;
     ctrl.grounded = ctrl.swimming = ctrl.climbing = false;
@@ -3593,14 +3664,15 @@ async function start(fresh) {
     ui.toasts.replaceChildren();
     document.querySelector('.op-entry')?.remove();
   }
-  function standDown() {
-    clearDuty();
+  function standDown(keepFront = false) {
+    clearDuty(keepFront);
     if (store.deployment) store.endDeployment();
     player = store.player;
     ctrl.pos = player.pos.slice(); ctrl.facing = cam.yaw = player.facing || 0;
     kit();
   }
   function pauseDuty() {
+    stopGround();
     paused = true;
     keys.clear(); document.exitPointerLock?.();
     ui.closePanel(); ui.showHud(false);
@@ -3609,7 +3681,7 @@ async function start(fresh) {
   function playDuty() {
     ui.closePanel(); ui.showHud(true);
     paused = browsing = exiting = false;
-    requestAnimationFrame(reveal);
+    if (!deploying) requestAnimationFrame(reveal);
     last = performance.now();
   }
   // Only a change of location needs new ground. Keep the old frame under
@@ -3655,11 +3727,6 @@ async function start(fresh) {
     if (returning || (!flight && !ride)) await readyAtDestination();
     playDuty();
   }
-  async function changeSoldier() {
-    await save();
-    clearDuty();
-    player = enlist();
-  }
   async function mapChoice(backLabel) {
     const { zones,nat } = warZones();
     if (!nat) { ui.toast('No war is available here.', 'warn'); return null; }
@@ -3668,23 +3735,33 @@ async function start(fresh) {
   }
   async function insert(pick) {
     pauseDuty();
-    if (exiting || browsing) {
-      clearDuty();
-      player = enlist();
-    } else await changeSoldier();
+    deploying = true;
+    if (navigator.userActivation?.hasBeenActive) sound.wake();
+    if (pick.kind === 'foot') warmFieldKits(renderer);
+    const F = pick.zone.F;
+    const sameFront = pick.kind === 'foot' && F && infantry.F === front.F &&
+      infantry.F?.a === F.a && infantry.F.b === F.b && !battle?.over;
+    if (!exiting && !browsing) await save();
+    clearDuty(sameFront);
     browsing = true;
+    player = enlist();
     pick.progress?.('Issuing equipment',.15);
-    if (pick.progress) await tick();
     startMission(pick);
-    await readyAtDestination(pick.progress);
+    const [x,,z] = ctrl.pos;
+    // Background tiles may still be in flight. A return to the same patch
+    // needs neither a fresh population nor a drain of the streaming queue.
+    const resident = sameFront && lastFrontPosition &&
+      Math.hypot(x-lastFrontPosition[0],z-lastFrontPosition[2]) < 300;
+    lastFrontPosition = null;
+    if (!resident) await readyAtDestination(pick.progress);
     playDuty();
-    showInsertion(pick);
+    showInsertion(pick, resident);
   }
   async function returnArmoury() {
     pauseDuty();
     if (!exiting && !browsing) await save();
     browsing = true;
-    if (store.deployment) standDown();
+    if (store.deployment) standDown(true);
     const answer = await openArmoury(()=>mapChoice('Armoury'));
     if (answer.a === 'restore') {
       if (!await restoreFlow(true)) return returnArmoury();
@@ -3734,19 +3811,29 @@ async function start(fresh) {
     if (duty) return returnArmoury();
     playDuty();
   }
-  function showInsertion(pick) {
+  function showInsertion(pick, resident = false) {
     ui.insertion = null;
-    pick.progress?.('Entering ' + pick.zone.name, 1);
-    // The renderer gets a frame before the map is removed, even on a slow GPU.
-    requestAnimationFrame(()=>requestAnimationFrame(()=>{
-      pick.close?.();
-      if (!store.deployment || browsing || exiting) return;
-      const entry = document.createElement('div');
-      entry.className = 'op-entry';
-      entry.innerHTML = `<small>${esc(player.name)} · ${pick.kind==='foot'?'Infantry':'Fighter'}</small><b>${esc(pick.zone.name)}</b>`;
-      document.body.append(entry);
-      setTimeout(()=>entry.remove(),4000);
-    }));
+    pick?.progress?.('Entering ' + pick.zone.name, 1);
+    insertion = { pick, frames: resident ? 1 : 3 };
+  }
+  function insertionDrawn() {
+    if (!insertion || document.hidden) return;
+    // Build the first physical contacts while the map still covers the
+    // scene. A resident front already has them and must not step on repeat.
+    if (insertion.frames === 2 && battleSeen && infantry.F && player.footDuty) groundStep(1/30);
+    if (--insertion.frames > 0) return;
+    const { pick } = insertion;
+    insertion = null;
+    pick?.close?.();
+    reveal();
+    deploying = false;
+    last = performance.now();
+    if (!pick || !store.deployment || browsing || exiting) return;
+    const entry = document.createElement('div');
+    entry.className = 'op-entry';
+    entry.innerHTML = `<small>${esc(player.name)} · ${pick.kind==='foot'?'Infantry':'Fighter'}</small><b>${esc(pick.zone.name)}</b>`;
+    document.body.append(entry);
+    setTimeout(()=>entry.remove(),4000);
   }
   function startMission(pick) {
     recent = { id:pick.zone.id, name:pick.zone.name, kind:pick.kind };
@@ -4080,7 +4167,7 @@ async function start(fresh) {
     if (!running) return;
     requestAnimationFrame(safeFrame);
     if (browsing || exiting || ui.current?.classList.contains('menu')) { last = now; return; }
-    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    const dt = Math.max(0, Math.min(0.05, (now - last) / 1000)); last = now;
     if (previewStep >= 0 && !paused && crowd.cast.duels) findPreview();
     const t = clock.now();
     if (!paused && !shot) {
@@ -4668,7 +4755,7 @@ async function start(fresh) {
       shipDamage.update(dt, p => war.booms.push({ p: fromRender(...p), t: 0, smoke: true, s: 0.3 }), (x, z) => { const q = fromRender(x, 0, z); return world.groundAt(q[0], q[2], 1e5).h - origin[1]; });
       if (flight?.issued && !flight.issued.sky) { for (const e of fresh) if (e.type === 'killed' && e.by === myCraft && e.craft.side === 'raider') soldierKill();
         if (flight.onGround || !front.F && Math.hypot(flight.pos[0] - flight.issued.x, flight.pos[2] - flight.issued.z) > 20000) endDeployment(); } }
-    { const F = front.F, d = F ? Math.hypot(ctrl.pos[0] - F.x, ctrl.pos[2] - F.z) : 1e9, onFoot = !flight && !ride, reach = flight ? 5200 : 2600;      // (from the air the battle below is going on too, and seen from further off)
+    { const F = front.F, d = F ? Math.hypot(ctrl.pos[0] - F.x, ctrl.pos[2] - F.z) : 1e9, reach = flight ? 5200 : 2600;      // (from the air the battle below is going on too, and seen from further off)
       // the battle for this front goes on wherever you are (liveWar): begun when the front's first there, never stopped for your being away;
       // what you're near enough to see is drawn, sounded and told, the rest is only fought. (Without liveWar, as it was: only while you're by it.)
       const near = !!F && d < reach + (infantry.F === F && battleSeen ? 900 : 0); battleSeen = near;
@@ -4676,25 +4763,14 @@ async function start(fresh) {
       else if (infantry.F && (!F || !liveWar && (!near || ride))) { battleSync(true); infantry.end(); battle = null; sortieHud.classList.add('hidden'); }
       if (!near) sortieHudOff();
       advanceDistantFront(near);
-      // At long range advance both infantry and armour together at ~20 Hz.
-      // Consume the exact elapsed time, including the remainder on approach.
-      groundElapsed += dt;
-      const groundDt = near || !infantry.F || tankV || groundElapsed >= 0.05 ? groundElapsed : 0;
-      if (groundDt) groundElapsed = 0;
       if (player.footDuty && (!F || d > 4500)) { player.footDuty = null; store.touchPlayer(); if (groundRun) groundEnd(); else ui.toast('You\'re off the line. Report to the security chief to go back.', '', 6000); }
-      const side = infantry.F && near && onFoot && player.soldier && nationsOf(planet)[player.soldier.nation] === infantry.F.a ? 'ours' : null;
-      const you = { pos: ctrl.pos, side, alive: player.hp > 0, tank: tankV, low: Math.max(crouchK, proneK * 1.6), speed: ctrl.speed, yaw: cam.yaw };
+      const side = groundSide();
       gunTick();
       if (!infantry.F) battle = null;
-      else if (battle && groundDt) battleTick(groundDt, side, near);
       if ((!infantry.assault || infantry.assault.campaign) && infantry.F && (!battle || battle.over) && !groundRun?.endAt) { const R = battleRec(infantry.F); if (R && clock.now() >= R.battle.t && R.battle.n !== battleN) { battleStart(infantry.F); if (near) ui.toast(`<b>They're coming again.</b> A new battle for the ${esc(infantry.F.b.name)} line.`, 'bad', 8000); } }      // (the lull's over: the next battle for the same ground begins)
-      if (groundDt) {
-        infantry.step(groundDt, near ? you : null);
-        if (!infantry.assault || infantry.assault.campaign) armor.step(groundDt, near ? you : null);
-        else if (armor.rounds.length) armor.stepRounds(groundDt, near ? you : null);
-      }
+      pumpGround();
       if (infantryView.group.visible !== near) { infantryView.group.visible = near; if (infantryView.line) infantryView.line.visible = near; if (armorView.group) armorView.group.visible = near; }
-      if (near) { if (infantryView.line) infantryView.line.visible = true; infantryView.update(infantry, dt, t); armorView.hide = tankV && (inside || scoped()) ? tankV.id : null; armorView.update(armor, dt, ctrl.pos); }
+      if (near) { if (infantryView.line) infantryView.line.visible = true; infantryView.update(infantry, dt, t, {pos:ctrl.pos, yaw:cam.yaw, scoped:scoped(), motion:fieldMotion, alpha:combatClock.alpha}); armorView.hide = tankV && (inside || scoped()) ? tankV.id : null; armorView.update(armor, dt, ctrl.pos); }
       if (tankV && (tankV.dead || !infantry.F)) { const V = tankV; leaveTank(); if (V.dead) { hurtPlayer(35, 'your tank brewing up'); chud.log(`Your ${V.T.name} is knocked out: you bail out`, 'bad'); } }
       if (infantry.F && near || armor.rounds.length || armor.events.length) armorFx(dt);
       if (infantry.F && Math.random() < dt * 14) for (const P of infantry.props) if (P.kind === 'fire' && Math.hypot(P.pos[0] - ctrl.pos[0], P.pos[2] - ctrl.pos[2]) < 900) { fx.flame(P.pos, P.size); if (Math.random() < 0.5) fx.smoke([P.pos[0], P.pos[1] + P.size, P.pos[2]], P.size * 3, [2, 1], 0.05, 0.45); }
@@ -4909,7 +4985,7 @@ async function start(fresh) {
       ui.debug(`${fps} fps · ${info.calls} calls · ${(info.triangles / 1e3).toFixed(0)}k tris · tiles ${terrain.count} (+${terrain.pending}) · pos ${camW.map(v => v.toFixed(0)).join(',')} · jobs ${store.jobs.length} · deltas ${store.deltas.size}`);
     }
     if (performance.now() - lastSave > 10000) { lastSave = performance.now(); save(); }
-    waterTick -= dt; if (waterTick <= 0) { waterTick = 1.5; const [wx0, wz0] = ctrl.pos; let nearW = ctrl.pos[1] < planet.seaLevel + 90; for (const r of [150, 450, 900]) for (let k = 0; k < 8 && !nearW; k++) { const a = k * 0.785; if ((flight ? rawHeight : surfaceHeight)(planet, wx0 + Math.cos(a) * r, wz0 + Math.sin(a) * r) < planet.seaLevel + 1) nearW = true; } sea.waterNear = nearW; }
+    waterTick -= dt; if (waterTick <= 0) { waterTick = 1.5; const [wx0, , wz0] = ctrl.pos; let nearW = ctrl.pos[1] < planet.seaLevel + 90; for (const r of [150, 450, 900]) for (let k = 0; k < 8 && !nearW; k++) { const a = k * 0.785; if ((flight ? rawHeight : surfaceHeight)(planet, wx0 + Math.cos(a) * r, wz0 + Math.sin(a) * r) < planet.seaLevel + 1) nearW = true; } sea.waterNear = nearW; }
     // a fight on foot, as you see and hear it (ui/combathud.js, render/sound.js)
     { const line = fighting(), armed = heldRanged() && !flight && !ride && ctrl.mode === 'walk'; sound.listen(ctrl.pos, cam.yaw);
       if (sound.ctx) worldAudio.update(dt,{
@@ -4940,7 +5016,7 @@ async function start(fresh) {
     if (fx.shake > 0.01) { const k = fx.shake * fx.shake * 0.28, T = performance.now() * 0.05; camera.position.x += Math.sin(T * 1.13) * k; camera.position.y += Math.sin(T * 1.71 + 1) * k; camera.position.z += Math.sin(T * 0.93 + 2) * k; }
     const deck = !flight && ctrl.where?.b?.plan?.work && fleet.find(q=>!q.off && q.ship.id===ctrl.where.b.key);
     const enclosed = deck && enclosedDeck(camera,deck.decks,ctrl.where.b.plan.layout);
-    if (!enclosed && !params.has('norefl') && !cloudW) sea.renderReflection(renderer, scene, camera, [ringView.group, fx.group, grass.group, weatherView.rain, crowd.group, vehView.group, rocks.group, faunaView.group, prints.group, flora.group].filter(Boolean));
+    if (!enclosed && !params.has('norefl') && !cloudW) sea.renderReflection(renderer, scene, camera, [ringView.group, fx.group, grass.group, weatherView.rain, crowd.group, infantryView.group, vehView.group, rocks.group, faunaView.group, prints.group, flora.group].filter(Boolean));
     renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = (shadowTick++ & 1) === 0 || !!ride || !!flight || ctrl.speed > 4.5 || !!ringHere();     // (in a ring everything's turning: a map a frame stale shakes everyone in it)     // (every other frame only while nothing near you is moving fast: at speed a stale map shakes the car's own shadows)
     // If this machine can't keep up, draw fewer pixels rather than drop frames; go back up when it can
     { const nowR = performance.now(); rezN++; if (!rezT) rezT = nowR; if (nowR - rezT > 1200) { const fps = rezN * 1000 / (nowR - rezT); rezT = nowR; rezN = 0; const top = pixelLimit(), floor = Math.min(top, params.has('auto') ? 1 : Math.max(0.75, top * 0.5));
@@ -4975,6 +5051,7 @@ async function start(fresh) {
            outposts.group,tenderLoads.group,rivers.group],sky);
       } else finish.render(scene,camera,sky.state.day ?? 1,exterior);
       if(ownWreck)ownWreck.visible=true;
+      if (deploying) insertionDrawn();
       // out of it: the streaks slow and shorten to points among the stars, and then the world's there in front of you, all at once
       if (ftl) { const O = ftlOut; O.out += dt; ftl.render(dt);
         if (O.out > 0.75 && !O.thud) { O.thud = true; fx.shake = Math.max(fx.shake, 0.9); try { sound.boom(ctrl.pos, 400); } catch { } }
@@ -4991,7 +5068,7 @@ async function start(fresh) {
   setTimeout(() => { window.ORBIS.ready = true; document.title = 'READY'; }, 1500);
   // whatever you're doing, what you're fitted out with is on you (game/service.js): in a life it's in your pack, not in your hands
   { const F = fitted(kitOf(store.meta, player.inventory)); let got = false; for (const id of F.weapons) if (!inventoryOf(player).some(q => q.id === id)) { giveItem(player, id); got = true; } if (got) store.touchPlayer(); }
-  if (ui.insertion) showInsertion(ui.insertion);
+  if (deploying) showInsertion(ui.insertion);
   if (AREA === 'sky') skyBegin(); else if (AREA === 'ground') groundBegin();
 }
 

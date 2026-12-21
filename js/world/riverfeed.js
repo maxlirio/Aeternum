@@ -32,15 +32,15 @@ export class RiverFeed {
   ask(ri, rj, roads = false) {
     // first the cache: worked out on an earlier visit, it needs no thread at all
     this.busy = [ri, rj];
-    this.cache.get(roads ? 'roads' : 'rivers', ri + ',' + rj).then(hit => {
-      if (hit !== undefined) { if (roads) { adoptLinks(this.planet, hit, ri, rj); this.roadsDone.add(ri / 5 + ',' + rj / 5); } else adoptRiverCell(this.planet, ri, rj, hit); this.busy = null; return; }
+    this.cache.get(roads ? 'roads' : 'rivers', (roads ? 'v2/' : '') + ri + ',' + rj).then(hit => {
+      if (hit !== undefined) { if (roads) { adoptLinks(this.planet, hit); this.roadsDone.add(ri / 5 + ',' + rj / 5); } else adoptRiverCell(this.planet, ri, rj, hit); this.busy = null; return; }
       this.busy = null; this.work(ri, rj, roads);
     }, () => { this.busy = null; this.work(ri, rj, roads); });
   }
   work(ri, rj, roads = false) {
     try {
       if (!this.worker) { this.worker = new Worker(new URL('../gen/rivers-worker.js', import.meta.url), { type: 'module' }); this.worker.onerror = e => { console.warn('river thread', e.message); this.worker?.terminate(); this.worker = null; this.busy = null; this.update = () => {}; };
-        this.worker.onmessage = ({ data }) => { if (data.list) this.cache.put(data.roads ? 'roads' : 'rivers', data.ri + ',' + data.rj, data.list); if (data.roads) { adoptLinks(this.planet, data.list, data.ri, data.rj); this.roadsDone.add(data.ri / 5 + ',' + data.rj / 5); } else adoptRiverCell(this.planet, data.ri, data.rj, data.list); this.busy = null; }; }
+        this.worker.onmessage = ({ data }) => { if (data.list) this.cache.put(data.roads ? 'roads' : 'rivers', (data.roads ? 'v2/' : '') + data.ri + ',' + data.rj, data.list); if (data.roads) { adoptLinks(this.planet, data.list); this.roadsDone.add(data.ri / 5 + ',' + data.rj / 5); } else adoptRiverCell(this.planet, data.ri, data.rj, data.list); this.busy = null; }; }
       this.busy = [ri, rj];
       this.worker.postMessage({ frontier: this.planet.frontier, universe: this.planet.universeSeed, address: this.planet.address.key, ri, rj, roads });
     } catch (e) { console.warn('no river thread', e); this.update = () => {}; }

@@ -295,10 +295,8 @@ function act(I,m,dt,all){
   }
   if(m.pending){
     const q=m.pending;
-    // Nearby rendered swings report swept contact with the opponent's skeleton.
-    // Offscreen combat uses the same reach and line-of-sight checks at the strike beat.
-    if(q.swept && !q.touch && I.t>q.expires){m.pending=null;return stop('missed');}
-    if(q.swept?q.touch:q.at<=I.t){
+    // The render rig can supply an impact mark. It never decides the hit tick.
+    if(q.at<=I.t){
       const v=q.other;
       if(v.hp && Math.hypot(I.near(p,v.pos),v.pos[1]-p[1])<=w.reach && Math.abs(delta(turn(p,v.pos),m.facing))<.83 && visible(I,m,v))
         damage(I,m,v,w.dmg*.86,false,q.strike);
@@ -343,7 +341,7 @@ function act(I,m,dt,all){
       stop('guarding');
       if(m.cool<=0 && m.speed<.58 && Math.abs(delta(bearing,m.facing))<.25){
         m.stab=I.t;I.events.push({type:'swing',p:m.pos,weapon:m.weapon});
-        m.cool=Math.max(w.every,1.35);m.pending={at:I.t+.39,expires:I.t+.88,other:e};
+        m.cool=Math.max(w.every,1.35);m.pending={at:I.t+.39,other:e};
       }
       return;
     }

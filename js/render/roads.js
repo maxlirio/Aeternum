@@ -5,10 +5,24 @@ import { MeshBuilder } from './meshbuilder.js';
 import { materials } from './materials.js';
 import { bridgesOn } from './bridges.js';
 import { knownLinks } from '../gen/network.js';
-import { surfaceHeight } from '../gen/surface.js';
+import { roadProfile } from '../gen/road-profile.js';
+import { MeshJobs } from '../core/mesh-jobs.js';
 
 const IN = 5000, OUT = 7500;
 const away = (r, x, z) => Math.hypot(Math.max(r.x0 - x, 0, x - r.x1), Math.max(r.z0 - z, 0, z - r.z1));
+
+// Reuse a single worker per planet for both highways and the approaches
+// to distant towns. Only send the mutable terrain edits with each request.
+const queues = new WeakMap();
+export function prepareRoads(planet, key, request, done) {
+  let jobs = queues.get(planet);
+  if (!jobs) {
+    jobs = new MeshJobs(new URL('../gen/road-worker.js',import.meta.url));
+    queues.set(planet,jobs);
+  }
+  const {frontier, universeSeed:universe, address, craters=[], beds=[]} = planet;
+  if (!address || !jobs.submit(key,{universe,address:address.key,frontier,craters,beds,...request},done)) done(null);
+}
 
 export class RoadView {
   constructor(planet, root) { this.planet = planet; this.group = new THREE.Group(); this.group.name = 'roads'; root.add(this.group); this.shown = new Map(); this.busy = false; }
@@ -21,11 +35,10 @@ export class RoadView {
   }
   async build(r) {
     const M = materials(), P = r.pts, ox = P[0][0], oz = P[0][1], hw = r.w / 2, mb = new MeshBuilder();
-    const over = i => r.bridges.some(B => i >= B.i0 - 1 && i <= B.i1 + 1);
-    const edge = i => {
-      const a = P[Math.max(0, i - 1)], b = P[Math.min(P.length - 1, i + 1)], dx = b[0] - a[0], dz = b[1] - a[1], L = Math.hypot(dx, dz) || 1, nx = -dz / L, nz = dx / L;
-      return [-1, 1].map(side => { const x = P[i][0] + nx * side * hw, z = P[i][1] + nz * side * hw; return [x - ox, over(i) ? r.h[i] + 0.03 : surfaceHeight(this.planet, x, z) + 0.12, z - oz]; });
-    };
+    const road = {pts:P, w:r.w, h:r.h, bridges:r.bridges.map(({i0,i1})=>({i0,i1}))};
+    const profile = await new Promise(resolve=>prepareRoads(this.planet,r,{road},resolve))
+      ?? roadProfile(this.planet,r);
+    const edge = i => [profile.subarray(6*i,6*i+3),profile.subarray(6*i+3,6*i+6)];
     let prev = edge(0), t0 = performance.now();
     for (let i = 1; i < P.length; i++) {
       const cur = edge(i), quad = [prev[0], prev[1], cur[1], cur[0]], [p0, p1, p2] = quad, cross = (p1[0] - p0[0]) * (p2[2] - p0[2]) - (p1[2] - p0[2]) * (p2[0] - p0[0]), q = cross < 0 ? quad : [quad[0], quad[3], quad[2], quad[1]];
@@ -39,7 +52,7 @@ export class RoadView {
       if (performance.now() - t0 > 3) { await new Promise(res => setTimeout(res, 0)); t0 = performance.now(); }
     }
     // where it joins a town's road: enough asphalt that they meet whatever the angle
-    for (const i of [0, P.length - 1]) { const cx = P[i][0] - ox, cz = P[i][1] - oz, rad = hw + 1, y = surfaceHeight(this.planet, P[i][0], P[i][1]) + 0.11, N = 16;
+    for (const i of [0, P.length - 1]) { const cx = P[i][0] - ox, cz = P[i][1] - oz, rad = hw + 1, y = profile[6*P.length+(i===0?0:1)], N = 16;
       for (let k = 0; k < N; k++) { const a0 = k / N * Math.PI * 2, a1 = (k + 1) / N * Math.PI * 2, A = [cx, y, cz], B = [cx + Math.cos(a1) * rad, y, cz + Math.sin(a1) * rad], C = [cx + Math.cos(a0) * rad, y, cz + Math.sin(a0) * rad]; mb.quad(M.asphalt, [A, B, C, A], [0, 1, 0], [A, B, C, A].map(p => [p[0], -p[2]]), [1, 1, 1]); } }
     const G = new THREE.Group(); G.name = 'road'; G.position.set(ox, 0, oz); G.add(...mb.build({ castShadow: false }));
     if (r.bridges.length) { const B = bridgesOn(this.planet, [r]); B.position.x -= ox; B.position.z -= oz; G.add(B); }

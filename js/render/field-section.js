@@ -1,19 +1,51 @@
 import {clearDamage} from './impact-wear.js';
 import {ladderPose,ladderTop,ladderOver} from '../player/moves.js';
 import * as THREE from 'three';
-import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {copyRig as clone} from './sparring.js';
 import {groundShadows} from './street-cast.js';
 import {bootContact} from '../player/grounding.js';
+import {loadOutfit} from '../player/outfit.js';
 import {lookOf} from '../game/outfits.js';
-import {loadAdventurer} from '../player/adventurer.js';
+import {loadAdventurer, soldierRig} from '../player/adventurer.js';
 import {ARMS} from '../gen/weapons.js';
 
+import {fieldDetail, shareSkeletons} from './field-detail.js';
+
+// Cloned materials reference the same texture objects. Upload these during
+// the terrain stream so a first sighting doesn't upload both squads at once.
+const warming = new WeakMap();
+export function warmFieldKits(renderer) {
+  if (warming.has(renderer)) return warming.get(renderer);
+  const pending = (async () => {
+    const suits = await Promise.all(['warden','lancer'].map(id=>loadOutfit(lookOf(id).file)));
+    const maps = new Set();
+    for (const {scene} of suits) scene.traverse(node=>{
+      if (!node.isMesh) return;
+      for (const mat of [].concat(node.material))
+        for (const value of Object.values(mat)) if (value?.isTexture) maps.add(value);
+    });
+    let start = performance.now();
+    for (const map of maps) {
+      renderer.initTexture(map);
+      if (performance.now()-start > 3) {
+        await new Promise(resolve=>setTimeout(resolve,0));
+        start = performance.now();
+      }
+    }
+  })().catch(error=>{
+    warming.delete(renderer);
+    console.warn('Uniforms will load on demand',error);
+  });
+  warming.set(renderer,pending);
+  return pending;
+}
+
 export class FieldSection{
-  constructor(view,I) {
+  constructor(view,I,eye) {
     this.group=new THREE.Group();
     view.group.add(this.group);
     this.toRender=view.toRender;this.contact=view.contact;this.loading=new Set();
+    this.live=!!eye;this.failed=new Set();this.visible=new Set();
     this.slots=new Map();
     this.group.visible=false;
     this.shadows=groundShadows(this.group,128,.056);
@@ -27,9 +59,9 @@ export class FieldSection{
     });
   }
   async prepare(I,assault){
-    const source=await new GLTFLoader().loadAsync('./assets/soldier.glb');
+    const source=await soldierRig();
     if(this.disposed || I.assault!==assault)return;
-    const shared={};
+    const shared={clips:source.preparedClips};
     this.equip=async m=>{
       this.loading.add(m.id);
       try{
@@ -38,16 +70,22 @@ export class FieldSection{
           legs:ours?'#394853':'#554134',helm:ours?'#7096a2':'#b85227'}};
         const a=await loadAdventurer(null,look,{scene:clone(source.scene),field:shared,ranged:!!ARMS[m.weapon].ranged,
           prepared:!!shared.clips,animations:(shared.clips||source.animations).slice()},m.id);
-        if(this.disposed || I.assault!==assault)return;
+        const palettes=shareSkeletons(a.object);
+        if(this.disposed || I.assault!==assault || !I.men.includes(m)){
+          this.release({a,palettes});return;
+        }
         a.planet={};a.setHeld(m.weapon);
         a.object.traverse(node=>{if(node.isMesh)node.frustumCulled=true;});
         a.object.visible=false;
         this.group.add(a.object);
         const feet=['foot_l','foot_r','pelvis'].map(name=>a.object.getObjectByName(name)).filter(Boolean);
-        this.slots.set(m.id,{a,actor:a.object,feet,floor:0,plant:bootContact(a.object,true),fired:-10,stab:-10,hit:-10});
-        for(let j=0;j<9;j++)a.update(.06,0,true);
+        this.slots.set(m.id,{a,palettes,actor:a.object,feet,elapsed:0,floor:0,plant:bootContact(a.object,true),fired:-10,stab:-10,hit:-10});
+        a.update(.06,0,true);
       }finally{this.loading.delete(m.id);}
     };
+    // Production battles start on the shared instances. The formation
+    // viewer (without an observer) still prepares every authored pose.
+    if(this.live){this.ready=assault.ready=true;return;}
     for(const m of I.men)if(m.weapon)await this.equip(m);
 
     const waiting=()=>[...this.slots.values()].some(({a})=>!a.heldObject()?.userData.ready);
@@ -56,24 +94,50 @@ export class FieldSection{
     if(waiting())throw Error('Missing infantry weapon');
     this.ready=assault.ready=true;
   }
-  update(I,dt){
-    if(!I.assault.ready || this.disposed)return;
-    if(!this.ready)return;
+  update(I,dt,eye){
+    this.visible.clear();
+    if(!this.ready || this.disposed)return;
     this.group.visible=true;
-    const active=new Set(I.men.map(m=>m.id));
-    for(const [id,slot] of this.slots)if(!active.has(id)){
+    const wanted=eye ? fieldDetail(I.men,eye,this.slots) : new Map(I.men.map(m=>[m.id,0]));
+    for(const [id,slot] of this.slots)if(!wanted.has(id)){
       this.release(slot);this.slots.delete(id);
+    }
+    // Promote one at a time. The distant representation stays up until
+    // the new body and its particular gun have both loaded.
+    if(!this.loading.size){
+      for(const id of wanted.keys()){
+        if(this.slots.has(id)||this.failed.has(id))continue;
+        const m=I.men.find(m=>m.id===id);
+        if(!m?.weapon)continue;
+        this.equip(m).catch(error=>{
+          this.failed.add(id);
+          console.warn('Replacement soldier',error);
+        });
+        break;
+      }
     }
     for(const m of I.men){
       const s=this.slots.get(m.id);
-      if(!s){
-        if(m.weapon && this.equip && !this.loading.has(m.id))this.equip(m).catch(error=>console.warn('Replacement soldier',error));
-        continue;
-      }
+      if(!s || !s.a.heldObject()?.userData.ready)continue;
+      this.visible.add(m.id);
+      this.pose(I,m,s,dt,wanted.get(m.id),eye?.motion?.sample(m,eye.alpha) || m);
+    }
+    this.shadows(this.slots);
+  }
+  pose(I,m,s,dt,distance,draw){
       const {a}=s,arm=ARMS[m.weapon];
+      const first=!a.object.visible;
       a.object.visible=true;
-      a.object.position.set(...this.toRender(...m.pos));
-      a.object.rotation.set(0,m.facing,0);
+      a.object.position.set(...this.toRender(...draw.pos));
+      a.object.rotation.set(0,draw.facing,0);
+      s.elapsed+=dt;
+      const cadence=distance>20 ? 1/18 : distance>12 ? 1/30 : 0;
+      if(!first && !m.climb && !s.wasClimbing && !m.pending && Boolean(s.dead)===!m.hp &&
+        m.hitTime<=s.hit && m.firedT<=s.fired && m.stab<=s.stab && (s.elapsed<cadence || (s.dead && m.dead>2.5))){
+        a.object.position.y+=s.restLift||0;
+        return;
+      }
+      dt=Math.min(.1,s.elapsed);s.elapsed=0;
       const ladder=m.walk?.P.path.ladder;
       if(m.hp && m.climb && ladder){
         const pose=m.posture==='mantle'?ladderOver(ladder,m.overEdge).pose:
@@ -81,11 +145,11 @@ export class FieldSection{
         a.update(dt,0,false,{moving:true});
         a.climb(pose,this.toRender);
         s.wasClimbing=true;s.floor=-10000;
-        continue;
+        return;
       }
       if(s.wasClimbing){
         a.update(0,0,true);
-        a.object.rotation.set(0,m.facing,0);
+        a.object.rotation.set(0,draw.facing,0);
         s.wasClimbing=false;
       }
       if(!m.hp && !s.dead){
@@ -97,15 +161,15 @@ export class FieldSection{
         if(m.stab>s.stab){
           s.stab=m.stab;
           const swing=m.pending;
-          const other=swing && swing.other.player?I.hooks?.actor?.():this.slots.get(swing.other.id)?.a.object;
+          const other=swing?.other.player?I.hooks?.actor?.():this.slots.get(swing?.other.id)?.a.object;
           if(other && I.t-m.stab<.15){
             const contact=strike=>{
               if(m.pending!==swing || !swing.other.hp || !m.hp)return false;
-              swing.touch=true;swing.strike=strike;
+              swing.strike=strike;
               return true;
             };
             contact.model=()=>m.pending===swing?other:null;
-            swing.swept=!!a.melee(m.weapon,contact);
+            a.melee(m.weapon,contact);
           }else if(I.t-m.stab<.15)a.melee(m.weapon);
         }
       }
@@ -121,8 +185,6 @@ export class FieldSection{
         }else a.object.position.y+=s.restLift||0;
       }
       if(!m.hp && m.dead>1.5 && a.heldObject())a.heldObject().visible=false;
-    }
-    this.shadows(this.slots);
   }
   dispose(){
     if(this.disposed)return;
@@ -131,7 +193,8 @@ export class FieldSection{
     for(const slot of this.slots.values())this.release(slot);
     this.slots.clear();
   }
-  release({a}){
+  release({a,palettes}){
+      for(const palette of palettes)palette.dispose();
       clearDamage(a.object);
       a.object.removeFromParent();
       for(const [node] of a.object.userData.outfit?.on||[])for(const mat of [].concat(node.material))mat.dispose();

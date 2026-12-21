@@ -7,7 +7,8 @@ import { piles } from './ruin.js';
 import * as THREE from 'three';
 import { getSettlement, regionOf } from '../gen/settlement.js';
 import { buildSettlementMesh, buildStreets, buildBlocks } from './settlement-mesh.js';
-import { bridgeGroup } from './bridges.js';
+import { bridgeGroup, bridgesOn } from './bridges.js';
+import { prepareRoads } from './roads.js';
 import { DoorView } from './doors.js';
 import { PropView } from './props.js';
 
@@ -47,7 +48,18 @@ export class TownStreamer {
       const s = getSettlement(this.planet, rx + a, rz + b); if (!s || s === this.home || this.shells.has(s.key)) continue;
       const d = dist(s); if (d < wd) { wd = d; want = s; }
     }
-    if (want && !(this.speed > 1500)) this.shell(want);     // (going faster than that, a town's streets and blocks would be built and gone again in a few seconds: a stall for nothing)
+    this.observer = [x,z];
+    if (want && !(this.speed > 1500) && !this.pendingShell) {
+      const {rx,rz,key} = want;
+      this.pendingShell = key;
+      prepareRoads(this.planet,want,{town:{rx,rz,key}},routes=>{
+        this.pendingShell = null;
+        // An explicit deployment can finish the town ahead of this job.
+        const [px,pz] = this.observer;
+        if (!this.shells.has(key) && Math.hypot(want.cx-px,want.cz-pz)<FAR_OUT)
+          this.shell(want,routes);
+      });
+    }
     for (const [k, Q] of this.shells) if (dist(Q.s) > FAR_OUT && !this.full.has(k)) this.dropShell(k);
     // near: the closest town you're coming to
     let near = null, nd = Infinity;
@@ -64,12 +76,12 @@ export class TownStreamer {
     free(shell.group);
     this.shells.delete(key);
   }
-  shell(s) {
+  shell(s,routes = null) {
     const group = new THREE.Group(); group.name = 'town-far:' + s.name;
     const here = new THREE.Group(); here.position.set(s.cx, 0, s.cz);
-    here.add(...buildStreets(this.planet, s));
+    here.add(...buildStreets(this.planet, s, routes));
     const blocks = new THREE.Group(); blocks.add(...buildBlocks(this.planet, s, this.ruinOf?.(s))); here.add(blocks);      // (ruinOf(s): which of its buildings are burnt, sim/planetwar.js)
-    group.add(here, bridgeGroup(this.planet, s));
+    group.add(here, routes ? bridgesOn(this.planet,routes) : bridgeGroup(this.planet, s));
     this.group.add(group); this.shells.set(s.key, { s, group, blocks });
     return this.shells.get(s.key);
   }

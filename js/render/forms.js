@@ -96,13 +96,15 @@ export function formIntoParts(P, F, top, door, slots) {
 export function tearSkin(by, damage, top) {
   function signed(x,y,z) {
     let d=Infinity;
-    for (const [i,[u,v,w,r,face]] of damage.scars.entries()) {
+    const noise = Math.sin(7*x+3*y+z)*.7+Math.cos(13*z-9*y+x)*.3;
+    for (let i=0;i<damage.scars.length;i++) {
+      const [u,v,w,r,face]=damage.scars[i];
       if (damage.early && i===damage.scars.length-1 && y>=top-.15) continue;
       const dy=(y-v)*(face<0 ? 1.1 : .94);
       const rad=r*(face<0 ? .94:.735);
       const h=Math.hypot(x-u,dy,z-w)-rad;
       const grain=Math.min(.17,.07*r);
-      d=Math.min(d,h+grain*(Math.sin(7*x+3*y+z)*.7+Math.cos(13*z-9*y+x)*.3));
+      d=Math.min(d,h+grain*noise);
     }
     return d;
   }
@@ -137,7 +139,16 @@ export function tearSkin(by, damage, top) {
   return by;
 }
 
+// The visual shell and the collision grid use the same geometry. A new
+// damage revision has a new fracture object, so old meshes can be collected.
+const prepared = new WeakMap();
+export function rememberForm(fracture,form,top,door,by) {
+  prepared.set(fracture,{seed:form.seed,kind:form.kind,top,door,by});
+}
 export function drawForm(F, top, door, lod = 1, damage = null) {
+  const hit = damage && lod===1 && prepared.get(damage);
+  if (hit && hit.seed===F.seed && hit.kind===F.kind && hit.top===top &&
+      hit.door.x===door?.x && hit.door.w===door.w) return hit.by;
   const O = new Out(lod), { w, d } = F, cx = w / 2, cz = d / 2, m = Math.min(w, d) / 2, r = new Rng(F.seed), S = k => Math.max(6, Math.round(k * lod));
   const fat = F.fat * F.j, tall = F.tall * F.jt;
   FORM[F.kind]?.(O, { F, w, d, cx, cz, m, top, r, S, fat, tall, door: door || { x: cx, w: 1.2 } });

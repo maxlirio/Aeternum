@@ -128,11 +128,11 @@ function routeLink(planet, a, b) {
 }
 
 // Plain data → a road the ground and the traffic can use. (The background thread sends the plain data.)
-function finish(planet, id, a, b, D) {
-  const r = indexRoute({ id, link: true, w: D.w, pts: D.pts, h: D.h, lead: 0, bridges: D.bridges || [], length: (D.pts.length - 1) * STEP, ends: [a.s.key, b.s.key] });
+function finish(id, D, ends, from, to) {
+  const r = indexRoute({ id, link: true, w: D.w, pts: D.pts, h: D.h, lead: 0, bridges: D.bridges || [], length: (D.pts.length - 1) * STEP, ends });
   r.x0 = Math.min(...D.pts.map(p => p[0])); r.x1 = Math.max(...D.pts.map(p => p[0])); r.z0 = Math.min(...D.pts.map(p => p[1])); r.z1 = Math.max(...D.pts.map(p => p[1]));
-  r.from = a.r; r.to = b.r;
-  a.r.joined = true; b.r.joined = true;
+  r.from = from; r.to = to;
+  from.joined = to.joined = true;
   return r;
 }
 // Roads that meet have to meet at one height. Each is first worked out alone, then every place one
@@ -164,9 +164,19 @@ function settle(planet, id, a, b, D0) {
   return { pts: D0.pts, h: prof, w: D0.w };
 }
 function linkOf(planet, j) {
-  const [id, a, b] = j, S = stateOf(planet); if (S.links.has(id)) return S.links.get(id);
+  const [id, a, b] = j, S = stateOf(planet);
+  if (S.links.has(id)) {
+    const r = S.links.get(id);
+    // Bind a streamed link to local routes only when terrain or a town
+    // actually requests them. This also restores joins after cache eviction.
+    if (r && (r.from !== a.r || r.to !== b.r)) {
+      r.from = a.r; r.to = b.r;
+      a.r.joined = b.r.joined = true;
+    }
+    return r;
+  }
   const D0 = roughOf(planet, j); let r = null;
-  if (D0) { const D = settle(planet, id, a, b, D0), R = { pts: D.pts, h: D.h, lead: 0 }; addBridges(planet, R); D.bridges = R.bridges; D.h = R.h; if (!D.bridges.some(B => B.i1 - B.i0 > 40)) r = finish(planet, id, a, b, D); }
+  if (D0) { const D = settle(planet, id, a, b, D0), R = { pts: D.pts, h: D.h, lead: 0 }; addBridges(planet, R); D.bridges = R.bridges; D.h = R.h; if (!D.bridges.some(B => B.i1 - B.i0 > 40)) r = finish(id, D, [a.s.key,b.s.key], a.r, b.r); }
   rememberLink(S, id, r); return r;
 }
 export const linksOfTown = (planet, A) => joinsOf(planet, A).map(j => linkOf(planet, j)).filter(Boolean);
@@ -194,18 +204,30 @@ const NONE = [];
 // For the background thread: the towns around a region, routed, as plain data; and taking that data in.
 export function linksAround(planet, rx, rz, reach = 2) {
   if (planet.genome?.noGround) return [];
-  const out = [];
+  const out = new Map();
+  // Traffic needs the two approaches, but not their spatial grids. Transfer
+  // these with the route so adopting a block never replans nearby towns.
+  const approach = ({pts,h,lead}) => ({pts,h,lead});
   for (let a = -reach; a <= reach; a++) for (let b = -reach; b <= reach; b++) {
     const s = getSettlement(planet, rx + a, rz + b); if (!s) continue;
-    for (const j of joinsOf(planet, s)) { const r = linkOf(planet, j); out.push([j[0], r && { w: r.w, pts: r.pts, h: r.h, bridges: r.bridges }]); }
+    for (const j of joinsOf(planet, s)) {
+      if (out.has(j[0])) continue;
+      const r = linkOf(planet, j);
+      out.set(j[0], r && { w:r.w, pts:r.pts, h:r.h, bridges:r.bridges, ends:r.ends,
+        from:approach(r.from), to:approach(r.to) });
+    }
   }
-  return out;
+  return [...out];
 }
-export function adoptLinks(planet, list, rx, rz, reach = 2) {
+export function adoptLinks(planet, list) {
   const S = stateOf(planet);
-  const known = new Map();
-  for (let a = -reach; a <= reach; a++) for (let b = -reach; b <= reach; b++) { const s = getSettlement(planet, rx + a, rz + b); if (s) for (const j of joinsOf(planet, s)) known.set(j[0], j); }
-  for (const [id, D] of list) { if (S.links.has(id)) continue; const j = known.get(id); if (j) rememberLink(S, id, D ? finish(planet, id, j[1], j[2], D) : null); }
+  for (const [id, data] of list) {
+    if (S.links.has(id)) continue;
+    if (!data) { rememberLink(S,id,null); continue; }
+    // Old disk entries lack approaches. Leave them to the local planner.
+    if (!data.ends) continue;
+    rememberLink(S,id,finish(id,data,data.ends,data.from,data.to));
+  }
 }
 export const regionsDone = (planet, rx, rz) => stateOf(planet).cells.has(rx * 100003 + rz);
 export const linkReach = RINGS;

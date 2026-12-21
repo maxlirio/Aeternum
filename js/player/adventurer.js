@@ -11,6 +11,7 @@ import { bladePose, dropBlade } from './blade-pose.js';
 import {firearmPose} from './firearm-pose.js';
 import { Climber } from './climber.js';
 import { advanceAction } from '../sim/performance.js';
+import { copyRig } from '../render/sparring.js';
 import { boxingStrikes } from '../render/boxing.js';
 import { poseContact } from './pose-contact.js';
 import { bootContact } from './grounding.js';
@@ -33,11 +34,29 @@ const _v = new THREE.Vector3(), _q = new THREE.Quaternion(), _p = new THREE.Quat
 function setWorldQuat(b, q) { b.parent.getWorldQuaternion(_p).invert(); b.quaternion.copy(_p).multiply(q); b.updateMatrixWorld(true); }
 function aim(bone, child, dir) { bone.getWorldPosition(_v); const c = child.getWorldPosition(new THREE.Vector3()).sub(_v).normalize(); _q.setFromUnitVectors(c, dir); bone.getWorldQuaternion(_p); setWorldQuat(bone, _q.multiply(_p).clone()); }
 
+// The armoury, the player and every new squad use one decoded source.
+// Never dress the template itself. Bones, material dyes and mixers are private.
+const soldierURL = './assets/soldier.glb';
+let soldierSource;
+export function soldierRig() {
+  return soldierSource ??= new GLTFLoader().loadAsync(soldierURL)
+    .catch(error=>{ soldierSource = null; throw error; });
+}
+async function soldierCopy() {
+  const source = await soldierRig();
+  const scene = copyRig(source.scene);
+  scene.traverse(node=>{
+    if (!node.isMesh) return;
+    node.material = Array.isArray(node.material) ? node.material.map(m=>m.clone()) : node.material.clone();
+  });
+  return {scene, animations:(source.preparedClips || source.animations).slice(), prepared:!!source.preparedClips};
+}
+
 // look: what's worn (game/outfits.js worn(): a look's file bound to this body's bones, and its dyes); null: the body as its file has it
 export async function loadAdventurer(url = './assets/adventurer.glb', look = null, pack = null, soldierId = null) {
   const motion = soldierId == null ? null : soldierMotion(soldierId);
   let motionTime = 0, sightLean = 0;
-  const [g] = await Promise.all([pack || new GLTFLoader().loadAsync(url), loadMixamo().catch(e => console.warn('recorded clips', e)), gripsReady()]), root = g.scene, by = {};
+  const [g] = await Promise.all([pack || (url===soldierURL ? soldierCopy() : new GLTFLoader().loadAsync(url)), loadMixamo().catch(e => console.warn('recorded clips', e)), gripsReady()]), root = g.scene, by = {};
   if (look || root.getObjectByName('Helm')) try { await wear(root, look || {}); } catch (e) { console.warn('outfit', e); }
   else root.traverse(fitThumbs);
   for (const id of ['sprint', 'rifle_walk', 'rifle_run', 'rifle_strafe_l', 'rifle_strafe_r', 'rifle_back', 'strafe_l', 'strafe_r', 'rifle_aim', 'rifle_fire', 'rifle_draw', 'bayonet', 'slash', 'hook', 'grenade', 'hit_a', 'hit_b', 'punched', 'land_hard', 'jump_down', 'get_up', 'dazed', 'death_front', 'death_back', 'dying', 'prone_fire', 'fight_a', 'fight_b', 'nade_stand', 'nade_crouch', 'jump_run', 'jump_up', 'fall']) { const c = clipFor(id); if (c && !g.animations.some(a => a.name === id)) g.animations.push(c); }      // (the recorded takes: player/mixamo.js)
@@ -45,8 +64,9 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
   root.traverse(o => { if (o.isBone) o.userData.q0 = o.quaternion.clone(); });
   // the recorded takes joined to their stances (the character project's holder builds them from the pack's clips: a one-handed weapon's library cuts
   // on the sword stance's feet, the knife stance and stab cut from their take, the two-handed cuts mirrored to the right hand); the body is put back after
-  if(!pack?.prepared){ const p0 = []; root.traverse(o => { if (o.isBone) p0.push([o, o.position.clone()]); }); try { new Holder(root, g.animations); } catch (e) { console.warn('recorded takes', e); }
+  if(!g.prepared){ const p0 = []; root.traverse(o => { if (o.isBone) p0.push([o, o.position.clone()]); }); try { new Holder(root, g.animations); } catch (e) { console.warn('recorded takes', e); }
     for (const [o, p] of p0) { o.position.copy(p); o.quaternion.copy(o.userData.q0); } root.updateMatrixWorld(true); }
+  if (!pack && url===soldierURL && !g.prepared) (await soldierRig()).preparedClips = g.animations.slice();
   if(pack?.field) {
     pack.field.clips??=g.animations.slice();
     g.animations=g.animations.filter(c=>/^(idle|walk|jog|sprint|strafe_l|strafe_r|rifle_back|hit_a|hit_b|death_front|death_back)$/.test(c.name)

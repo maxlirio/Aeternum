@@ -1,6 +1,37 @@
 import * as THREE from 'three';
 import { solveLimb } from './limbik.js';
 
+// Cache the bind-space support vertices. Positions and contact adjustments
+// are still measured separately from each moving boot every frame.
+const bootSamples = new WeakMap();
+function supportVertices(mesh) {
+  const {position,skinIndex}=mesh.geometry.attributes;
+  const bones=mesh.skeleton.bones;
+  const cached=bootSamples.get(position);
+  if(cached && cached.skin===skinIndex && cached.names.length===bones.length &&
+    cached.names.every((name,i)=>name===bones[i].name)) return cached.indices;
+  const groups=new Map();
+  for(let i=0;i<position.count;i++){
+    const name=bones[skinIndex.getX(i)].name;
+    if(!/^(foot|ball|calf)_/.test(name))continue;
+    let group=groups.get(name);
+    if(!group){
+      group={scores:new Float64Array(27).fill(-Infinity),ids:new Uint32Array(27)};
+      groups.set(name,group);
+    }
+    const a=position.getX(i),b=position.getY(i),c=position.getZ(i);
+    let k=0;
+    for(let x=-1;x<=1;x++)for(let y=-1;y<=1;y++)for(let z=-1;z<=1;z++,k++){
+      const score=x*a+y*b+z*c;
+      if(score>group.scores[k]){group.scores[k]=score;group.ids[k]=i;}
+    }
+  }
+  const indices=[[],[]];
+  for(const [name,g] of groups)indices[name.endsWith('_l')?0:1].push(...new Set(g.ids));
+  bootSamples.set(position,{skin:skinIndex,names:bones.map(b=>b.name),indices});
+  return indices;
+}
+
 export function bootContact(actor, field = false) {
   const back = [], hips = actor.getObjectByName('pelvis');
   const legs = ['l', 'r'].map(side => ({
@@ -22,32 +53,23 @@ export function bootContact(actor, field = false) {
       }
     }
     if (!mesh.isSkinnedMesh || !/(^|[+])(Boot|Sneaker)/.test(mesh.name)) return;
+    if(field){
+      supportVertices(mesh).forEach((indices,i)=>{
+        for(const index of indices)legs[i].samples.push({mesh,index});
+      });
+      return;
+    }
     const { position, skinIndex } = mesh.geometry.attributes;
     const cells = new Set();
     for (let index = 0; index < position.count; index++) {
       const bone = mesh.skeleton.bones[skinIndex.getX(index)];
-      if (!/^(foot|ball)_/.test(bone.name) && !(field && /^calf_/.test(bone.name))) continue;
+      if (!/^(foot|ball)_/.test(bone.name)) continue;
       const cell = point.fromBufferAttribute(position, index).multiplyScalar(45).round().toArray().join(',');
-      if (!field && cells.has(cell)) continue;
+      if (cells.has(cell)) continue;
       cells.add(cell);
       legs[bone.name.endsWith('_l') ? 0 : 1].samples.push({ mesh, index });
     }
   });
-  // Keep extrema of each rigid section in bind space. These include the toes,
-  // heels and outer edges even on boot models with thousands of vertices.
-  if(field)for(const leg of legs){
-    const extrema=new Map();
-    for(const sample of leg.samples){
-      const {mesh,index}=sample,attr=mesh.geometry.attributes;
-      const bone=mesh.skeleton.bones[attr.skinIndex.getX(index)];
-      point.fromBufferAttribute(attr.position,index);
-      for(const x of [-1,0,1])for(const y of [-1,0,1])for(const z of [-1,0,1]){
-        const score=x*point.x+y*point.y+z*point.z,key=bone.name+'/'+x+'/'+y+'/'+z;
-        if(!extrema.has(key)||score>extrema.get(key).score)extrema.set(key,{score,sample});
-      }
-    }
-    leg.samples=[...new Set([...extrema.values()].map(e=>e.sample))];
-  }
   return (rest, level = 0, drop = 0.096, lower = 0, terrain = null) => {
     if (!terrain) actor.position.y = level - drop * rest - lower;
     actor.updateMatrixWorld(true);

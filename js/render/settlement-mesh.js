@@ -19,8 +19,11 @@ import { surfaceHeight } from '../gen/surface.js';
 import { terrainTime, terrainWind } from './terrain.js';
 import { frontages } from './frontages.js';
 
+import { MeshJobs } from '../core/mesh-jobs.js';
+import { rememberForm } from './forms.js';
 import { PLINTH } from '../core/units.js';
 
+const cutJobs = new MeshJobs(new URL('./form-worker.js',import.meta.url));
 const cutPlan = (plan,F) => ({...plan, fracture:F, props:plan.props.filter(p=>!F.lostProp(p))});
 export { PLINTH };
 const CELL = 128, SIDEWALK = 2.5;
@@ -94,7 +97,7 @@ export function buildingFrame(s, b) {
 // Streets, pavements, pads and the roads out of town, in the town's own space. Cheap enough to stand for a town seen from far off.
 import { townSignals } from '../gen/roadrules.js';
 import { streetFrame } from '../gen/street-frame.js';
-export function buildStreets(planet, s) {
+export function buildStreets(planet, s, routes = null) {
   const M = materials();
   const rotFrame = () => [[0, 0, 0], [s.cos, 0, s.sin], [-s.sin, 0, s.cos]];
   // ---- streets (flat plateau: exact heights)
@@ -182,10 +185,14 @@ export function buildStreets(planet, s) {
     if (arms.up) { flat(M.marking, u + hu + 2.5, v, u + hu + 2.9, v + hv, my); stripes(true, v - hv, v + hv, u + hu + 0.5, u + hu + 2.3); round(u + hu + 1.2, v + hv + 0.7, b, b + 5.8, 0.09); gb.box(M.darkTrim, u + hu + 1.15, b + 5.45, v + hv + 0.7 - 3.5, u + hu + 1.25, b + 5.55, v + hv + 0.7, [0.4, 0.4, 0.42]); head(u + hu + 1.2, v + hv + 0.7 - 3.5, 1, 0); }
   }
   // roads out of town: a ribbon along each routed centreline, draped over the graded ground
-  linksOfTown(planet, s);     // (settles which of them run on to another town)
-  for (const r of outRoutes(planet, s)) {
+  if (!routes) linksOfTown(planet, s);     // (settles which of them run on to another town)
+  for (const r of routes || outRoutes(planet, s)) {
     const hw = r.w / 2, P = r.pts;
     const edge = i => {
+      if (r.profile) return [6*i,6*i+3].map(k=>{
+        const [u,v] = s.toLocal(P[0][0]+r.profile[k],P[0][1]+r.profile[k+2]);
+        return [u,r.profile[k+1],v];
+      });
       const a = P[Math.max(0, i - 1)], b = P[Math.min(P.length - 1, i + 1)], dx = b[0] - a[0], dz = b[1] - a[1], L = Math.hypot(dx, dz) || 1;
       const nx = -dz / L, nz = dx / L;
       return [-1, 1].map(side => { const x = P[i][0] + nx * side * hw, z = P[i][1] + nz * side * hw, [u, v] = s.toLocal(x, z); return [u, r.bridges.some(B => i >= B.i0 - 1 && i <= B.i1 + 1) ? r.h[i] + 0.03 : surfaceHeight(planet, x, z) + 0.12, v]; });     // (over a bridge it's on the deck, not down in the gorge)
@@ -357,6 +364,25 @@ export async function buildSettlementMesh(planet, s, onProgress = () => {}, prop
   // Rebuild just this building. Fresh identifies the new impact and any
   // faces that already shed fragments during its initial wall failure.
   const setState = (b, st, HL = null, fresh = null, times = null, onChange = null) => {
+    const span = spans.get(b.key);
+    if (!span) return false;
+    const {plan} = span;
+    const form = HL?.fracture && !b.skin && formOfBuilding(planet,b,plan);
+    // Keep drawing the previous shell until its replacement is available.
+    // The hit has already opened the physical wall and invalidated sight lines.
+    const revision = span.revision = (span.revision || 0) + 1;
+    if (form) {
+      const {scars,early} = HL.fracture, dr = plan.doors[plan.entrance];
+      const job = {form, top:plan.F*plan.H, door:{x:dr.x,w:dr.width}, damage:{scars,early}};
+      if (cutJobs.submit(span, job, result => {
+        if (span.revision !== revision || spans.get(b.key) !== span || (into && !group.parent)) return;
+        if (result) rememberForm(HL.fracture,form,job.top,job.door,result);
+        applyState(b,st,HL,fresh,times,onChange);
+      })) return true;
+    }
+    return applyState(b,st,HL,fresh,times,onChange);
+  };
+  const applyState = (b, st, HL, fresh, times, onChange) => {
     const S = spans.get(b.key); if (!S) return false; const broken = !!HL && (!!HL.fracture || HL.flat || HL.gone.length > 0), isG = mat => mat === M.glass || mat === M.pane || mat.transparent;
     if (broken) { if (S.in) goOut(S); S.lazy = false; propView?.live?.add(b.key); } else S.open = true;      // (what's left of it is built whole, below; with only its glass out, its inside is kept up from now on)
     if (!broken) { if (S.st) return false; S.st = st; for (const [mat, [i0, i1]] of S.at) { if (!isG(mat)) continue; const mesh = S.mb.meshOf?.get(mat); if (!mesh) continue; const ix = mesh.geometry.index; ix.array.fill(0, i0, i1); ix.needsUpdate = true; } return true; }

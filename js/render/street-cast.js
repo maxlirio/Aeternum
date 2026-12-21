@@ -256,8 +256,16 @@ export class StreetCast {
         clips.set(name, clip);
       }
       this.clips = clips;
-      this.pool = await Promise.all([...men.map(id=>citizen(this.group,id,clips,'man')),
-        ...women.map(id=>citizen(this.group,id,clips,'woman'))]);
+      // Fetch together but fit one body per task. Multiple cached outfits
+      // can otherwise finish together and block an entire movement input.
+      const people = [...men.map(id=>[id,'man']), ...women.map(id=>[id,'woman'])];
+      for (const [id] of people) loadOutfit(lookOf(id).file).catch(()=>{});
+      const pool = [];
+      for (const [id,gender] of people) {
+        await new Promise(resolve=>setTimeout(resolve,0));
+        pool.push(await citizen(this.group,id,clips,gender));
+      }
+      this.pool = pool;
       const duels = [boxing(this.pool[0].actor, clips.get('td_fight_a'))];
       for (const duel of duels) for (const take of duel.takes) clips.set(take.name, take);
 

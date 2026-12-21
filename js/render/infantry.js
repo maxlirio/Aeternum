@@ -12,6 +12,10 @@ import {soldierMotion} from '../player/soldier-motion.js';
 import {FieldSection} from './field-section.js';
 
 const MAX = 64, SIDES = { ours: { suit: 0x4a5236, pad: 0x2a2c22, hair: 0x3a4030, accent: 0x9aa070 }, theirs: { suit: 0x5e4436, pad: 0x2e2420, hair: 0x4a3a30, accent: 0xb06a40 } };
+const SECTION = {
+  ours:{...SIDES.ours,suit:0x2f4752,pad:0x345972,accent:0x7096a2},
+  theirs:{...SIDES.theirs,suit:0x4c3730,pad:0x933e29,accent:0xb85227},
+};
 const SKIN = [0xe2b99a, 0xc9967a, 0xb48a6e, 0x8d5f45, 0x6b4532, 0xd8a888];
 const plainMats = new Map(), plain = n => { if (!plainMats.has(n)) { const m = townSurface(n).clone(); m.vertexColors = false; plainMats.set(n, m); } return plainMats.get(n); };
 const FLAG = { ours: new THREE.Color(0x3a6ab0), theirs: new THREE.Color(0xb03a30), none: new THREE.Color(0xd8a030) };
@@ -114,21 +118,25 @@ export class InfantryView {
       this.ringMesh.setMatrixAt(i, m); }); this.ringMesh.instanceMatrix.needsUpdate = true;
     this.posts.forEach(([x, y, z, S], i) => { if (S?.dead) { e.set(1.4, hashId(i + 'p') % 6, 0); q.setFromEuler(e); m.compose(P([x, y + 0.05, z]), q, one); } else m.compose(P([x, y, z]), q.identity(), one); this.postMesh.setMatrixAt(i, m); }); this.postMesh.instanceMatrix.needsUpdate = true;
   }
-  update(I, dt, t) {
+  update(I, dt, t, eye) {
     if (!I.F) { this.group.visible = false; if (this.line) this.line.visible = false; return; } this.group.visible = true;
     if (this.builtFor !== I.F) { this.builtFor = I.F; this.build(I); { const a = issuedBy(I.F.a?.name), b0 = issuedBy(I.F.b?.name), b = b0 === a ? ISSUED[(ISSUED.indexOf(a) + 3) % ISSUED.length] : b0; this.issue('ours', a); this.issue('theirs', b); } } this.line.visible = true; this.works(I);
     if(this.mode!==I.assault){
       this.field?.dispose();
       this.mode=I.assault;
-      this.field=I.assault?new FieldSection(this,I):null;
+      this.field=I.assault?new FieldSection(this,I,eye):null;
     }
-    this.field?.update(I,dt);
-    const rig = this.rig, n = this.field && !this.field.fallback ? 0 : Math.min(MAX, I.men.length);
-    for (let i = 0; i < n; i++) {
-      const M = I.men[i], L = SIDES[M.side], h = hashId(M.id);
-      rig.root.position.set(...this.toRender(...M.pos)); rig.root.rotation.set(0, M.facing, 0); rig.root.scale.setScalar(0.95 + (h % 10) / 100);
+    this.field?.update(I,dt,eye);
+    const rig = this.rig;
+    let n=0;
+    for (const M of I.men) {
+      if(this.field?.visible.has(M.id))continue;
+      if(n===MAX)break;
+      const i=n++, L = (I.assault ? SECTION : SIDES)[M.side], h = hashId(M.id);
+      const pose = eye?.motion?.sample(M,eye.alpha) || M;
+      rig.root.position.set(...this.toRender(...pose.pos)); rig.root.rotation.set(0, pose.facing, 0); rig.root.scale.setScalar(0.95 + (h % 10) / 100);
       // how fast and which way he's going (for the recorded sprint and the backward walk)
-      const ok = soldierPose(rig, M, dt, I.t, this.gunMake[M.side]);
+      const ok = soldierPose(rig, M, dt, I.t, this.gunMake[M.side], pose.pos);
       if (M.hp <= 0 && !ok) { const lying = M.dead >= FALL; rig.root.rotation.set(0, M.fall + Math.PI, 0); rig.root.rotateX(-Math.PI / 2 * (lying ? 1 : rig.fallTilt || 0)); }      // (no recorded fall: he faced the one who shot him, and goes over backwards)
       rig.root.updateMatrixWorld(true);
       for (const im of this.meshes) { const part = rig.parts[this.meshes.indexOf(im)]; im.setMatrixAt(i, part.mesh.matrixWorld); im.setColorAt(i, this.col.setHex(im.userData.kind === 'skin' ? SKIN[h % SKIN.length] : L[im.userData.kind])); }
@@ -164,9 +172,9 @@ function gunInHands(rig) {      // the gun from the right hand toward the left (
 // The lightweight rig is reused for every soldier, including boarding crews.
 // Keep individual timings on the soldier and never on the shared skeleton.
 const rhythms = new WeakMap();
-export function soldierPose(rig, M, dt, now = 0, modelId = null) {
+export function soldierPose(rig, M, dt, now = 0, modelId = null, position = M.pos) {
   let mv = rhythms.get(M);
-  const [x, , z] = M.pos;
+  const [x, , z] = position;
   if (!mv) {
     mv = { x, z, v: 0, back: 0, distance: 0, motion: soldierMotion(M.id), recoil: recoilMotion() };
     rhythms.set(M, mv);
