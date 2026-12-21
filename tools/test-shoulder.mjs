@@ -78,6 +78,8 @@ try {
           step: 0,
           turn: 0,
           rise: 0,
+          lift: 0,
+          over: 0,
           grip: Infinity,
           inside: 0,
           arm: 0,
@@ -114,7 +116,14 @@ try {
             });
             if (m.id === 'm_caldera_longbow') checkSupport(gun, s);
             if (slot === 'primary') {
-              const mounted = gun.localToWorld(grip.clone()).distanceTo(P('mount_0')) < 0.002;
+              // A raised elbow alone also passes on a sideways pull. Track
+              // the actual handle relative to the carrier as the torso turns.
+              const delta = gun.localToWorld(grip.clone()).sub(P('mount_0'));
+              const mounted = delta.length() < 0.002;
+              const chest = B('spine_03').getWorldQuaternion(new Q()).invert();
+              if (next) s.lift = Math.max(s.lift, Math.round(delta.applyQuaternion(chest).y * 1000));
+              const axis = new V(0, 0, 1).applyQuaternion(q).applyQuaternion(chest);
+              if (next && axis.z < -0.7) s.over = Math.max(s.over, Math.round((wr.y - sh.y) * 1000));
               if (mounted) {
                 s.rise = Math.max(s.rise, Math.round((el.y - sh.y) * 1000));
                 s.grip = Math.min(s.grip, Math.round(pm.distanceTo(P('mount_0')) * 1000));
@@ -128,6 +137,10 @@ try {
           }
           if (ready < 14) throw Error('Stalled transfer ' + id);
         }
+        if (slot === 'primary') {
+          if (s.lift < 145) throw Error(id + ' failed to lift clear of the clips ' + s.lift);
+          if (!ARMS[id].ranged && s.over < 150) throw Error(id + ' went around the waist ' + s.over);
+        }
         results.push(s);
       }
     }
@@ -137,6 +150,7 @@ try {
     for (const [id, slot, hands] of [
       ['b_greatsword', 'primary', ['r', 'l']],
       ['b_vibro_knife', 'melee', ['r']],
+      ['q_halberd', 'primary', ['r', 'l']],
     ]) {
       a.setLoadout({ [slot]: id });
       a.setHeld(id, true);

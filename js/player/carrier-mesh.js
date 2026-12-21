@@ -3,6 +3,7 @@ import {
   Float32BufferAttribute,
   Vector3 as V,
   Matrix4,
+  Quaternion,
   Color,
   Mesh,
   MeshStandardMaterial,
@@ -103,6 +104,16 @@ function measure(gun, model, roll, back) {
   // The blade sheath ends just past the tip, never in an infinite section.
   for (let i = 1; i < rings.length; i++) if (!isFinite(rings[i].h[0])) rings[i].h = rings[i - 1].h;
   return { recipe, rings, minX, maxX };
+}
+
+// Turn broad heads flat against the rail. Mount blades and hammers
+// edge-out so the fingers can keep their purchase as the edge comes
+// forward. Flipping a tool after pickup would spin it inside the palm.
+export function carrierRoll(arm, model, back) {
+  const flat = !arm.ranged && model.hi[0] - model.lo[0] > model.hi[1] - model.lo[1];
+  const reverse = back && (arm.form === 'blade' || arm.form === 'maul' || (arm.form === 'lance' && !flat));
+  const angle = (flat ? Math.PI / 2 : 0) - (reverse ? Math.PI : 0);
+  return new Quaternion().setFromAxisAngle(new V(0, 0, 1), angle);
 }
 
 export function carrierForm(gun, model, roll, back) {

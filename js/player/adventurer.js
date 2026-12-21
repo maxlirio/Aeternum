@@ -565,7 +565,14 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       { const up = long && gunUp > 0.3, want = up ? act.rifle_aim || aimIdle : aimIdle; for (const A of [act.rifle_aim, act.rifle_fire, aimIdle]) if (A && A !== want) A.weight += (0 - A.weight) * Math.min(1, dt * 6);
         if (want && !pose) { want.play(); want.weight += ((speed < 0.3 ? 1 : 0) * (up ? 1 : 1 - gunUp) - want.weight) * Math.min(1, dt * 6); } }
       if (aimIdle && mounts) aimIdle.weight = Math.min(aimIdle.weight, mounts.stance());
-      if (fightUp) fightUp.weight += (0 - fightUp.weight) * Math.min(1, dt * 8);
+      // A long pole must stay across both palms while the legs run. Use
+      // the upper-body guard from the thrust, preserving the stride below.
+      const poleGuard = fight?.kind === 'pole' && fightUp;
+      if (fightUp) {
+        const moving = poleGuard && !pose && !climb && !prone && !takes.some(t => t.swing && !t.out);
+        const target = moving ? 8 * THREE.MathUtils.smoothstep(speed, .15, 1) * (mounts?.stance() ?? 1) : 0;
+        fightUp.weight += (target - fightUp.weight) * Math.min(1, dt * 12);
+      }
       firing = Math.max(0, firing - dt);
       // prone: down on your front, the rifle in front of you (the recorded take, its shots played while you fire)
       if (prone && !pose && !climb) { if (!takes.some(T => T.id === 'prone_fire' && !T.out)) play('prone_fire', { loop: true, rate: 0, still: true }); const P = takes.find(T => T.id === 'prone_fire' && !T.out); if (P) P.rate = proneFire > 0 ? 1 : 0; proneFire = Math.max(0, proneFire - dt); }
@@ -659,7 +666,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       if (!fitted && long && !pose && !climb && !busy && !drawing) sideCarry();      // (at your side; shoulderGun brings it up from there)
       if (!fitted && stored.r && !pose && !climb && ranged && !long && !busy) squareHand();
       // carried: moving, or in the air, with nothing else being done with it (a blow, a reload, the gun up to the eye)
-      { const kind = carryKind(), mv = flying || kind === 'great' || kind === 'haft' ? 1 : Math.max(0, Math.min(1, (speed - 0.3) / 0.6)),      /* (a hammer or a great blade is held in both hands standing too) */ want = kind && !pose && !climb && !busy && !acting && !prone ? mv * (ranged ? 1 - Math.min(1, gunUp * 1.5) : 1) : 0;
+      { const kind = poleGuard ? null : carryKind(), mv = flying || kind === 'great' || kind === 'haft' ? 1 : Math.max(0, Math.min(1, (speed - 0.3) / 0.6)),      /* (a hammer or a great blade is held in both hands standing too) */ want = kind && !pose && !climb && !busy && !acting && !prone ? mv * (ranged ? 1 - Math.min(1, gunUp * 1.5) : 1) : 0;
         carryK += (want - carryK) * Math.min(1, dt * 8); runK += ((flying || speed > 2.6 ? 1 : 0) - runK) * Math.min(1, dt * 5); airK += ((flying && !grounded ? 1 : 0) - airK) * Math.min(1, dt * 6); if (kind && !fitted && !fitBlade) carry(kind, carryK, runK); }
 
       // A prone rifle still needs the stored grip and the bore above ground.
@@ -694,7 +701,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       if (paired > 0 && by.hand_l) { root.updateMatrixWorld(true); const r = (by.socket_hand_r || by.hand_r).getWorldPosition(new THREE.Vector3()), l = (by.socket_hand_l || by.hand_l).getWorldPosition(new THREE.Vector3()), d = l.sub(r), n = d.length();
         if (n > 0.1 && n < 1.2) { d.normalize(); { const m = held.children[0]?.userData.meta; if (lay && m?.off && m.grip && m.off[2] < m.grip[2]) d.negate(); }      /* (the second hand behind the first on it, as on a greatsword's hilt: the thing points the other way along them) */ const X = new THREE.Vector3().crossVectors(UP, d).normalize(), Y = new THREE.Vector3().crossVectors(d, X), want = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(X, Y, d));
           held.quaternion.copy(socket.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(want));
-          held.quaternion.slerp(neutral, lay ? carryK : 1 - paired); } }
+          held.quaternion.slerp(neutral, lay && !poleGuard ? carryK : 1 - paired); } }
       if (pose === 'sit') {      // thighs level, shins down, hands on the knees
         const f = new THREE.Vector3(0, 0, 1).applyQuaternion(root.getWorldQuaternion(_q)), down = new THREE.Vector3(0, -1, 0);
         root.position.y -= 0.45; root.updateMatrixWorld(true);

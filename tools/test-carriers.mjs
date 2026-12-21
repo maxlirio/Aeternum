@@ -13,8 +13,8 @@ const hooks = registerHooks({
   },
 });
 const { GLTFLoader } = await import('../vendor/three/addons/loaders/GLTFLoader.js');
-const { carrierForm, makeCarrier } = await import('../js/player/carrier-mesh.js');
-const { Group, Quaternion, Vector3, MeshBasicMaterial } = await import('three');
+const { carrierForm, carrierRoll, makeCarrier } = await import('../js/player/carrier-mesh.js');
+const { Group, Vector3, MeshBasicMaterial } = await import('three');
 hooks.deregister();
 const loader = new GLTFLoader().register(() => ({
   name: 'GeometryOnly',
@@ -37,9 +37,7 @@ for (const slot of ['primary', 'sidearm']) {
     );
     const gun = new Group();
     gun.add(scene);
-    const roll = new Quaternion();
-    if (!arm.ranged && model.hi[0] - model.lo[0] > model.hi[1] - model.lo[1])
-      roll.setFromAxisAngle(new Vector3(0, 0, 1), Math.PI * 0.5);
+    const roll = carrierRoll(arm, model, back);
     const form = carrierForm(gun, model, roll, back);
     if (back) {
       assert.ok(end < model.hi[2] - model.grip[2], id);

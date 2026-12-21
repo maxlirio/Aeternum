@@ -1,12 +1,12 @@
 // Mounts stay on the skeleton. During a transfer the visible model follows
 // a grip-space path between that moving mount and the current combat pose.
 import { Vector3 as V, Quaternion as Q, Euler, Matrix4, Group, MathUtils } from 'three';
-import { carrierForm, makeCarrier, fitThigh } from './carrier-mesh.js';
+import { carrierForm, carrierRoll, makeCarrier, fitThigh } from './carrier-mesh.js';
 import { carrierPattern } from './carrier-fit.js';
 import { MOUNTS } from '../game/service.js';
 import { ARMS, ARMS_BY_MODEL } from '../gen/weapons.js';
 import { armObject } from '../render/weapons.js';
-import { shoulderDraw } from './shoulder-draw.js';
+import { shoulderDraw, windUp } from './shoulder-draw.js';
 import { solveLimb } from './limbik.js';
 
 const P = (b) => b.getWorldPosition(new V());
@@ -28,9 +28,7 @@ function mount(root, by, planet, id, index, sling) {
     depth = 0.13;
   const grip = new V(...model.grip);
   const [mouth, , strapHeight] = carrierPattern(model, back);
-  // Turn broad hammer heads and crossguards flat against the rail.
-  const flat = !arm.ranged && model.hi[0] - model.lo[0] > model.hi[1] - model.lo[1];
-  const roll = flat ? turn(0, 0, Math.PI / 2) : new Q();
+  const roll = carrierRoll(arm, model, back);
   carrier.name = 'mount_' + index;
   gun.name = 'carried_' + id;
   bone.add(carrier);
@@ -104,6 +102,8 @@ function mount(root, by, planet, id, index, sling) {
     back,
     ranged: !!arm.ranged,
     two: !!arm.two,
+    pole: arm.form === 'lance',
+    heavy: arm.two && (arm.form === 'maul' || arm.form === 'axe'),
     left,
     carrier,
     gun,
@@ -176,6 +176,7 @@ function transfer(root, by, hands, slot, source, t) {
   const { back, left, grip, carrier, gun } = slot;
   const base = R(root);
   const rel = (x, y, z) => new V(x, y, z).applyQuaternion(base);
+  if (back) windUp(by, t, slot.ranged);
   const shoulder = P(by.upperarm_r),
     other = P(by.upperarm_l);
   if (back) {
@@ -190,11 +191,13 @@ function transfer(root, by, hands, slot, source, t) {
     const elbow = P(by.lowerarm_l);
     // Bring the weight in first. Give the off hand the last part
     // of the beat to take the weight without chasing the muzzle.
-    const lead = 0.097 * ease(t, 0.575, 0.814);
-    shoulderDraw(by, hands, slot, source, Math.min(1, t + lead));
-    const approach = ease(t, 0.61, 0.965);
-    const seat = slot.two ? ease(t, 0.916, 0.978) : ease(t, 0.5, 0.932);
-    const rest = other.clone().add(rel(0.115, -0.49, 0.139));
+    shoulderDraw(by, hands, slot, source, t);
+    // The free hand comes up to brace during the reach, then receives
+    // the fore-end from below. It follows a heavy haft sooner.
+    const approach = slot.ranged ? ease(t, 0.61, 0.952) : ease(t, 0.56, 0.9);
+    const seat = slot.two ? ease(t, 0.921, 0.976) : ease(t, 0.5, 0.932);
+    const brace = ease(t, 0.065, 0.42) * (1 - ease(t, 0.7, 0.9));
+    const rest = other.clone().add(rel(0.115 - 0.165 * brace, -0.49 + 0.246 * brace, 0.139 + 0.161 * brace));
     const pole = other
       .clone()
       .add(rel(0.215, -0.41, -0.17))
@@ -202,19 +205,20 @@ function transfer(root, by, hands, slot, source, t) {
     if (slot.two) {
       const target = gun.localToWorld(socket);
       const gap = 4 * approach * (1 - approach);
-      const follow = target.sub(goal).clampLength(0, 0.055);
-      rest.lerp(goal.addScaledVector(follow, ease(t, 0.745, 0.89)), approach);
-      rest.addScaledVector(rel(0.033, -0.06, -0.014), gap);
-      const below = ease(t, 0.68, 0.82) * (1 - ease(t, 0.81, 0.961));
-      rest.addScaledVector(slot.ranged ? rel(-0.033, -0.075, -0.069) : rel(0.068, -0.015, -0.045), below);
+      const follow = target.sub(goal).clampLength(0, slot.ranged ? 0.05 : slot.heavy ? 0.19 : 0.115);
+      rest.lerp(goal.addScaledVector(follow, ease(t, 0.69, 0.866)), approach);
+      rest.addScaledVector(rel(0.033, -0.055, -0.018), gap);
+      const below = ease(t, 0.67, 0.81) * (1 - ease(t, 0.837, 0.967));
+      rest.addScaledVector(slot.ranged ? rel(0.004, -0.095, -0.019) : rel(0.066, -0.018, -0.022), below);
       const reachLimit = (by.lowerarm_l.position.length() + by.hand_l.position.length()) * 0.959;
       const delta = rest.clone().sub(other);
       if (delta.length() > reachLimit) rest.copy(other).add(delta.setLength(reachLimit));
     }
     reach(by, 'l', rest, null, pole, 1 - seat);
-    by.hand_l.quaternion.slerpQuaternions(by.hand_l.userData.q0, wrist, ease(t, 0.68, 0.94));
+    by.hand_l.quaternion.slerpQuaternions(by.hand_l.userData.q0, wrist, ease(t, 0.625, 0.906));
     const axis = slot.ranged ? new V(0, 0, 1).applyQuaternion(fingerFrame) : undefined;
-    hands[1]?.approach(ease(t, 0.58, 0.816), MathUtils.clamp((t - 0.876) / 0.118, 0, 1), axis);
+    const curl = slot.ranged ? (t - 0.881) / 0.115 : (t - 0.837) / 0.13;
+    hands[1]?.approach(ease(t, 0.56, 0.792), MathUtils.clamp(curl, 0, 1), axis);
     by.hand_l.updateMatrixWorld(true);
     return;
   }
@@ -333,6 +337,7 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
     by.spine_01,
     by.spine_02,
     by.spine_03,
+    by.neck_01,
     ...['r', 'l'].flatMap((side, i) => [
       ...['clavicle', 'upperarm', 'lowerarm', 'hand'].map((k) => by[k + '_' + side]),
       ...(hands[i]?.bones || []),
@@ -385,12 +390,13 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
       active = id;
       equip(id);
     }
+    const backTime = slot.heavy ? 1.64 : slot.ranged ? 1.46 : 1.53;
     action = {
       slot,
       drawing,
       origin,
       age: 0,
-      duration: slot.back ? 1.46 : slot.left ? 1.04 : slot.blade || !slot.ranged ? 0.91 : 0.78,
+      duration: slot.back ? backTime : slot.left ? 1.04 : slot.blade || !slot.ranged ? 0.91 : 0.78,
     };
   }
   return {

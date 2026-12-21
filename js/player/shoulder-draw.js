@@ -28,8 +28,28 @@ function segment(points, t) {
   };
 }
 
+// Pull back the drawing shoulder, make room beside the ear and unwind
+// into the catch. Keep the legs on the walking/standing animation.
+export function windUp(by, t, ranged) {
+  const reach = ease(t, 0, 0.32) * (1 - ease(t, 0.385, 0.79));
+  const pull = ease(t, 0.31, 0.5) * (1 - ease(t, 0.5, 0.82));
+  const catchWeight = ease(t, 0.56, 0.81) * (1 - ease(t, 0.81, 1));
+  const yaw = -0.28 * reach + (ranged ? 0.08 : 0.19) * catchWeight;
+  const roll = -0.1 * reach - 0.055 * pull + 0.046 * catchWeight;
+  const lean = 0.1 * reach - 0.06 * pull + 0.075 * catchWeight;
+  for (const [bone, weight] of [
+    [by.spine_01, 0.35],
+    [by.spine_02, 0.4],
+    [by.spine_03, 0.25],
+  ]) {
+    bone.quaternion.multiply(new Q().setFromEuler(new Euler(lean * weight, yaw * weight, roll * weight, 'YXZ')));
+  }
+  by.neck_01?.quaternion.multiply(new Q().setFromEuler(new Euler(0.11 * reach, -0.82 * yaw, -0.09 * reach, 'YXZ')));
+  by.spine_01.updateMatrixWorld(true);
+}
+
 export function shoulderDraw(by, hands, slot, source, t) {
-  const { carrier, gun, grip, roll, ranged } = slot;
+  const { carrier, gun, grip, roll, ranged, heavy } = slot;
   const chest = rot(by.spine_03);
   const dir = (x, y, z) => new V(x, y, z).normalize().applyQuaternion(chest);
   const upper = by.upperarm_r,
@@ -72,24 +92,40 @@ export function shoulderDraw(by, hands, slot, source, t) {
   const caughtUpper = pos(elbow).sub(shoulder).normalize(),
     caughtFore = pos(hand).sub(pos(elbow)).normalize();
   const latchHand = dock.clone().multiply(wrap).multiply(socket);
-  const handAt = 0.36,
-    freeAt = 0.405;
+  const handAt = 0.323,
+    freeAt = 0.366;
   const pick = [handAt, caughtUpper, caughtFore];
   const entry = [
-    [0, dir(-0.36, -0.91, 0.12), dir(-0.04, -0.72, 0.69)],
-    [0.095, dir(-0.51, -0.61, 0.63), dir(-0.11, 0.42, 0.9)],
-    [0.181, dir(-0.54, 0.27, 0.8), dir(0.045, 0.97, -0.23)],
-    [0.263, dir(-0.54, 0.75, 0.42), dir(0.26, -0.25, -0.93)],
+    [0, dir(-0.34, -0.91, 0.12), dir(-0.02, -0.61, 0.79)],
+    [0.089, dir(-0.4, -0.715, 0.57), dir(0.14, 0.54, 0.84)],
+    [0.157, dir(-0.575, 0.015, 0.81), dir(0.24, 0.965, -0.04)],
+    [0.232, ranged ? dir(-0.7, 0.56, 0.43) : dir(-0.5, 0.61, 0.61), dir(0.32, 0.045, -0.95)],
     pick,
   ];
-  const exit = [
-    [freeAt, caughtUpper, caughtFore],
-    [0.51, dir(-0.77, 0.62, -0.13), dir(-0.05, -0.52, -0.85)],
-    [0.64, dir(-0.97, 0.19, -0.1), dir(-0.47, -0.86, 0.12)],
-    [0.77, dir(-0.74, -0.65, 0.15), dir(-0.04, -0.32, 0.95)],
-    [0.88, dir(-0.46, -0.85, 0.18), dir(0.35, 0.055, 0.94)],
-    [1, finalUpper.normalize(), finalFore.normalize()],
-  ];
+  // Each key carries upper arm and forearm directions in chest space.
+  // Long guns pass outside the upper arm muzzle down. The stock settles
+  // first, leaving the last part of the motion for the support fingers.
+  const exit = ranged
+    ? [
+        [freeAt, caughtUpper, caughtFore],
+        [0.464, dir(-0.61, 0.79, 0.06), dir(0.014, -0.045, -0.999)],
+        [0.529, dir(-0.79, 0.55, 0.32), dir(-0.42, -0.259, -0.87)],
+        [0.613, dir(-0.94, 0.232, 0.25), dir(-0.587, -0.799, -0.09)],
+        [0.687, dir(-0.854, -0.135, 0.488), dir(-0.268, -0.68, 0.675)],
+        [0.769, dir(-0.575, -0.74, 0.37), dir(0.2, -0.2, 0.96)],
+        [0.93, finalUpper.normalize(), finalFore.normalize()],
+      ]
+    : [
+        [freeAt, caughtUpper, caughtFore],
+        [0.455, dir(-0.54, 0.82, 0.22), dir(0.1, -0.15, -0.985)],
+        [0.53, dir(-0.65, 0.54, 0.54), dir(-0.14, 0.54, -0.83)],
+        [0.605, dir(-0.66, 0.29, 0.71), dir(0.075, 0.93, -0.36)],
+        [0.68, dir(-0.55, -0.17, 0.82), dir(0.105, 0.96, 0.254)],
+        [0.77, dir(-0.46, -0.55, 0.68), dir(0.44, 0.62, 0.75)],
+        [0.861, dir(-0.46, -0.73, 0.467), dir(0.473, heavy ? 0.35 : 0.18, 0.87)],
+        [1, finalUpper.normalize(), finalFore.normalize()],
+      ];
+  if (ranged) t = Math.min(0.93, t);
   const sample = t < handAt ? segment(entry, t) : segment(exit, Math.max(t, freeAt));
   const arm = sample(1),
     fore = sample(2);
@@ -97,7 +133,7 @@ export function shoulderDraw(by, hands, slot, source, t) {
   const aim = pivot.clone().addScaledVector(fore, b);
   // Bring the thumb around the underside of the stock. Leave the last
   // few centimetres for seating the web of the hand against the grip.
-  const under = ranged ? ease(t, 0.21, 0.293) * (1 - ease(t, 0.293, 0.354)) : 0;
+  const under = ranged ? ease(t, 0.185, 0.263) * (1 - ease(t, 0.263, 0.316)) : 0;
   if (under) aim.addScaledVector(new V(-0.018, -0.049, 0.012).applyQuaternion(dock), under);
   solveLimb(upper, elbow, hand, aim, pivot);
   if (under) fore.copy(pos(hand)).sub(pos(elbow)).normalize();
@@ -115,10 +151,12 @@ export function shoulderDraw(by, hands, slot, source, t) {
       if (t >= entry[i][0]) break;
     }
     const axis = ranged ? new V(0, -1, 0).applyQuaternion(socket.clone().invert()) : undefined;
-    hands[0]?.approach(ease(t, 0.135, 0.287), MathUtils.clamp((t - 0.3) / 0.105, 0, 1), axis);
+    // The rifle grip faces away from the resting palm. Spread that
+    // roll across the reach so the palm starts facing the thigh.
+    if (ranged) desired.premultiply(new Q().setFromAxisAngle(fore, 2.3 * (1 - ease(t, 0, 0.277))));
+    hands[0]?.approach(ease(t, 0.113, 0.251), MathUtils.clamp((t - 0.264) / 0.102, 0, 1), axis);
   } else {
-    const seat = ease(t, 0.75, 1);
-    wrap.setFromAxisAngle(zAxis, twist * (1 - ease(t, 0.49, 0.92)));
+    wrap.setFromAxisAngle(zAxis, twist * (1 - ease(t, 0.47, heavy ? 0.824 : 0.93)));
     let frame;
     if (ranged) {
       // Keep the arm below and outside the stock as it comes around.
@@ -126,21 +164,23 @@ export function shoulderDraw(by, hands, slot, source, t) {
       frame = dock
         .clone()
         .slerp(carry, ease(t, 0.47, 0.79))
-        .slerp(end, seat);
+        .slerp(end, ease(t, 0.73, 0.93));
       const line = new V(0.435, 0.49, 0.85).normalize().applyQuaternion(frame);
-      const free = ease(t, freeAt, 0.53) * (1 - ease(t, 0.8, 0.97));
+      const free = ease(t, freeAt, 0.53) * (1 - ease(t, 0.79, 0.927));
       frame.premultiply(new Q().slerp(new Q().setFromUnitVectors(line, fore), free));
     } else {
-      // Roll a long haft outboard before swinging its head forwards.
-      // Carry its axis perpendicular to the palm, with the butt behind.
+      // Pull up along the rail first. The tip trails behind the high
+      // hand, then clears the shoulder as the elbow drops. A pole stays
+      // tipped back longer to keep the lower shaft clear of the knees.
       const axis = segment(
         [
           [freeAt, zAxis.clone().applyQuaternion(dock)],
-          [0.495, dir(-0.205, -0.97, 0.05)],
-          [0.565, dir(-0.19, -0.59, 0.82)],
-          [0.645, dir(-0.08, 0.11, 0.99)],
-          [0.765, dir(0.12, 0.98, 0.07)],
-          [0.875, dir(0.026, 0.99, 0.1)],
+          [0.455, dir(0.51, -0.83, -0.22)],
+          [0.53, dir(0.15, -0.78, -0.62)],
+          [0.605, dir(-0.085, -0.355, -0.93)],
+          [0.68, dir(-0.16, 0.2, -0.97)],
+          [0.774, dir(-0.14, 0.83, -0.52)],
+          [0.872, slot.pole ? dir(0.19, 0.94, -0.31) : dir(0.03, 0.996, 0.08)],
           [1, zAxis.clone().applyQuaternion(end)],
         ],
         t
@@ -154,7 +194,7 @@ export function shoulderDraw(by, hands, slot, source, t) {
       frame = dock
         .clone()
         .slerp(carry, ease(t, freeAt, 0.49))
-        .slerp(end, ease(t, 0.8, 1));
+        .slerp(end, ease(t, heavy ? 0.715 : 0.802, 1));
     }
     desired = frame.multiply(wrap).multiply(socket);
   }
@@ -164,13 +204,16 @@ export function shoulderDraw(by, hands, slot, source, t) {
   const bend = knuckles.angleTo(fore);
   const limit = 0.18 + 0.31 * ease(t, 0.16, 0.3);
   if (bend > limit) {
-    const weight = (1 - limit / bend) * (1 - ease(t, 0.94, 1)) * (1 - ease(t, 0.28, 0.36) + ease(t, freeAt, 0.51));
+    const weight =
+      (1 - limit / bend) *
+      (1 - ease(t, ranged ? 0.87 : 0.94, ranged ? 0.93 : 1)) *
+      (1 - ease(t, 0.256, handAt) + ease(t, freeAt, 0.51));
     desired.premultiply(new Q().slerp(new Q().setFromUnitVectors(knuckles, fore), weight));
   }
-  orientWrist(elbow, hand, fore, desired, ranged ? ease(t, 0.88, 1) : 0);
+  orientWrist(elbow, hand, fore, desired, ranged ? ease(t, 0.836, 0.93) : slot.pole ? ease(t, 0.827, 1) : 0);
   if (t <= freeAt) return;
   const frame = desired.multiply(socket.invert()).multiply(wrap.clone().invert());
-  if (!ranged) offset.z *= ease(t, 0.54, 0.93);
+  if (!ranged) offset.z *= ease(t, 0.5, heavy ? 0.82 : 0.93);
   const at = pos(hand).sub(offset.applyQuaternion(wrap).applyQuaternion(frame));
   gun.position.copy(carrier.worldToLocal(at));
   gun.quaternion.copy(rot(carrier).invert()).multiply(frame);

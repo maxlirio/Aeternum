@@ -33,7 +33,7 @@ export const SUPPORT = {
   m_caldera_bullpup: [26.5, -46.8, 129.0],
   m_caldera_longbow: [27.4, -45.0, 146.0],
   m_ilmari_arctic: [27.4, -46.0, 149.0],
-  m_tern_sentinel: [31.9, -40.9, 139.0],
+  m_tern_sentinel: [36.0, -40.9, 142.0],
   m_voss_anti_materiel: [27.4, -46.0, 163.0],
   rf_brakk_trench: [37.1, -41.0, 145.0],
   rf_halden_battle: [29.7, -48.0, 146.0],
