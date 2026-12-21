@@ -1,5 +1,5 @@
 import {clearDamage} from './impact-wear.js';
-import {ladderPose,ladderTop,ladderOver} from '../player/moves.js';
+import {fastRopePose,ladderPose,ladderTop,ladderOver} from '../player/moves.js';
 import * as THREE from 'three';
 import {copyRig as clone} from './sparring.js';
 import {groundShadows} from './street-cast.js';
@@ -71,7 +71,7 @@ export class FieldSection{
         const a=await loadAdventurer(null,look,{scene:clone(source.scene),field:shared,ranged:!!ARMS[m.weapon].ranged,
           prepared:!!shared.clips,animations:(shared.clips||source.animations).slice()},m.id);
         const palettes=shareSkeletons(a.object);
-        if(this.disposed || I.assault!==assault || !I.men.includes(m)){
+        if(this.disposed || I.assault!==assault || (!I.men.includes(m) && !I.inbound?.includes(m))){
           this.release({a,palettes});return;
         }
         a.planet={};a.setHeld(m.weapon);
@@ -105,11 +105,11 @@ export class FieldSection{
     if(waiting())throw Error('Missing infantry weapon');
     this.ready=assault.ready=true;
   }
-  update(I,dt,eye){
+  update(I,dt,eye,drawn=I.men){
     this.visible.clear();
     if(!this.ready || this.disposed)return;
     this.group.visible=true;
-    const wanted=eye ? fieldDetail(I.men,eye,this.slots) : new Map(I.men.map(m=>[m.id,0]));
+    const wanted=eye ? fieldDetail(drawn,eye,this.slots) : new Map(drawn.map(m=>[m.id,0]));
     for(const [id,slot] of this.slots)if(!wanted.has(id)){
       this.release(slot);this.slots.delete(id);
     }
@@ -118,7 +118,7 @@ export class FieldSection{
     if(!this.loading.size){
       for(const id of wanted.keys()){
         if(this.slots.has(id)||this.failed.has(id))continue;
-        const m=I.men.find(m=>m.id===id);
+        const m=drawn.find(m=>m.id===id);
         if(!m?.weapon)continue;
         this.equip(m).catch(error=>{
           this.failed.add(id);
@@ -127,7 +127,7 @@ export class FieldSection{
         break;
       }
     }
-    for(const m of I.men){
+    for(const m of drawn){
       const s=this.slots.get(m.id);
       if(!s || !s.a.heldObject()?.userData.ready)continue;
       this.visible.add(m.id);
@@ -149,6 +149,12 @@ export class FieldSection{
         return;
       }
       dt=Math.min(.1,s.elapsed);s.elapsed=0;
+      if(m.rappel){
+        a.update(dt,0,false,{moving:true});
+        a.climb(fastRopePose(m.pos,m.facing,m.rappel),this.toRender);
+        s.wasClimbing=true;s.floor=-10000;
+        return;
+      }
       const ladder=m.walk?.P.path.ladder;
       if(m.hp && m.climb && ladder){
         const pose=m.posture==='mantle'?ladderOver(ladder,m.overEdge).pose:

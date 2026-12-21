@@ -121,7 +121,7 @@ export function deployment({ planet, home, nation, initial, update, previous, ki
       <div class="op-key"><span>Allies</span><span>Enemy</span><span>Neutral</span></div>`:''}`;
     get('.op-roles').innerHTML = ['foot','air'].map(key => z.kinds.find(k => k.key === key)).filter(Boolean)
       .map(k => `<button data-k="${k.key}" class="kind" aria-pressed="${k.key===role}" ${k.ok?'':'disabled'}>
-        ${badges[k.key]}<span><b>${esc(k.name)}</b><small>${esc(k.ok ? k.key==='foot'?'On foot':'In flight' : k.why)}</small></span></button>`).join('');
+        ${badges[k.key]}<span><b>${esc(k.name)}</b><small>${esc(k.ok ? k.key==='foot'?'Dropship · Fast rope':'Bastion · Hangar' : k.why)}</small></span></button>`).join('');
     get('.op-equipment').innerHTML = `<small>${air?'Issued craft':'Loadout'}</small><b>${esc(air?kit.fighter:kit.gear)}</b>`;
     get('[data-a="go"]').disabled = !desc;
     get('[data-a="go"] span').textContent = air ? 'Deploy fighter' : 'Deploy infantry';

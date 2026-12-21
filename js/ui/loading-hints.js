@@ -1,6 +1,7 @@
 // Short enough to read during a warm deployment. The loader never waits
 // for a card or its timer. Brackets indicate the game's default bindings.
 const foot = [
+  ['Insertion','Clear the landing zone','The crew handles your descent. Move away from the ropes when you land so the next pair can get clear.'],
   ['High ground','Take the roof','Aim at the roofline and press [4] to grapple. Release with [Space] as you clear the lip.'],
   ['Concealment','Leave a false trail','Throw smoke with [5] and move sideways. A shooter above the cloud can still see over it.'],
   ['Demolition','Make your own doorway','Face the wall and press [6] to set a charge. You have 2.4 seconds to get around the corner.'],
@@ -11,6 +12,7 @@ const foot = [
   ['Equipment','Keep a second option','Switch weapons with [1], [2] or [3]. Check your close-range slot before heading indoors.']
 ];
 const air = [
+  ['Bastion','Launch from the hangar','Walk to the centre fighter. Press [E] to board and [Space] to launch. Steering unlocks beyond the hangar.'],
   ['Interception','Get on their six','Follow the target through the turn. Hold it in your sights for a lock, then press [F] to fire.'],
   ['Countermeasures','Break the chase','When a missile closes in, drop flares with [G] and turn away from the decoys.'],
   ['Flight control','Hold a hover','Toggle flight assist with [X] to level the wings and hold altitude in a hover.'],

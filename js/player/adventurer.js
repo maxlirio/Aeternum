@@ -10,13 +10,11 @@ import { recoilMotion } from '../game/weapon-feel.js';
 import {soldierMotion} from './soldier-motion.js';
 import { bladePose, dropBlade } from './blade-pose.js';
 import {firearmPose} from './firearm-pose.js';
-import { Climber } from './climber.js';
 import { advanceAction } from '../sim/performance.js';
 import { copyRig } from '../render/sparring.js';
 import { boxingStrikes } from '../render/boxing.js';
 import { poseContact } from './pose-contact.js';
 import { bootContact } from './grounding.js';
-import { feeler } from './handhold.js';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { captureRest, applyClimbPose, solveLimb } from './limbik.js';
@@ -379,7 +377,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     object: root, rig, isPlaceholder: false,
     streetClips: g.animations.filter(clip => /^(idle|walk|box_jab|box_cross|td_fight_a)$/.test(clip.name)),
     // world hooks for the hands: what to probe, and how to get from render space back to the world
-    setWorld(probe, fromRender, toRender) { rig.probe = probe; rig.fromRender = fromRender; if (probe && toRender) Climber.feel = feeler(probe, toRender, fromRender); },      // (toRender: and the climber plans on what's really there)
+    setWorld(probe, fromRender) { rig.probe = probe; rig.fromRender = fromRender; },
     // the ground and the walls, for the takes to stop against (player/contact.js): { floor(x, y, z), solid(x, y, z) } in render space
     setContact(q) { contactQ = q; },
     // on a wall, over a ledge, a stone, a vault: the IK puts every joint (player/limbik.js); the hands are on what you're climbing, so what

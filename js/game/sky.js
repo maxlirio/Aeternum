@@ -1,3 +1,4 @@
+import { launchCraft } from '../sim/airbase.js';
 // Sky battles: a sortie over a town. Raiders come in waves, each worse than the last, from a different quarter; some
 // are fighters that come for you and your wingmen, some are gunships that ignore you and go for the town. Clear a wave
 // and you get a breather (missiles back, a patch on the hull); clear the last and the town's safe. It runs on the air
@@ -24,7 +25,7 @@ export class SkySortie {
   // you're in the air (me: your craft in the war): your wingmen form up on you, and the first wave is on its way
   begin(me) {
     this.me = me; me.missilesMax ??= me.missiles; const f = me.f, l = f.left;
-    this.wing = this.wingModels.map((m, i) => { const s = i ? -1 : 1, c = this.war.spawn(m, 'security', [f.pos[0] + l[0] * 60 * s - f.fwd[0] * 50, f.pos[1] + 10, f.pos[2] + l[2] * 60 * s - f.fwd[2] * 50], f.facing, Math.max(120, Math.hypot(f.vel[0], f.vel[2]))); c.wing = true; return c; });
+    this.wing = this.wingModels.map((m, i) => { const s = i ? -1 : 1, c = this.base ? launchCraft(this.war,this.base,m,s*18,165) : this.war.spawn(m, 'security', [f.pos[0] + l[0] * 60 * s - f.fwd[0] * 50, f.pos[1] + 10, f.pos[2] + l[2] * 60 * s - f.fwd[2] * 50], f.facing, Math.max(120, Math.hypot(f.vel[0], f.vel[2]))); c.wing = true; return c; });
     this.phase = 'lull'; this.next = this.t + 8;
   }
   wave() { return this.waves[Math.min(this.k, this.waves.length - 1)]; }
@@ -34,12 +35,13 @@ export class SkySortie {
     const all = W.fighters.map(m => ({ m, gun: false })).concat(W.gunships.map(m => ({ m, gun: true })));
     all.forEach(({ m, gun }, i) => {
       const side = (i - (all.length - 1) / 2) * 160, x = T[0] + bx * (OUT + (gun ? 900 : 0)) + bz * side, z = T[2] + bz * (OUT + (gun ? 900 : 0)) - bx * side;
-      const c = this.war.spawn(m, 'raider', [x, T[1] + (gun ? 700 : 1100) + i * 50, z], b + Math.PI, 170);
+      const lane=(i-(all.length-1)/2)*23;
+      const c = this.enemyBase ? launchCraft(this.war,this.enemyBase,m,lane,170,-10,3) : this.war.spawn(m, 'raider', [x, T[1] + (gun ? 700 : 1100) + i * 50, z], b + Math.PI, 170);
       c.aim = W.aim; c.groundTarget = T.slice(); c.bomber = gun; c.sortie = true;      // (yours to fight: the great ships leave a sortie's raiders to you, sim/fleetwar.js)
        c.wave = this.k; c.strikeT = -1e9; list.push(c);
     });
     this.cur = list; this.phase = 'fight'; this.waveT = this.t;
-    this.out.push({ type: 'wave', k: this.k, of: this.waves.length, n: list.length, gunships: W.gunships.length, from: b });
+    this.out.push({ type: 'wave', k: this.k, of: this.waves.length, n: list.length, gunships: W.gunships.length, from: this.enemyBase ? this.bearing : b });
   }
   step(dt) {
     this.t += dt;

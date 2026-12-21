@@ -67,12 +67,12 @@ export class FrontBattle {
         const wing=this[side];
         if(wing.length>=3 || !this.take(side))continue;
         const models=side==='ours'?['interceptor','striker','warden']:['needle','shade','striker'];
-        wing.push(launchCraft(this.war,this.bases[side],models[wing.length],-45,150));
+        wing.push(launchCraft(this.war,this.bases[side],models[wing.length],-18,150));
       }
       for (const side of ['ours', 'theirs']) { const sg = side === 'ours' ? -1 : 1, owns = this.sky === side;
         if (this.sky && !owns || this.guns[side].length >= (owns ? 2 : 1) || this.gunT[side] > 0 || !(owns || this.take(side))) continue;
         const w = (Math.random() - 0.5) * 240, tx = F.x - ux * sg * 34 + px * w, tz = F.z - uz * sg * 34 + pz * w;      // (over the other side's forward positions)
-        const c=launchCraft(this.war,this.bases[side],side==='ours'?'gunship0':'gunship1',45,130);
+        const c=launchCraft(this.war,this.bases[side],side==='ours'?'gunship0':'gunship1',18,130);
         c.bomber = true; c.groundTarget = [tx, this.ground(tx, tz), tz]; c.since = this.war.t; c.line = true; this.guns[side].push(c); this.gunT[side] = 40 + Math.random() * 25; this.events.push({ type: 'gunship', side }); }
     }
     if (this.air && !this.sky) for (const side of ['ours', 'theirs']) if (this.air[side] <= 0 && !this.up(side)) { this.sky = side === 'ours' ? 'theirs' : 'ours'; this.events.push({ type: 'sky', winner: this.sky }); break; }

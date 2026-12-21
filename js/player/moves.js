@@ -490,3 +490,24 @@ export function grapplePose(at, facing, anchor, amount) {
     rf:foot(1),lf:foot(-1)
   },anchor);
 }
+
+// A fast rope runs vertically through both palms. Brace the boots on
+// either side, lower the upper hand as the lower hand takes the load.
+export function fastRopePose(at,facing,{anchor,u}){
+  const n=[-Math.sin(facing),0,-Math.cos(facing)],{f,R}=frame(n);
+  const k=seg(u,0,.12)*(1-seg(u,.78,1));
+  const reach=Math.sin(u*Math.PI*7)*.045*k;
+  const pelvis=add(at,[0,BODY.hipHeight-.1*k,0]);
+  const hand=(side,h)=>{
+    const p=add([anchor[0],pelvis[1]+h,anchor[2]],R,side*.029);
+    return limb(p,n,1);
+  };
+  const boot=side=>{
+    const p=add(add(at,R,side*(.11-.07*k)),f,k*(.28+side*.05));
+    p[1]+=BODY.ankle+k*(.22+side*.07)+side*reach;
+    return limb(within(p,hipOf(pelvis,R,side),LEG*.995));
+  };
+  return poseOf('hold',pelvis,n,-.16*k,{
+    rh:hand(1,.75+reach),lh:hand(-1,.53-reach),rf:boot(1),lf:boot(-1)
+  },add(add(pelvis,f,2),[0,-1,0]));
+}

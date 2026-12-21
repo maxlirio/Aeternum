@@ -153,12 +153,13 @@ export class InfantryView {
       this.mode=I.assault;
       this.field=I.assault?new FieldSection(this,I,eye):null;
     }
-    this.field?.update(I,dt,eye);
+    const drawn=I.inbound?.length ? I.men.concat(I.inbound) : I.men;
+    this.field?.update(I,dt,eye,drawn);
     const rig = this.rig;
     let n=0;
     const guns={ours:0,theirs:0};
     const sin=eye && Math.sin(eye.yaw), cos=eye && Math.cos(eye.yaw);
-    for (const M of I.men) {
+    for (const M of drawn) {
       if(this.field?.visible.has(M.id))continue;
       if(n===MAX)break;
       // Instanced rigs have no per-soldier frustum test. Keep nearby

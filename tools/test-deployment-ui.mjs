@@ -52,6 +52,16 @@ try {
   if(process.env.HINT_CAPTURE)await page.screenshot({path:process.env.HINT_CAPTURE});
   await active();
   assert.equal(await guide.count(),0);
+  await page.waitForFunction(()=>ORBIS.airlift.player?.seats.length>1);
+  await page.waitForFunction(()=>ORBIS.airlift.player?.seats[0].rope);
+  assert(await page.evaluate(()=>ORBIS.airlift.player.ramp===1 &&
+    ORBIS.airlift.player.ropes.every(r=>r.length===1)));
+  await page.waitForFunction(()=>!ORBIS.airlift.player && ORBIS.ctrl.grounded);
+  await page.waitForFunction(()=>ORBIS.airlift.flights.some(f=>f.seats[0]?.man===null &&
+    f.seats.every(s=>s.landed) && f.ramp===0));
+  assert(await page.evaluate(()=>ORBIS.airlift.flights.find(f=>!f.seats[0].man)
+    .seats.slice(1).every(s=>s.returned && ORBIS.infantry.men.includes(s.man))));
+  console.log('Infantry touched down, joined the battle and the ramp closed.');
   const first = await identity();
   assert.notEqual(first.owner, first.id);
   assert.notEqual(first.weapon, 'knife');
@@ -83,6 +93,25 @@ try {
   assert.ok(await page.locator(foot).isDisabled());
   await press('Enter');
   await active();
+  await page.waitForFunction(()=>ORBIS.pilot?.phase==='walk' && ORBIS.ctrl.grounded);
+  assert(await page.evaluate(()=>ORBIS.ctrl.mode==='walk' && ORBIS.decks.active.length===2 &&
+    ORBIS.decks.active.every(c=>c.model==='bastion') &&
+    ORBIS.decks.active[0].decks.visible && ORBIS.decks.active[0].station.side==='ours' &&
+    ORBIS.decks.active[1].station.side==='theirs'));
+  await press('e');
+  assert.equal(await page.evaluate(()=>ORBIS.pilot.phase),'walk');
+  await page.keyboard.down('w');
+  await page.waitForFunction(()=>document.querySelector('.prompt')?.textContent.includes('Board '),null,{timeout:12000});
+  await page.keyboard.up('w');
+  await press('e');
+  await page.waitForFunction(()=>ORBIS.pilot.phase==='seated');
+  assert(await page.evaluate(()=>Math.abs(ORBIS.ctrl.pos[1]-ORBIS.pilot.base.y-2.425)<.1));
+  await press('Space');
+  await page.waitForFunction(()=>ORBIS.pilot.phase==='flying');
+  assert(await page.evaluate(()=>{
+    const {base:b}=ORBIS.pilot, p=ORBIS.ctrl.pos;
+    return (p[0]-b.x)*b.ux+(p[2]-b.z)*b.uz>140;
+  }));
   await page.waitForFunction(name => ORBIS.ctrl.mode === 'pilot' &&
     document.querySelector('.hud .place').textContent === name &&
     document.querySelector('.hud .way').textContent.startsWith('Flying '), town);

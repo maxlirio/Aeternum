@@ -51,7 +51,7 @@ export function aimFacade(w, feet, origin, dir, hook) {
     for (const b of w.near(at[0],at[2])) {
       if (seen.has(b)) continue;
       seen.add(b);
-      if (b.type === 'ship' || b.city || !w.townOf(b)?.buildings?.includes(b)) continue;
+      if (b.type === 'ship' ? !hook || !w.climbContact : b.city || !w.townOf(b)?.buildings?.includes(b)) continue;
       const a = w.toB(b,origin[0],origin[2]), end = w.toB(b,origin[0]+dir[0],origin[2]+dir[2]);
       for (const [axis,size,span] of [[0,b.w,b.d],[1,b.d,b.w]]) {
         const d = end[axis]-a[axis];
@@ -78,6 +78,11 @@ export function aimFacade(w, feet, origin, dir, hook) {
           const ground = w.groundAt(x,z,height+.35);
           if (ground.where?.b !== b || ground.where.prop || ground.where.rubble || Math.abs(ground.h-height) > .78) continue;
           const to = [x,ground.h+.035,z], p = [face[0]-.13*nx,height-.08,face[2]-.13*nz];
+          if(w.climbContact){
+            const lip=w.climbContact.edge([face[0],height,face[2]],[-nx,0,-nz]);
+            if(!lip || !w.climbContact.stand(to))continue;
+            p.splice(0,3,...lip);
+          }
           if (dist(hand,p)>limit || !clearBody(w,to)) continue;
           options.push({ b, p, score:tHit+miss, to, from:feet.slice(), lift: .54, length:dist(feet,to) });
         }
@@ -155,6 +160,8 @@ export class FieldTools {
     const next = pullPoint(r,f), n = Math.max(1,Math.ceil(dist(ctrl.pos,next)/.13));
     let ok = floor.where?.b === r.b && !floor.where.rubble && Math.abs(floor.h-y)<.15 && n<30;
     for (let i=1; ok && i<=n; i++) ok = clearBody(this.world,mix(ctrl.pos,next,i/n));
+    const surface=this.world.climbContact;
+    if(ok && surface)ok=surface.clear(ctrl.pos,next,ctrl.facing) && (f<1 || surface.stand(r.to));
     if (!ok || ctrl.stun>0) {
       this.detach(ctrl);
       this.events.tell?.('Line released');

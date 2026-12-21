@@ -32,6 +32,7 @@ export class ShipView {
     const find = k => lib ? [...lib.variants.values()].find(v => v.kind === k) : null;
     const mk = prims => prims.map(pr => {
       const im = new THREE.InstancedMesh(share(pr.geometry), pr.material, MAX);
+      im.userData.climbable=new Uint8Array(MAX);
       im.count = 0; im.visible = false; im.castShadow = true; im.receiveShadow = true;
       if (pr.tinted) im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX * 3), 3);
       this.group.add(im); return { im, tinted: pr.tinted };
@@ -103,13 +104,14 @@ export class ShipView {
       const col = LIVERY[(((s.colour | 0) % LIVERY.length) + LIVERY.length) % LIVERY.length];     // (whatever a ship's record says, drawing it must not stop the game)
       this._c.setRGB(col[0], col[1], col[2]);
       let a = this.anim.get(s.id) ?? (s.rampDown ? 1 : 0);
-      a += Math.max(-dt / 2.5, Math.min(dt / 2.5, (s.rampDown ? 1 : 0) - a)); this.anim.set(s.id, a);
+      a += Math.max(-dt / 2.5, Math.min(dt / 2.5, (s.rampDown ? 1 : 0) - a)); if(s.ramp!=null)a=s.ramp; this.anim.set(s.id, a);
       // a ship that's been hit is drawn from its own dented, scorched copy (render/damage.js); the rest share the instanced hulls
       if (!this.damage?.draw(s.id, this._m, performance.now() / 1000)) {
-        for (const { im, tinted } of hull) { im.setMatrixAt(i, this._m); if (tinted) im.setColorAt(i, this._c); }
+        const parked=s.landed || (s.thrust==null && s.gear!==0);
+        for (const { im, tinted } of hull) { im.userData.climbable[i]=parked?1:0; im.setMatrixAt(i, this._m); if (tinted) im.setColorAt(i, this._c); }
         const q = new THREE.Quaternion().slerp(M.raise, 1 - a), h = M.hinge;
         this._r.copy(this._m).multiply(new THREE.Matrix4().makeTranslation(h.x, h.y, h.z)).multiply(new THREE.Matrix4().makeRotationFromQuaternion(q)).multiply(new THREE.Matrix4().makeTranslation(-h.x, -h.y, -h.z));
-        for (const { im, tinted } of M.ramp) { im.setMatrixAt(ir, this._r); if (tinted) im.setColorAt(ir, this._c); }
+        for (const { im, tinted } of M.ramp) { im.userData.climbable[ir]=parked?1:0; im.setMatrixAt(ir, this._r); if (tinted) im.setColorAt(ir, this._c); }
         n[hk]++; nr[s.model || 'shuttle']++;
       }
       // the gear: down on the ground, or when it's been asked for; up and stowed in the hull otherwise

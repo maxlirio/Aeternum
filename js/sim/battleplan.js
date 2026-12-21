@@ -17,7 +17,7 @@ export class BattlePlan {
   }
   // the objective a side goes for: the nearest to its own line that isn't its own (the centre before the far one)
   targetFor(side) { const sg = side === 'ours' ? 1 : -1, O = this.I.obj.filter(o => o.owner !== side).sort((p, q) => (p.a - q.a) * sg || Math.abs(p.s) - Math.abs(q.s))[0]; return O || null; }
-  alive(side) { let n = 0; for (const M of this.I.men) if (M.hp > 0 && M.side === side && !M.gone) n++; return n; }
+  alive(side) { let n = 0; for (const M of this.I.men) if (M.hp > 0 && M.side === side && !M.gone) n++; return n+(this.I.inbound?.filter(m=>m.side===side && m.hp>0).length||0); }
   say(type, x = {}) { this.events.push({ type, A: this.A, O: this.O, ...x }); }
   turn(side) {
     const O = this.targetFor(side); this.A = side; this.D = other(side); this.O = O; this.turns++;
@@ -37,7 +37,7 @@ export class BattlePlan {
     // the reserves come up in parties, to whoever's short (the attackers a little oftener)
     for (const side of ['ours', 'theirs']) { if ((this.party[side] -= dt) > 0) continue; this.party[side] = side === A ? 16 : 21;
       const have = this.alive(side), want = Math.round(16 * (side === 'theirs' ? I.press?.men || 1 : 1)), n = Math.min(PARTY, want - have, this.res[side]);
-      if (n > 0) { for (let k = 0; k < n; k++) I.spawn(side); this.events.push({ type: 'party', side, n, left: this.res[side] }); } }
+      if (n > 0) { I.party(side,n); this.events.push({ type: 'party', side, n, left: this.res[side] }); } }
     // a side with nothing behind it and hardly anyone standing breaks
     for (const side of ['ours', 'theirs']) if (this.res[side] <= 0 && this.alive(side) <= BREAK_AT) { this.finish(other(side)); return; }
     if (I.obj.every(o => o.owner === 'ours')) { this.finish('ours'); return; } if (I.obj.every(o => o.owner === 'theirs')) { this.finish('theirs'); return; }

@@ -59,12 +59,13 @@ export function stays(W, x, z, h) {
 }
 
 export class Climber {
-  // what's really there at a hold: set by whoever draws the walls (player/handhold.js feeler), null where nothing's drawn (tests in Node):
-  // (hold) → { proud: how far the surface stands out from the wall's plane; ledge: is there a lip to use; dy, lip, d, th, E }
-  static feel = null;
   // (the near hand's hold is round the edge, but it's the edge itself it takes, from this side: gripHold)
   endOf(k, h) { return endAt(k, isHand(k) ? this.gripHold(k, h) : h); }
-  real(h, hand = true) { if (!h || h.felt || h.kind === 'ground' || h.kind === 'top' || h.face.tower || !Climber.feel) return h; const q = Climber.feel(h, hand); if (!q) return h;
+  real(h, hand = true) {
+    const contact=this.world.climbContact;
+    if (!h || h.felt || h.kind === 'ground' || h.face.tower || !contact) return h;
+    const q=contact.feel(h,hand);
+    if (!q) return null;
     return { ...h, felt: q, p: [h.p[0] + h.n[0] * (q.ledge ? 0 : q.proud), h.p[1] + (q.ledge ? q.dy : 0), h.p[2] + h.n[1] * (q.ledge ? 0 : q.proud)] }; }
   // face: the wall; from: [x, y, z] your feet now. Returns null from Climber.grab if nothing's in reach.
   static grab(world, x, y, z, fx, fz, moving = false) {
@@ -110,7 +111,7 @@ export class Climber {
       else { this.ok = false; return; }
     }
     for (const k of LIMBS) {
-      hold[k] = this.real(hold[k], isHand(k)); const stand = this.restEnd(k, start);
+      hold[k] = this.real(hold[k], isHand(k)); if(!hold[k]){this.ok=false;return;} const stand = this.restEnd(k, start);
       this.limb[k] = { k, hold: hold[k], p: stand, from: stand, to: hold[k] ? this.endOf(k, hold[k]) : null, f: 0, dur: 0, free: !hold[k] };
     }
     this.pelvis = start; this.mountFrom = start; this.mountDur = 0.95 + Math.max(0, Math.min(hold.lh.y, hold.rh.y) - (from[1] + 2.0)) * 0.5;
@@ -247,7 +248,7 @@ export class Climber {
     // the best of them as it really is there (a ledge near it, the surface standing out a little): still in reach?
     found.sort((a, b) => a[0] - b[0]);
     let near = null, ns = 0.05;
-    for (let i = 0; i < Math.min(5, found.length); i++) { const h = this.real(found[i][1], hand); if (h === found[i][1]) return { k, hold: h }; const sl = this.solve(this.ends({ [k]: endAt(k, hand ? this.gripHold(k, h) : h) })).slack; if (sl <= (hand ? 0 : 0.004)) return { k, hold: h }; if (sl < ns) { ns = sl; near = h; } }
+    for (let i = 0; i < Math.min(5, found.length); i++) { const h = this.real(found[i][1], hand); if(!h)continue; if (h === found[i][1]) return { k, hold: h }; const sl = this.solve(this.ends({ [k]: endAt(k, hand ? this.gripHold(k, h) : h) })).slack; if (sl <= (hand ? 0 : 0.004)) return { k, hold: h }; if (sl < ns) { ns = sl; near = h; } }
     return near ? { k, hold: near } : null;
   }
   // Up an arete, the chest turns part way to the edge (as a climber's does: the near shoulder back off it, the far one round toward it), not
@@ -454,6 +455,7 @@ export class Climber {
   // give, the body swinging under them; then the feet come in (step(): loose).
   beginLeap(lh, rh, far = false, turnFace = null) {
     lh = this.real(lh); rh = this.real(rh);
+    if(!lh || !rh){this.blocked='no solid handhold';return false;}
     const n0 = this.normal.slice(), R = this.right(), H = this.limb, P = this.pelvis.slice(); if (turnFace) this.normal = [turnFace.n[0], 0, turnFace.n[1]]; else { const x = lh.n[0] + rh.n[0], z = lh.n[1] + rh.n[1], l = Math.hypot(x, z); if (l > 0.3) this.normal = [x / l, 0, z / l]; }
     this.leapFaces = new Set([lh.face, rh.face]);
     const sol = this.solve({ lh: this.endOf('lh', lh), rh: this.endOf('rh', rh), lf: null, rf: null }), n1 = this.normal; this.normal = n0;
@@ -532,6 +534,10 @@ export class Climber {
       let x = c[0] - n[0] * d + n[1] * a, z = c[2] - n[1] * d - n[0] * a, h = W.groundAt(x, z, y + 0.2).h, mv = 1; if (Math.abs(h - y) > 0.8) continue;
       for (let i = 0; i < 20 && mv > 0.005; i++) { const r = W.resolve(x, z, h + 0.02); mv = Math.hypot(r[0] - x, r[1] - z); x = r[0]; z = r[1]; }
       const h2 = W.groundAt(x, z, y + 0.2).h, q = Math.abs(d - 0.75) + Math.abs(a) + Math.abs(-(x - c[0]) * n[0] - (z - c[2]) * n[1] - d) + mv * 8; if (Math.abs(h2 - h) < 0.1 && q < sb && stays(W, x, z, h2) < 0.5) { sb = q; stand = [x, y, z]; g = h2; } }
+    if(W.climbContact && !this.face.tower && (!stand || !W.climbContact.stand([stand[0],g,stand[2]]))){
+      this.blocked='nothing to stand on up there';
+      return false;
+    }
     if (!stand) { stand = [c[0] - n[0] * 0.75, y, c[2] - n[1] * 0.75]; g = W.groundAt(stand[0], stand[2], y + 0.2).h; }
     if (Math.abs(g - y) > 0.8 || W.ceilingAt(stand[0], stand[2], g) < g + 1.9 || W.solidAt(stand[0], g + 1.2, stand[2], 0.25)) { this.blocked = 'nothing to stand on up there'; return false; }
     const lead = this.limb.rf.p[1] >= this.limb.lf.p[1] ? 'rf' : 'lf', trail = lead === 'rf' ? 'lf' : 'rf', R = this.right(), s = lead === 'lf' ? -1 : 1;

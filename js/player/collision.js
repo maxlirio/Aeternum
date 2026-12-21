@@ -184,7 +184,7 @@ export class CollisionWorld {
         const hx = ol[0] + dl[0] * t0, hz = ol[2] + dl[2] * t0, arris = Math.min(Math.hypot(hx, hz), Math.hypot(hx - b.w, hz), Math.hypot(hx, hz - b.d), Math.hypot(hx - b.w, hz - b.d)) < 0.5;      // (by the building's corner: an edge a hand can take)
         if (w[8] && throughCut(w,hx,hz,ol[1]+dl[1]*t0)) continue;
         best = { t: t0, p: [o[0] + d[0] * t0, o[1] + d[1] * t0, o[2] + d[2] * t0], n: [nx, nl[1], nz], b, form: false, arris }; } }
-    return best;
+    return best && this.climbContact ? this.climbContact.refine(o,d,far,best) : best;
   }
   // a town's buildings rebuilt from their plans (it's been burnt since: sim/planetwar.js)
   forget(s) { for (const b of s.buildings || []) this.cols.delete(b.key); }

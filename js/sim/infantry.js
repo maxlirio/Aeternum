@@ -56,7 +56,7 @@ export class Infantry {
   muster(plan=null){return muster(this,plan);}
   setup(F) {
     this.assault=null;
-    this.plan = null; this.orders = null; this.F = F; this.men = []; this.shots = []; this.stabs = []; this.nades = []; this.drops = []; this.barks = []; this.int = 0; this.phase = 'build'; this.phT = 0;
+    this.plan = null; this.orders = null; this.F = F; this.inbound=[]; this.men = []; this.shots = []; this.stabs = []; this.nades = []; this.drops = []; this.barks = []; this.int = 0; this.phase = 'build'; this.phT = 0;
     const ux = Math.sin(F.dir), uz = Math.cos(F.dir), px = -uz, pz = ux, r = rnd(Math.round(F.x * 7 + F.z * 13));
     const at = (a, s) => { const x = F.x + ux * a + px * s, z = F.z + uz * a + pz * s; return [x, this.ground(x, z), z]; };
     this.at = at; this.dir = F.dir; this.u = [ux, uz]; this.v = [px, pz];
@@ -108,7 +108,12 @@ export class Infantry {
     this.armor?.setup();
     this.events.push({ type: 'line', F });
   }
-  end() { this.assault=null; this.plan = null; this.orders = null; this.F = null; this.men = []; this.shots = []; this.nades = []; this.drops = []; this.barks = []; this.armor?.end(); }
+  end() { this.assault=null; this.plan = null; this.orders = null; this.F = null; this.inbound=[]; this.men = []; this.shots = []; this.nades = []; this.drops = []; this.barks = []; this.armor?.end(); }
+  party(side,n) {
+    const group=[];
+    for(let i=0;i<n;i++)group.push(this.spawn(side));
+    this.hooks.arrival?.(group);
+  }
   spawn(side) {
     // up from the rally point to near one of the objectives (the first of them straight into their own line)
     const [a0] = this.rally[side], O = this.obj[Math.floor(Math.random() * 3)], s = O.s + (Math.random() - 0.5) * 140, first = !this.plan && this.n < PER_SIDE * (1 + this.press.men), a = first ? (side === 'ours' ? -1 : 1) * (LINE + 3 + Math.random() * 5) : a0 + (Math.random() - 0.5) * 30, p = this.at(...(this.clear ? this.clear(a, s, 1) : [a, s]));
@@ -144,7 +149,7 @@ export class Infantry {
       else if (you?.alive && this.near(you.pos, S.M.pos) < 2.1) this.hooks.hitPlayer?.(40, `a ${this.F.b.name} bayonet`, S.M.pos); }
     this.stabs = this.stabs.filter(S => !S.done && S.M.hp > 0);
     // reinforcements: each side keeps its strength up (theirs as the director allows), the side holding more of the line a little stronger
-    if (!this.plan && (this.reinf -= dt) <= 0) { this.reinf = 7; for (const side of ['ours', 'theirs']) { const held = this.obj.filter(o => o.owner === side).length, cap = side === foeOfYou ? this.cap() : 1, want = Math.round((PER_SIDE * (side === 'theirs' ? this.press.men : 1) + held) * cap), have = alive.filter(m => m.side === side).length; for (let k = have; k < Math.min(want, have + 4); k++) this.spawn(side); } }
+    if (!this.plan && (this.reinf -= dt) <= 0) { this.reinf = 7; for (const side of ['ours', 'theirs']) { const held = this.obj.filter(o => o.owner === side).length, cap = side === foeOfYou ? this.cap() : 1, want = Math.round((PER_SIDE * (side === 'theirs' ? this.press.men : 1) + held) * cap), have = alive.filter(m => m.side === side).length+this.inbound.filter(m=>m.side===side).length; if(have<want)this.party(side,Math.min(want-have,4)); } }
     for (const M of this.men) {
       if (M.hp <= 0) { M.dead += dt; continue; }
       M.sup = Math.max(0, M.sup - dt * 0.18); M.flinch = Math.max(0, M.flinch - dt); M.threat = Math.max(0, M.threat - dt); M.support = Math.max(0, M.support - dt); M.nadeCd -= dt; M.barkCd -= dt; M.stabCd = (M.stabCd || 0) - dt;

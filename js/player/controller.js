@@ -9,7 +9,7 @@
 //   ladder   — E at a ladder; W/S to climb, Space to let go; the top steps you onto the roof
 //   seat     — sitting or lying at a furniture anchor; any move key gets you up
 //   wall     — on a building's facade, hand over hand (player/climber.js)
-// Every surface comes from the collision world's logical data, never from meshes.
+// The world proposes routes. Live climbs verify the lip and body clearance against the visible triangles.
 import { underfoot } from '../gen/underfoot.js';
 import { riverAt } from '../gen/rivers.js';
 import { Climber, BODY } from './climber.js';
@@ -38,9 +38,12 @@ export class Controller {
   // Grab a ladder (gen/climb.js record). From below or from the roof.
   grabLadder(l) {
     const fromTop = this.pos[1] > l.foot[1] + 1.5;
+    const start=[l.head[0],Math.max(l.foot[1],this.pos[1]),l.head[2]];
+    const surface=this.world.climbContact;
+    if (!fromTop && surface && !surface.clear(this.pos,start,l.facing)) return false;
     this.ladT = 0; this.ladFrom = this.pos.slice(); this.ladDir = 0; this.mode = 'ladder'; this.ladder = l; this.vel = [0, 0, 0]; this.facing = l.facing;
     this.ladOver = fromTop ? { t: 0, dur: 1.9, dir: -1, off: [this.pos[0] - l.roof[0], 0, this.pos[2] - l.roof[2]] } : null; if (fromTop) { this.ladT = 9; return; }      // (from the roof: backwards through between the rails, onto the top rungs)
-    this.pos = [l.head[0], Math.max(l.foot[1], this.pos[1]), l.head[2]];
+    this.pos = start;
   }
   // Sit or lie at a spot (world position, facing); getting up returns you to `standAt`.
   seatAt(pos, facing, pose, standAt) { this.mode = 'seat'; this.seat = { pose, standAt: standAt.slice() }; this.pos = pos.slice(); this.facing = facing; this.vel = [0, 0, 0]; }
@@ -57,10 +60,32 @@ export class Controller {
   }
   knock(vx, vz, up, stun) { if (this.mode !== 'walk') return; this.vel = [vx, up, vz]; this.grounded = false; this.pos[1] += 0.05; this.stun = stun; }
   // up onto `to` over the edge at E (on its lip, level with its top); n out of the face toward you (worked out if not given)
-  mantleTo(to, dur, E = null, n = null) {
+  mantleTo(to, dur, E = null, n = null, hull = false) {
     if (!n) { const dx = this.pos[0] - to[0], dz = this.pos[2] - to[2], l = Math.hypot(dx, dz) || 1; n = [dx / l, 0, dz / l]; }
     if (!E) E = this.edgeToward(to, n);
-    this.mode = 'mantle'; this.mantle = { from: this.pos.slice(), to, E, n, t: 0, dur, lead: Math.random() < 0.5 ? 'lf' : 'rf', key: (this._mk = (this._mk || 0) + 1) }; this.vel = [0, 0, 0];
+    const contact=this.world.climbContact;
+    let built=false;
+    if(contact){
+      const w=this.world,where=w.groundAt(to[0],to[2],to[1]+.05).where;
+      built=!!(hull || where?.b || where?.city || where?.deck);
+      E=contact.edge(E,n,built);
+      if(!E || (built && !contact.stand(to)))return false;
+    }
+    this.mode = 'mantle'; this.mantle = { built, hull, from: this.pos.slice(), to, E, n, t: 0, dur, lead: Math.random() < 0.5 ? 'lf' : 'rf', key: (this._mk = (this._mk || 0) + 1) }; this.vel = [0, 0, 0];
+    return true;
+  }
+  catchLedge(reach,speedFactor,falling=false){
+    const w=this.world, [x,y,z]=this.pos;
+    const n=[-Math.sin(this.facing),0,-Math.cos(this.facing)];
+    const attempt=ledge=>{
+      if(!ledge)return false;
+      const height=ledge.top-y;
+      const time=falling ? .3+.3*Math.max(0,height):.34+.26*height;
+      return this.mantleTo([ledge.x,ledge.top,ledge.z],time/speedFactor,ledge.E,n,ledge.hull);
+    };
+    if(attempt(w.ledgeAhead(x,y,z,this.facing,reach)))return true;
+    if(!w.climbContact || ![...w.near(x,z)].some(b=>b.type==='ship'))return false;
+    return attempt(w.climbContact.hullAhead(w,this.pos,this.facing,reach));
   }
   // a parapet (or any low wall) stands between you and where you're going: it's that you go over, hands and a foot on its top, and down behind it
   overWall(m) {
@@ -78,7 +103,14 @@ export class Controller {
   // a vault: over what's ahead (its near edge at E, its top at `top`) to `to` on the far side, keeping your way and most of your speed
   vaultTo(to, E, top, n, speed, depth = 0.6) {
     const dist = Math.hypot(to[0] - this.pos[0], to[2] - this.pos[2]), sp = Math.max(4.2, speed), dur = Math.max(0.42, Math.min(0.75, dist / sp + 0.12 * Math.max(0, top - this.pos[1] - 0.6)));
+    if(this.world.climbContact){
+      const w=this.world, surface=w.groundAt(E[0]-n[0]*.12,E[2]-n[2]*.12,top+.15).where;
+      E=w.climbContact.edge(E,n,!!(surface?.b || surface?.city || surface?.deck));
+      if(!E)return false;
+      top=E[1];
+    }
     this.mode = 'vault'; this.vault = { from: this.pos.slice(), to, E, top, n, depth, t: 0, dur, sp, lead: Math.random() < 0.5 ? 'lf' : 'rf', key: (this._mk = (this._mk || 0) + 1) }; this.vel = [0, 0, 0];
+    return true;
   }
   // the moves the body makes over things, as IK targets (player/moves.js), or null
   get movePose() { return this.mode === 'mantle' ? this._mp : this.mode === 'vault' ? this._vp : this.mode === 'ladder' ? this.ladOver ? this._lp || ladderOver(this.ladder, this.ladOver.dir > 0 ? 0 : 1).pose : ladderPose(this.ladder, this.pos[1], Math.min(1, this.ladT / 0.45), this.ladFrom, this.ladDir) : null; }
@@ -87,6 +119,35 @@ export class Controller {
   // (landed, jumped: what happened over the frame's steps; the game clears them once it's read them, frame())
   frame() { this.landed = 0; this.jumped = false; this.vaulted = false; this.slid = false; }
   step(dt, input, speedFactor = 1) {
+    const probe=this.world.climbContact;
+    if(!probe || !['wall','mantle','vault','ladder'].includes(this.mode)){
+      this.climbSafe=null;
+      return this.advance(dt,input,speedFactor);
+    }
+    // Test the animated body, not a standing cylinder at the planted foot.
+    // Retain the last clear position so even a moving door can interrupt us.
+    const pose=()=>this.mode==='wall'?this.wall.pose():this.movePose;
+    const before=this.pos.slice(), f=this.facing;
+    const a=probe.body(before,f,pose());
+    if(!this.climbSafe)this.climbSafe=before;
+    const pull=this.mode==='mantle' && this.mantle.built ? this.mantle : null;
+    this.advance(dt,input,speedFactor);
+    // Check again at transfer. Shelling can remove the floor while we climb.
+    const supported=!pull || this.mode==='mantle' ||
+      (probe.stand(pull.to) && (!pull.hull || probe.hullFloor(pull.to)!=null));
+    const b=probe.body(this.pos,this.facing,pose());
+    if(supported && probe.sweep(a,b)){
+      if(probe.clear(this.pos,this.pos,this.facing))this.climbSafe=this.pos.slice();
+      return;
+    }
+    this.pos=this.climbSafe;
+    this.climbSafe=null;
+    this.mode='walk';this.climbing=false;
+    this.wall=this.ladder=this.ladOver=this._lp=this._mp=this._vp=null;
+    this.vel=[0,0,0];this.speed=0;this.grounded=false;
+    this.where=null;this.jumpBuf=0;this.hullSupport=false;this.jumpedOff=true;
+  }
+  advance(dt, input, speedFactor) {
     this.climbing = false;
     if (this.stun > 0) { this.stun -= dt; input = { ...input, fwd: 0, right: 0, run: false, jump: false }; }      // knocked over: no say in the matter
     if (this.mode === 'wall') return this.stepWall(dt, input);
@@ -141,10 +202,9 @@ export class Controller {
       // into something low with a far side, at a run: over it
       const fwd = ml > 0.01 && (this.vel[0] * Math.sin(this.facing) + this.vel[2] * Math.cos(this.facing)) > 1.2;
       const V = fwd && cur > 2.4 && w.vaultAhead?.(x, y, z, this.facing);
-      if (V) { this.vaultTo(V.to, V.E, V.top, V.n, cur, V.depth); this.vaulted = true; return; }
+      if (V && this.vaultTo(V.to, V.E, V.top, V.n, cur, V.depth)) { this.vaulted = true; return; }
       // walking into something you could pull yourself onto: climb it instead of jumping
-      const ledge = ml > 0.01 && w.ledgeAhead(x, y, z, this.facing);
-      if (ledge) { const n = [-Math.sin(this.facing), 0, -Math.cos(this.facing)]; this.mantleTo([ledge.x, ledge.top, ledge.z], (0.34 + 0.26 * (ledge.top - y)) / speedFactor, null, n); return; }
+      if(ml>.01 && this.catchLedge(2.2,speedFactor))return;
       // a wall too high for that: start climbing it; a stone too tall for it: up its side
       if (ml > 0.01 && this.grabWall()) return;
       if (ml > 0.01 && this.grabRock()) return;
@@ -154,8 +214,7 @@ export class Controller {
     }
     // in the air, Space held, going at an edge you've jumped up to: catch it and pull yourself up
     if (!this.grounded && !this.swimming && input.jumpHeld && ml > 0.01 && this.vel[1] < 2.2 && this.offT > 0.12) {
-      const ledge = w.ledgeAhead(x, y, z, this.facing, 1.9);
-      if (ledge && ledge.top - y > 0.3) { const n = [-Math.sin(this.facing), 0, -Math.cos(this.facing)]; this.mantleTo([ledge.x, ledge.top, ledge.z], (0.3 + 0.3 * Math.max(0, ledge.top - y)) / speedFactor, null, n); return; }
+      if(this.catchLedge(1.9,speedFactor,true))return;
     }
     if (this.spin) {
       // in a spin ring (gen/rings.js): what holds you down is the floor turning under you. It pulls less the higher you are (nearer the axle),
@@ -202,6 +261,11 @@ export class Controller {
     const ceil = w.ceilingAt(x, z, this.pos[1]), hh = this.slide ? 1.0 : 1.8;
     if (y + hh > ceil && this.vel[1] > 0) { y = ceil - hh; this.vel[1] = 0; }
     const g = w.groundAt(x, z, Math.max(y, this.pos[1]));
+    if(this.hullSupport){
+      const floor=w.climbContact?.hullFloor([x,y,z]);
+      if(floor==null || this.vel[1]>0 || floor<g.h-.1)this.hullSupport=false;
+      else {g.h=floor;g.where={deck:true,roof:true};}
+    }
     if (!this.grounded && input.jump && this.vel[1] > -16 && (this.grabWall(true) || this.grabForm())) return;      // in the air, at a wall: catch it
     // deep water holds you up: you swim at the surface, and a fall into it is only a splash
     const wy = !g.where && w.planet ? this.waterAt(x, z, g.h) : null;
@@ -265,7 +329,7 @@ export class Controller {
     const f = Math.min(1, m.t / m.dur), P = mantlePose(m, f);
     this._mp = P.pose; this.pos = P.feet; this.facing = Math.atan2(-m.n[0], -m.n[2]);
     this.climbing = true; this.speed = 0; this.grounded = true;
-    if (f >= 1) { this.mode = 'walk'; this._mp = null; this.pos = m.to.slice(); this.vel = [0, 0, 0]; const g = this.world.groundAt(m.to[0], m.to[2], m.to[1]); this.where = g.where; this.onRock = g.rock || null; }
+    if (f >= 1) { this.mode = 'walk'; this._mp = null; this.hullSupport=m.hull; this.pos = m.to.slice(); this.vel = [0, 0, 0]; const g = this.world.groundAt(m.to[0], m.to[2], m.to[1]); this.where = g.where; this.onRock = g.rock || null; }
   }
   stepVault(dt) {
     const v = this.vault; v.t += dt;
