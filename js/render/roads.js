@@ -1,3 +1,4 @@
+import { registerRoad } from '../world/road-deck.js';
 // The roads between towns, drawn as you come near them: asphalt draped over the graded ground, a
 // broken centre line, and bridges where they cross a river. Taken down once they're well behind you.
 import * as THREE from 'three';
@@ -55,6 +56,7 @@ export class RoadView {
     for (const i of [0, P.length - 1]) { const cx = P[i][0] - ox, cz = P[i][1] - oz, rad = hw + 1, y = profile[6*P.length+(i===0?0:1)], N = 16;
       for (let k = 0; k < N; k++) { const a0 = k / N * Math.PI * 2, a1 = (k + 1) / N * Math.PI * 2, A = [cx, y, cz], B = [cx + Math.cos(a1) * rad, y, cz + Math.sin(a1) * rad], C = [cx + Math.cos(a0) * rad, y, cz + Math.sin(a0) * rad]; mb.quad(M.asphalt, [A, B, C, A], [0, 1, 0], [A, B, C, A].map(p => [p[0], -p[2]]), [1, 1, 1]); } }
     const G = new THREE.Group(); G.name = 'road'; G.position.set(ox, 0, oz); G.add(...mb.build({ castShadow: false }));
+    for(const mesh of G.children)if(mesh.material===M.asphalt)registerRoad(this.planet,mesh.geometry,ox,oz);
     if (r.bridges.length) { const B = bridgesOn(this.planet, [r]); B.position.x -= ox; B.position.z -= oz; G.add(B); }
     this.group.add(G); this.shown.set(r, G);
   }

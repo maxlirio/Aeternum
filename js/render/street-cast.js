@@ -295,7 +295,7 @@ export class StreetCast {
         continue;
       }
       if ((agent.uniform && !agent.deckRole && !agent.badge) || (!agent.task && (agent.pose === 'lie' || agent.pose === 'sit' || (agent.bKey && !agent.badge)))) continue;
-      if (agent.dialogue || agent.duel || distance < (existing ? 17 : 13)) candidates.push([agent.dialogue ? -120 : agent.duel ? -100 : distance - (existing ? 2 : 0), agent]);
+      if (agent.dialogue || agent.duel || distance < (existing ? 17 : 13)) candidates.push([agent.dialogue ? -120 : agent.duel ? -100 : distance - (existing ? 2 : 0) - (agent.driver ? 3 : 0), agent]);
     }
     const chosen = candidates.sort((left, right) => left[0] - right[0]).slice(0, 6);
     // A death must not evict the living or lose its own slot to a bystander.

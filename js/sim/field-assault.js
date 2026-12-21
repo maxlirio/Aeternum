@@ -35,12 +35,16 @@ export function muster(I,plan=null){
     }));
     for(const [j,id] of list.entries()){
       const m=I.spawn(side),lane=((j*7+3*squad)%15-6)*2.15;
-      const w=ARMS[id],localA=-sign*(squad===0?17:squad===1?24:12);
+      const w=ARMS[id];
+      // Campaign squads form up behind their own line and move into the
+      // capture radius during preparation. Keep the short range drill separate.
+      const localA=-sign*(plan ? (squad===1?56:43) : (squad===0?17:squad===1?24:12));
       const origin=I.at(...I.clear(O.a+localA,O.s+lane,.6));
-      let start=origin;
+      let start=plan ? m.pos : origin;
       for(let i=0;i<64;i++){
         const [a,s]=I.local(origin),d=.32*i;
         const x=a+d*Math.cos(i*2.4),y=s+d*Math.sin(i*2.4),p=I.at(x,y);
+        if(plan && ((O.a-x)*sign<28 || I.obj.some(o=>I.near(o.pos,p)<27)))continue;
         if(!I.built(x,y,.48)&&!I.push(p[0],p[2],p[1])&&I.men.every(n=>n===m||I.near(n.pos,p)>1.24)){start=p;break;}
       }
       const slot=slots.filter(q=>!reserved.some(p=>I.near(q.pos,p)<1.3))
@@ -161,10 +165,21 @@ function damage(I,m,e,dmg,blast=false,trace=null){
   I.assault.log.push({t:I.assault.elapsed,from:m.id,to:e.id,id:m.weapon,down:!e.hp});
 }
 const chest=e=>plus(e.pos,e.duck>.55?.78:1.24);
+// Only the distant target search can reuse a sample. Check smoke and
+// cover on every decision, and do a fresh collision trace for every shot.
+const sightings=new WeakMap();
+const moved=(p,x,y,z)=>Math.abs(p[0]-x)+Math.abs(p[1]-y)+Math.abs(p[2]-z)>.32;
 const visible=(I,m,e)=>{
   if(!I.sees(m.pos,e.pos,m,e))return false;
-  const ray=plus(m.pos,1.42);
-  return I.blockAt(ray,chest(e))===null;
+  const a=m.pos,b=e.pos;
+  if ((a[0]-b[0])**2+(a[2]-b[2])**2<36) return I.blockAt(plus(a,1.42),chest(e))===null;
+  const now=I.assault.elapsed, low=e.duck>.55;
+  const old=sightings.get(m);
+  if (old && old.target===e && now<old.until && old.low===low &&
+      !moved(a,old.x,old.y,old.z) && !moved(b,old.u,old.v,old.w)) return old.clear;
+  const clear=I.blockAt(plus(a,1.42),chest(e),true)===null;
+  sightings.set(m,{target:e,until:now+.085,low,clear,x:a[0],y:a[1],z:a[2],u:b[0],v:b[1],w:b[2]});
+  return clear;
 };
 function clearLane(I,m,e,allies){
   const a=m.pos,b=e.pos,dx=b[0]-a[0],dz=b[2]-a[2],len=dx*dx+dz*dz||1;
@@ -406,6 +421,7 @@ function act(I,m,dt,all){
 
 export function advanceAssault(I,dt,alive,you){
   const A=I.assault;
+  if(A.log.length>512)A.log.splice(0,128);
   A.elapsed+=dt;
   streetOrders(I,alive);
   const player=A.player??={id:'player',player:true,sup:0,firedT:-10};

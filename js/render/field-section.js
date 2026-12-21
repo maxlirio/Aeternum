@@ -75,7 +75,18 @@ export class FieldSection{
           this.release({a,palettes});return;
         }
         a.planet={};a.setHeld(m.weapon);
-        a.object.traverse(node=>{if(node.isMesh)node.frustumCulled=true;});
+        a.object.traverse(node=>{
+          if(!node.isMesh)return;
+          node.frustumCulled=true;
+          if(node.isSkinnedMesh){
+            // Reuse bind pose bounds across the squad. Allow space for
+            // outstretched arms, a prone pose and the landing animation.
+            const geo=node.geometry;
+            if(!geo.boundingSphere)geo.computeBoundingSphere();
+            node.boundingSphere=geo.boundingSphere.clone();
+            node.boundingSphere.radius+=1.8;
+          }
+        });
         a.object.visible=false;
         this.group.add(a.object);
         const feet=['foot_l','foot_r','pelvis'].map(name=>a.object.getObjectByName(name)).filter(Boolean);
@@ -131,7 +142,7 @@ export class FieldSection{
       a.object.position.set(...this.toRender(...draw.pos));
       a.object.rotation.set(0,draw.facing,0);
       s.elapsed+=dt;
-      const cadence=distance>20 ? 1/18 : distance>12 ? 1/30 : 0;
+      const cadence=distance>20 ? 1/18 : distance>12 ? 1/24 : distance>8 ? 1/32 : 0;
       if(!first && !m.climb && !s.wasClimbing && !m.pending && Boolean(s.dead)===!m.hp &&
         m.hitTime<=s.hit && m.firedT<=s.fired && m.stab<=s.stab && (s.elapsed<cadence || (s.dead && m.dead>2.5))){
         a.object.position.y+=s.restLift||0;

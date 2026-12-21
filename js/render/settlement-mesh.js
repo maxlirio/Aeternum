@@ -1,3 +1,4 @@
+import { registerRoad } from '../world/road-deck.js';
 import { avenues } from './avenues.js';
 // Assembles a whole settlement's geometry: streets, sidewalks, pads, every building
 // (shell + interior + furniture), streetlights and door leaves. Static geometry is
@@ -26,7 +27,8 @@ import { PLINTH } from '../core/units.js';
 const cutJobs = new MeshJobs(new URL('./form-worker.js',import.meta.url));
 const cutPlan = (plan,F) => ({...plan, fracture:F, props:plan.props.filter(p=>!F.lostProp(p))});
 export { PLINTH };
-const CELL = 128, SIDEWALK = 2.5;
+import { SIDEWALK, asphaltHeight, PAVER_HEIGHT } from '../gen/pavement.js';
+const CELL = 128;
 
 function addPennants(group, poles, town) {
   const canvas = document.createElement('canvas');
@@ -119,7 +121,7 @@ export function buildStreets(planet, s, routes = null) {
     const lo=basis ? 0 : Math.min(...[r.a,r.b].map(p=>p[alongU?0:1]));
     const hi=basis ? basis.length : Math.max(...[r.a,r.b].map(p=>p[alongU?0:1]));
     const c=basis ? 0 : r.a[alongU?1:0];
-    const yy = y + 0.03 + (r.arterial ? 0.004 : 0);
+    const yy = y + asphaltHeight(r);
     // Use road metres along/across, even for skew streets. The unused
     // lighting channel carries the half width so wear follows each lane.
     const x0=alongU?lo-hw:c-hw, x1=alongU?hi+hw:c+hw;
@@ -132,7 +134,7 @@ export function buildStreets(planet, s, routes = null) {
     const s0 = lo + perp(nLo), s1 = hi - perp(nHi);
     for (const side of [-1, 1]) {
       const e0 = c + side * hw, e1 = c + side * (hw + SIDEWALK);
-      if (alongU) flat(M.pavers, s0, Math.min(e0, e1), s1, Math.max(e0, e1), y + 0.05); else flat(M.pavers, Math.min(e0, e1), s0, Math.max(e0, e1), s1, y + 0.05);
+      if (alongU) flat(M.pavers, s0, Math.min(e0, e1), s1, Math.max(e0, e1), y + PAVER_HEIGHT); else flat(M.pavers, Math.min(e0, e1), s0, Math.max(e0, e1), s1, y + PAVER_HEIGHT);
       const edge = (material, start, stop, inset, width, lift, tint) => {
         const outer = e0 + side * inset, inner = outer - side * width;
         const low = Math.min(outer, inner), high = Math.max(outer, inner);
@@ -170,7 +172,7 @@ export function buildStreets(planet, s, routes = null) {
     if (!hu || !hv) continue;
     for (const su of [-1, 1]) for (const sv of [-1, 1]) {
       const u0 = node.u + su * hu, u1 = node.u + su * (hu + SIDEWALK), v0 = node.v + sv * hv, v1 = node.v + sv * (hv + SIDEWALK);
-      flat(M.pavers, Math.min(u0, u1), Math.min(v0, v1), Math.max(u0, u1), Math.max(v0, v1), y + 0.05);
+      flat(M.pavers, Math.min(u0, u1), Math.min(v0, v1), Math.max(u0, u1), Math.max(v0, v1), y + PAVER_HEIGHT);
     }
   }
   // Lights at the junctions: a stop line and a crossing painted on every road coming in, and on its right a pole, an arm over the lane, a head with three lamps (lit by the game: main.js)
@@ -231,7 +233,10 @@ export function buildStreets(planet, s, routes = null) {
     for (const [a, b2, c2, d2] of [[x0 + 1, z0 + 1, x1 - 1, z0 + 1.3], [x0 + 1, z1 - 1.3, x1 - 1, z1 - 1], [x0 + 1, z0 + 1, x0 + 1.3, z1 - 1], [x1 - 1.3, z0 + 1, x1 - 1, z1 - 1], [cx - 3, cz - 0.2, cx + 3, cz + 0.2], [cx - 0.2, cz - 3, cx + 0.2, cz + 3]])
       flat(M.marking, a, b2, c2, d2, y + 0.125, [0.95, 0.75, 0.2]);
   }
-  return gb.build({ castShadow: false });
+  const streets=gb.build({castShadow:false});
+  for(const mesh of streets)if(mesh.material===M.asphalt || mesh.material===M.pavers)
+    registerRoad(planet,mesh.geometry,s.cx,s.cz);
+  return streets;
 }
 
 // Each building as a plain block in its own colours: a town from a long way off, standing in until the real one's built.

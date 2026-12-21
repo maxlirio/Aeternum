@@ -125,7 +125,10 @@ export class AirWar {
     }
     let want;     // where the nose should point (a unit vector)
     const alt = f.altitude(), vs = f.vel[1];
-    if (c.target) {
+    if (c.departing>0) {
+      c.departing-=dt;
+      want=norm([c.base.ux,.12,c.base.uz]);
+    } else if (c.target) {
       const tp = c.target.f.pos, tv = c.target.f.vel, d = sub(tp, f.pos), r = len(d);
       const tof = r / (GUN_V + Math.max(0, dot(f.vel, norm(d))));
       want = norm(sub(add(tp, tv, tof), add(f.pos, f.vel, tof * 0.15)));

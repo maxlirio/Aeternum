@@ -27,7 +27,7 @@ export class InfantryView {
     this.rig = buildRig({ suit: white, pad: white, skin: white, hair: white, accent: white });
     this.meshes = this.rig.parts.map(({ mesh, kind }) => { const im = new THREE.InstancedMesh(mesh.geometry, white, MAX); im.count = 0; im.castShadow = true; im.frustumCulled = false; im.userData.kind = kind; this.group.add(im); return im; });
     // each side's rifle: one of the makes (gen/weapons.js), by the nation that issues it; the old pattern carbine stands in until its model's in
-    const inst = parts => parts.map(p => { const im = new THREE.InstancedMesh(p.geometry, p.material, MAX); im.count = 0; im.castShadow = true; im.frustumCulled = false; this.group.add(im); return im; });
+    const inst = parts => parts.map(p => { const im = new THREE.InstancedMesh(p.geometry, p.material, MAX); im.count = 0; im.castShadow = false; im.frustumCulled = false; this.group.add(im); return im; });
     this.gunSets = { ours: inst(armParts(planet, 'carbine')), theirs: inst(armParts(planet, 'carbine')) }; this.gunMake = {};
     this.issue = (side, adv) => { if (this.gunMake[side] === adv) return; this.gunMake[side] = adv; advParts(adv).then(parts => { if (!parts || this.gunMake[side] !== adv) return; for (const im of this.gunSets[side]) { this.group.remove(im); im.dispose(); } this.gunSets[side] = inst(parts); }).catch(e => console.warn('soldiers\' guns', e)); };
     // tracers: short bright streaks along each shot
@@ -45,30 +45,41 @@ export class InfantryView {
   }
   // the lines' works, built once per front
   build(I) {
-    if (this.line) { this.root.remove(this.line); this.line.traverse(o => { if (o.isMesh) o.geometry.dispose(); }); }
+    if (this.line) { this.root.remove(this.line); this.line.traverse(o => { if (o.isMesh) o.geometry.dispose(); if (o.isInstancedMesh) o.dispose(); }); }
     const g = this.line = new THREE.Group(), m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), P = p => new THREE.Vector3(...p);       // (the works stand in the world group, which carries the floating origin)
     // sandbags: each a filled sack, flat where it beds on the one below and bulging at its sides, laid lengthways along the wall in four courses.
     // Each course is bedded into the one under it with the joints broken (a bag sits over the joint of the two below), the top course short of the ends.
     const BL = 0.6, BH = 0.25, BD = 0.4, LIFT = 0.205;
-    const bag = new THREE.SphereGeometry(1, 16, 10); { const a = bag.attributes.position, pw = (v, e) => Math.sign(v) * Math.pow(Math.abs(v), e); for (let i = 0; i < a.count; i++) { const x = a.getX(i), y = a.getY(i), z = a.getZ(i), r = Math.hypot(x, z) || 1, sag = 1 + 0.1 * (1 - Math.abs(y)) * (y < 0 ? 1 : 0.4);
-      a.setXYZ(i, pw(x, 0.55) * BL / 2 * 1.04 * sag, pw(y, 0.5) * BH / 2, pw(z, 0.62) * BD / 2 * sag); } bag.computeVertexNormals(); }
+    const shape=(sides,rows)=>{
+      const bag = new THREE.SphereGeometry(1,sides,rows); const a = bag.attributes.position, pw = (v, e) => Math.sign(v) * Math.pow(Math.abs(v), e); for (let i = 0; i < a.count; i++) { const x = a.getX(i), y = a.getY(i), z = a.getZ(i), r = Math.hypot(x, z) || 1, sag = 1 + 0.1 * (1 - Math.abs(y)) * (y < 0 ? 1 : 0.4);
+      a.setXYZ(i, pw(x, 0.55) * BL / 2 * 1.04 * sag, pw(y, 0.5) * BH / 2, pw(z, 0.62) * BD / 2 * sag); } bag.computeVertexNormals(); return bag; };
     const bags = []; for (const C of I.cover) { const n = Math.max(2, Math.round(C.len / BL)), step = C.len / n, ca = Math.cos(C.face), sa = Math.sin(C.face);
       for (let row = 0; row < 4; row++) { const odd = row % 2, cnt = n - odd - (row === 3 ? 2 : 0), off = (odd ? 0.5 : 0) + (row === 3 ? 1 : 0);
         for (let k = 0; k < cnt; k++) { const f = (k + off + 0.5) / n - 0.5, s = f * C.len, bow = C.curve * (f * f * 4 - 1) * 0.8, x = C.pos[0] + ca * s + sa * bow, z = C.pos[2] - sa * s + ca * bow;
           // (the bag lies along the wall where it is: the wall's own line, turned by its bow there)
           bags.push([x, (I.wallYAt ? I.wallYAt(C, x, z) : C.pos[1]) + BH / 2 - 0.03 + row * LIFT, z, C.face - Math.atan2(C.curve * 6.4 * f, C.len) + (Math.random() - 0.5) * 0.07, C, row]); } } }
-    const bm = this.bagMesh = new THREE.InstancedMesh(bag, plain('canvas'), bags.length); this.bags = bags; bags.forEach(([x, y, z, a], i) => { q.setFromAxisAngle(up, a); m.compose(P([x, y, z]), q, new THREE.Vector3(1, 1, 1)); bm.setMatrixAt(i, m); bm.setColorAt(i, this.col.setRGB(0.62 + Math.random() * 0.08, 0.55 + Math.random() * 0.06, 0.4)); }); bm.castShadow = bm.receiveShadow = true; g.add(bm);
+    this.bags=bags;
+    this.bagOrigin=null;
+    this.bagBatches=[shape(16,10),shape(8,4)].map(geometry=>{
+      const batch=new THREE.InstancedMesh(geometry,plain('canvas'),bags.length);
+      batch.receiveShadow=true;
+      batch.count=0;
+      g.add(batch);
+      return batch;
+    });
+    this.bagBatches[0].castShadow=true;
+    for(const bag of bags)bag.push(new THREE.Matrix4(),new THREE.Color(.62+Math.random()*.08,.55+Math.random()*.06,.4));
     // hedgehogs: three steel angles crossed and welded at the middle
     const beam = new THREE.BoxGeometry(0.16, 0.16, 2.3), hh = [], parts = [];
     for (const [rx, ry, rz] of [[0.6, 0, 0], [0, 0.6, Math.PI / 2], [Math.PI / 2, 0.6, 0.6]]) parts.push(beam.clone().applyMatrix4(new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(rx, ry, rz))));
     const hedge = mergeGeo(parts); hedge.translate(0, 0.72, 0);
     const props = I.props.filter(p => p.kind === 'hedgehog'), hm = new THREE.InstancedMesh(hedge, plain('rust'), props.length); props.forEach((p, i) => { q.setFromAxisAngle(up, p.rot); m.compose(P(p.pos), q, new THREE.Vector3(1, 1, 1)); hm.setMatrixAt(i, m); hm.setColorAt(i, this.col.setRGB(0.7, 0.62, 0.55)); }); hm.castShadow = true; g.add(hm);
     // wire: a coil of rings along each run, on pickets
-    const ring = new THREE.TorusGeometry(0.45, 0.012, 4, 20), post = new THREE.CylinderGeometry(0.035, 0.045, 1.2, 6).translate(0, 0.6, 0), rings = [], posts = [];
+    const ring = new THREE.TorusGeometry(0.45, 0.012, 3, 12), post = new THREE.CylinderGeometry(0.035, 0.045, 1.2, 6).translate(0, 0.6, 0), rings = [], posts = [];
     for (const W of I.props.filter(p => p.kind === 'wire')) { const n = Math.round(W.len / 0.32), ca = Math.cos(W.rot), sa = Math.sin(W.rot); for (let k = 0; k < n; k++) { const s = (k / n - 0.5) * W.len, x = W.pos[0] + sa * s, z = W.pos[2] + ca * s, S = W.segs?.find(S => s >= S.s0 - 1e-6 && s <= S.s1 + 1e-6); rings.push([x, I.ground(x, z) + 0.45, z, W.rot, k, S, s]); if (k % 9 === 0) posts.push([x, I.ground(x, z), z, S]); } }
     const rm = this.ringMesh = new THREE.InstancedMesh(ring, plain('metal'), rings.length); this.rings = rings; rings.forEach((r, i) => { rm.setColorAt(i, this.col.setRGB(0.6, 0.58, 0.55)); }); g.add(rm);
     const pm = this.postMesh = new THREE.InstancedMesh(post, plain('wood'), posts.length); this.posts = posts; posts.forEach((r, i) => pm.setColorAt(i, this.col.setRGB(0.5, 0.42, 0.34))); g.add(pm);
-    this.worksSig = -1; this.works(I);
+    this.worksSig = -1; this.works(I); this.packBags(I.obj[1].pos);
     // the heavy gun on each objective (sim/infantry.js stepGuns): a tripod of three splayed legs, the cradle on its pintle, and on that — turning
     // with the gun — the receiver, the ribbed barrel jacket and its muzzle, the spade grips, the shield with its slot, and the belt box
     this.gunPosts = [];
@@ -102,15 +113,31 @@ export class InfantryView {
       this.flags.push({ O, cloth, mark, base: cloth.geometry.attributes.position.array.slice() }); }
     this.root.add(g);
   }
-  // what's been done to the works: burst walls spill their top two courses about the ground; cut wire falls slack in a heap
-  // at the cut, flattened wire lies squashed into the ground; a post at a cut or under a track goes over
+  // One full-detail batch near the camera, one inexpensive batch for
+  // distant barricades. Repack on damage or travel, never on camera turns.
+  packBags(p) {
+    const prev=this.bagOrigin;
+    if(prev && (p[0]-prev[0])**2+(p[2]-prev[2])**2<16)return;
+    this.bagOrigin=p.slice();
+    for(const batch of this.bagBatches)batch.count=0;
+    for(const [x,,z,,,,matrix,color] of this.bags){
+      const batch=this.bagBatches[(p[0]-x)**2+(p[2]-z)**2<35**2?0:1];
+      batch.setMatrixAt(batch.count,matrix);
+      batch.setColorAt(batch.count++,color);
+    }
+    for(const batch of this.bagBatches){
+      batch.instanceMatrix.needsUpdate=true;
+      if(batch.instanceColor)batch.instanceColor.needsUpdate=true;
+      batch.computeBoundingSphere();
+    }
+  }
   works(I) {
     let sig = 0; for (const C of I.cover) if (C.down) sig++; for (const W of I.props) if (W.segs) for (const S of W.segs) if (S.dead) sig += 1000;
     if (sig === this.worksSig) return; this.worksSig = sig;
     const m = this.m, q = new THREE.Quaternion(), e = new THREE.Euler(), one = new THREE.Vector3(1, 1, 1), sc = new THREE.Vector3(), P = p => new THREE.Vector3(...p), up = new THREE.Vector3(0, 1, 0);
     this.bags.forEach(([x, y, z, a, C, row], i) => { if (!C.down || row === 0) { q.setFromAxisAngle(up, a); m.compose(P([x, y, z]), q, one); }
       else { const h = hashId(C.i + ':' + i), r1 = (h % 997) / 997, r2 = ((h >> 10) % 991) / 991, ang = r1 * 6.28, d = 0.4 + r2 * 1.1, nx = x + Math.cos(ang) * d, nz = z + Math.sin(ang) * d; e.set((r2 - 0.5) * 0.6, a + r1 * 3, (r1 - 0.5) * 0.5); q.setFromEuler(e); sc.set(1.08, 0.85, 1.05); m.compose(P([nx, I.ground(nx, nz) + 0.07, nz]), q, sc); }
-      this.bagMesh.setMatrixAt(i, m); }); this.bagMesh.instanceMatrix.needsUpdate = true;
+      this.bags[i][6].copy(m); }); this.bagOrigin=null;
     this.rings.forEach(([x, y, z, a, k, S, s], i) => { const dead = S?.dead;
       if (!dead) { e.set(0.25 * Math.sin(k * 1.7), a, 0.3 * Math.cos(k * 1.3), 'YXZ'); q.setFromEuler(e); m.compose(P([x, y, z]), q, one); }
       else if (dead === 'crushed') { e.set(1.35 + 0.15 * Math.sin(k * 2.3), a, 0.2 * Math.cos(k * 1.9), 'YXZ'); q.setFromEuler(e); sc.set(1.25, 1.25, 0.5); m.compose(P([x, I.ground(x, z) + 0.05, z]), q, sc); }
@@ -120,7 +147,7 @@ export class InfantryView {
   }
   update(I, dt, t, eye) {
     if (!I.F) { this.group.visible = false; if (this.line) this.line.visible = false; return; } this.group.visible = true;
-    if (this.builtFor !== I.F) { this.builtFor = I.F; this.build(I); { const a = issuedBy(I.F.a?.name), b0 = issuedBy(I.F.b?.name), b = b0 === a ? ISSUED[(ISSUED.indexOf(a) + 3) % ISSUED.length] : b0; this.issue('ours', a); this.issue('theirs', b); } } this.line.visible = true; this.works(I);
+    if (this.builtFor !== I.F) { this.builtFor = I.F; this.build(I); { const a = issuedBy(I.F.a?.name), b0 = issuedBy(I.F.b?.name), b = b0 === a ? ISSUED[(ISSUED.indexOf(a) + 3) % ISSUED.length] : b0; this.issue('ours', a); this.issue('theirs', b); } } this.line.visible = true; this.works(I); this.packBags(eye?.pos || I.obj[1].pos);
     if(this.mode!==I.assault){
       this.field?.dispose();
       this.mode=I.assault;
@@ -129,9 +156,14 @@ export class InfantryView {
     this.field?.update(I,dt,eye);
     const rig = this.rig;
     let n=0;
+    const guns={ours:0,theirs:0};
+    const sin=eye && Math.sin(eye.yaw), cos=eye && Math.cos(eye.yaw);
     for (const M of I.men) {
       if(this.field?.visible.has(M.id))continue;
       if(n===MAX)break;
+      // Instanced rigs have no per-soldier frustum test. Keep nearby
+      // shadow casters and a generous margin behind the chase camera.
+      if(eye && (M.pos[0]-eye.pos[0])*sin+(M.pos[2]-eye.pos[2])*cos < -18) continue;
       const i=n++, L = (I.assault ? SECTION : SIDES)[M.side], h = hashId(M.id);
       const pose = eye?.motion?.sample(M,eye.alpha) || M;
       rig.root.position.set(...this.toRender(...pose.pos)); rig.root.rotation.set(0, pose.facing, 0); rig.root.scale.setScalar(0.95 + (h % 10) / 100);
@@ -139,11 +171,22 @@ export class InfantryView {
       const ok = soldierPose(rig, M, dt, I.t, this.gunMake[M.side], pose.pos);
       if (M.hp <= 0 && !ok) { const lying = M.dead >= FALL; rig.root.rotation.set(0, M.fall + Math.PI, 0); rig.root.rotateX(-Math.PI / 2 * (lying ? 1 : rig.fallTilt || 0)); }      // (no recorded fall: he faced the one who shot him, and goes over backwards)
       rig.root.updateMatrixWorld(true);
-      for (const im of this.meshes) { const part = rig.parts[this.meshes.indexOf(im)]; im.setMatrixAt(i, part.mesh.matrixWorld); im.setColorAt(i, this.col.setHex(im.userData.kind === 'skin' ? SKIN[h % SKIN.length] : L[im.userData.kind])); }
-      this.m.copy(rig.gunSock.matrixWorld); if (M.hp <= 0) this.m.makeTranslation(0, -100, 0); else if (M.climb) this.m.copy(rig.torso.matrixWorld).multiply(SLUNG);      // (on a ladder: slung across his back)
-      for (const sd in this.gunSets) for (const im of this.gunSets[sd]) im.setMatrixAt(i, sd === M.side ? this.m : GONE);
+      for (let j=0;j<this.meshes.length;j++) { const im=this.meshes[j], part=rig.parts[j]; im.setMatrixAt(i, part.mesh.matrixWorld); im.setColorAt(i, this.col.setHex(im.userData.kind === 'skin' ? SKIN[h % SKIN.length] : L[im.userData.kind])); }
+      if(M.hp>0){
+        this.m.copy(rig.gunSock.matrixWorld);
+        if(M.climb)this.m.copy(rig.torso.matrixWorld).multiply(SLUNG);
+        const j=guns[M.side]++;
+        for(const im of this.gunSets[M.side])im.setMatrixAt(j,this.m);
+      }
     }
-    for (const im of this.meshes.concat(this.gunSets.ours, this.gunSets.theirs)) { im.count = n; im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; }
+    for(const im of this.meshes){
+      im.count=n; im.visible=n>0; if(n)im.instanceMatrix.needsUpdate=true;
+      if(im.instanceColor)im.instanceColor.needsUpdate=true;
+    }
+    for(const side in this.gunSets)for(const im of this.gunSets[side]){
+      im.count=guns[side]; im.visible=im.count>0;
+      if(im.count)im.instanceMatrix.needsUpdate=true;
+    }
     // tracers: a streak a third of the way along, moving out; the muzzle flash at the start
     const tp = this.tr.geometry.attributes.position, tc = this.tr.geometry.attributes.color, fp = this.flash.geometry.attributes.position; let k = 0;
     for (const S of I.shots) { if (k >= MAX) break; const age = (I.t - S.t) / 0.25, f0 = Math.min(1, age * 1.4), f1 = Math.min(1, f0 + 0.18), A = S.from, B = S.to, a = this.toRender(A[0] + (B[0] - A[0]) * f0, A[1] + (B[1] - A[1]) * f0, A[2] + (B[2] - A[2]) * f0), b = this.toRender(A[0] + (B[0] - A[0]) * f1, A[1] + (B[1] - A[1]) * f1, A[2] + (B[2] - A[2]) * f1), c = S.side === 'ours' ? [1, 0.85, 0.5] : [1, 0.55, 0.35], w = 1 - age;
@@ -261,7 +304,7 @@ export function soldierPose(rig, M, dt, now = 0, modelId = null, position = M.po
   // hit: thrown back a little at the shoulders
   if (M.flinch > 0) { const k = Math.min(1, M.flinch / 0.28); rig.torso.rotation.x -= 0.45 * k; rig.torso.rotation.z = (hitA ? .2 : -.2) * k; }
 }
-const GONE = new THREE.Matrix4().makeTranslation(0, -1000, 0);
+
 // the rifles nations issue (gen/weapons.js makes): a nation's is picked by its name, so it's always the same one
 const ISSUED = ['rf_varga_line', 'rf_halden_battle', 'rf_kestrel_assault', 'rf_brakk_trench', 'rf_tern_ranger', 'c_halden_m4x', 'c_tern_skirmisher', 'c_ilmari_frontier', 'rf_varga_bullpup', 'e_sidra_beam_rifle', 'e_grell_plasma_rifle'];
 export const issuedBy = name => { let h = 0; for (const ch of String(name || '')) h = (Math.imul(h, 31) + ch.charCodeAt(0)) >>> 0; return ISSUED[h % ISSUED.length]; };

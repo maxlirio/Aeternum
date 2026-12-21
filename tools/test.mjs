@@ -1293,6 +1293,7 @@ suites.fieldassault = async () => {
   const {BattlePlan,T}=await import('../js/sim/battleplan.js');
   const plan=new BattlePlan(I,{first:'theirs'}),start=I.obj.map(o=>o.prog);
   I.muster(plan);
+  check(I.men.every(m=>I.obj.every(o=>I.near(m.pos,o.pos)>=27)),'campaign forces start outside all three capture zones');
   check(I.plan===plan && I.assault.ready && I.obj.every((o,i)=>o.prog===start[i]),'campaign preserves capture and turn state');
   check(I.men.filter(m=>m.side==='theirs').length===30,'opposing nation can lead the assault');
   let moved=0,turn=0,close=0,valid=true;
@@ -3522,6 +3523,19 @@ suites.front = async () => {
   const B = new FrontBattle({ planet: p, war, ground: (x, z) => world.groundAt(x, z, 1e5).h, hooks: { blast: e => blasts.push(e) } });
   for (let t = 0; t < 30; t += 1 / 20) B.step(1 / 20, nat, [F.x - 2000, 500, F.z]);
   check(B.ours.length && B.theirs.length, `both sides in the air (${B.ours.length} ours, ${B.theirs.length} theirs)`);
+  const {overDeck}=await import('../js/sim/airbase.js');
+  for(const side of ['ours','theirs']){
+    const base=B.bases[side];
+    check(Math.hypot(base.x-F.x,base.z-F.z)>4000,'base outside objective');
+    for(const c of B[side].concat(B.guns[side])){
+      const [x,y,z]=c.f.pos;
+      check(c.base===base && overDeck(base,x,z) && y>base.y && c.f.vel[1]>0,'launched above own deck');
+      check((F.x-x)*c.f.vel[0]+(F.z-z)*c.f.vel[2]>0,'inbound toward the line');
+    }
+    world.flightDecks=[base];
+    check(world.groundAt(base.x,base.z,base.y+1).h===base.y,'flight deck has a landing surface');
+    check(world.groundAt(base.x,base.z,base.y-35).h<base.y,'can fly beneath the deck');
+  }
   const sides = blasts.map(b => Math.sign((b.p[0] - F.x) * Math.sin(F.dir) + (b.p[2] - F.z) * Math.cos(F.dir)));
   check(blasts.length > 5 && sides.includes(1) && sides.includes(-1), `shells landing on both sides of the line (${blasts.length})`);
   B.step(1 / 20, nat, [F.x + 90000, 500, F.z + 90000]); check(!B.F && !war.craft.length, 'away from the front, the battle there is left to itself');

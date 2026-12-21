@@ -1,3 +1,5 @@
+import { roadDeck } from '../world/road-deck.js';
+import { pavementAt } from './pavement.js';
 import { getSettlement } from './settlement.js';
 // The town's traffic: drivers going somewhere, keeping to the right. Pure in time — where each one
 // is at t follows from a hash and the street graph — so it needs no saving.
@@ -85,9 +87,18 @@ export function trafficNear(planet, s, t, x, z, R = 500, delayOf = null) {
       px = A[0] + (B[0] - A[0]) * f; py = A[1] + (B[1] - A[1]) * f; pz = A[2] + (B[2] - A[2]) * f; fx = (B[0] - A[0]) / l; fz = (B[2] - A[2]) / l; speed = tr.speed; along = d;
     }
     if ((px - x) ** 2 + (pz - z) ** 2 > R * R) continue;
-    res.push({ id: car.id, type: car.type, pos: [px, py + 0.05, pz], facing: Math.atan2(fx, fz), colour: car.colour, speed, parked: speed === 0, trip: tr, along });
+    res.push({ id: car.id, type: car.type, pos: [px, pavementAt(s,...s.toLocal(px,pz)) ?? py + 0.05, pz], facing: Math.atan2(fx, fz), colour: car.colour, speed, parked: speed === 0, trip: tr, along });
   }
-  return linkCars(planet, t, x, z, R, delayOf, res);
+  linkCars(planet,s,t,x,z,R,delayOf,res);
+  for(const v of res){
+    const [a,h,b]=v.pos;
+    const road=roadDeck(planet,a,b,h,1,1);
+    if(road){
+      v.pos[1]=road.h;
+      v.pitch=Math.atan(road.dx*Math.sin(v.facing)+road.dz*Math.cos(v.facing));
+    }
+  }
+  return res;
 }
 // The road between two towns has its own drivers, on the whole way from one town's edge to the other's, on the right. A pure function of time like the rest.
 const LINK_GAP = 900, LINK_PACE = 21;
@@ -103,7 +114,7 @@ function wholeRoad(r) {
   for (let i = B.pts.length - 1; i >= B.lead; i--) put(B.pts[i][0], B.h[i], B.pts[i][1]);
   return (r.way = line);
 }
-function linkCars(planet, t, x, z, R, delayOf, res) {
+function linkCars(planet, s, t, x, z, R, delayOf, res) {
   for (const r of knownLinks(planet)) {
     if (x < r.x0 - R - 1000 || x > r.x1 + R + 1000 || z < r.z0 - R - 1000 || z > r.z1 + R + 1000) continue;
     const W = wholeRoad(r), L = (W.length - 1) * 4, n = Math.max(2, Math.floor(L / LINK_GAP)), sd = hashStr(9, r.id);
@@ -116,7 +127,7 @@ function linkCars(planet, t, x, z, R, delayOf, res) {
       px -= uz * LAT; pz += ux * LAT;       // on the right (as the town traffic: right of heading (fx, fz) is (-fz, fx))
       if ((px - x) ** 2 + (pz - z) ** 2 > R * R) continue;
       const lap = Math.floor(trip);
-      res.push({ id, type: pickBy(hashInts(sd, [k, 7, lap]) / 4294967296), pos: [px, A[1] + (B[1] - A[1]) * g + 0.05, pz], facing: Math.atan2(ux, uz), colour: hashInts(sd, [k, 8, lap]) % VEHICLE_COLOURS, speed: pace, parked: false });
+      res.push({ id, type: pickBy(hashInts(sd, [k, 7, lap]) / 4294967296), pos: [px, pavementAt(s,...s.toLocal(px,pz)) ?? A[1] + (B[1] - A[1]) * g + 0.05, pz], facing: Math.atan2(ux, uz), colour: hashInts(sd, [k, 8, lap]) % VEHICLE_COLOURS, speed: pace, parked: false });
     }
   }
   return res;

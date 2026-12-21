@@ -92,6 +92,8 @@ export class WreckView {
   update(dt, crashes, ground, fx, wind, px, pz) {
     const seen = new Set();
     for (const D of crashes.list.values()) {
+      if(D.kind!=='ship' && !D.ride &&
+        Math.hypot(D.pos[0]-px,D.pos[2]-pz)>(this.items.has(D.id)?520:440))continue;
       seen.add(D.id);
       let W = this.items.get(D.id);
       if (!W && D.hits.length + (D.burnt > 0 ? 1 : 0) === 0) continue;          // not a mark on it yet
@@ -99,7 +101,7 @@ export class WreckView {
       W.obj.visible = true;
       this.e.set(D.roll || 0, D.facing - Math.PI / 2, D.pitch || 0); W.obj.position.set(D.pos[0], D.pos[1], D.pos[2]); W.obj.quaternion.setFromEuler(this.e);
       if (D.kind !== 'ship') {
-        if (!D.dead) W.obj.position.y += hoverGap;
+        if (!D.dead && (D.ride || D.kind!=='bike' || !D.hits.length)) W.obj.position.y += hoverGap;
         for (const {mesh} of W.parts) {
           const x = mesh.userData.pivotX;
           if (x === undefined) continue;
@@ -114,13 +116,31 @@ export class WreckView {
         if (W.applied > n || D.hits.length >= 14) { for (const q of W.parts) { q.G.attributes.position.array.set(q.base); q.G.attributes.normal.array.set(q.baseN); q.G.attributes.color.array.fill(1); q.moved.fill(0); } W.applied = 0; }
         for (const q of W.parts) { for (let i = W.applied; i < n; i++) crumple(q.G, D.hits[i], D.L, D.H, D.W, i * 1.73 + (D.id.length || 1), q.moved); q.G.attributes.position.needsUpdate = true; q.G.attributes.color.needsUpdate = true; refold(q.G, q.moved); }
         const big = D.hits.slice(W.applied).reduce((a, h) => Math.max(a, h.depth), 0), last = D.hits[n - 1];
-        if (big > 0.1 && last && W.bitsUpTo !== D.ver) { this.throwBits(D, last.p, last.d, Math.min(26, Math.round(big * 40)), 4 + big * 7, W.paint); W.bitsUpTo = D.ver; }
+        // Rebuilding a distant shell must not replay its old impact.
+        const fresh = D.effectsVersion !== D.ver;
+        D.effectsVersion = D.ver;
+        if (big > 0.1 && last && fresh) { this.throwBits(D, last.p, last.d, Math.min(26, Math.round(big * 40)), 4 + big * 7, W.paint); }
         W.applied = n;
         const smashed = D.hits.some(h => h.depth > 0.14) || D.exploded || D.hp < 55;
-        for (const q of W.parts) { if (GLASS.test(q.slot) && smashed && !q.crazed) { q.crazed = true; q.M.color.multiplyScalar(0.45); q.M.roughness = 0.85; q.M.metalness = 0; fx?.glass([D.pos[0], D.pos[1] + D.H * 0.6, D.pos[2]], 24); } if (GLOW.test(q.slot) && D.dead) q.mesh.visible = false; }      // (the screen stays in its frame, crazed white-over-dark: on these bodies the roof has nothing else to stand on)
+        for (const q of W.parts) { if (GLASS.test(q.slot) && smashed && !q.crazed) { q.crazed = true; q.M.color.multiplyScalar(0.45); q.M.roughness = 0.85; q.M.metalness = 0; if (fresh) fx?.glass([D.pos[0], D.pos[1] + D.H * 0.6, D.pos[2]], 24); } if (GLOW.test(q.slot) && D.dead) q.mesh.visible = false; }      // (the screen stays in its frame, crazed white-over-dark: on these bodies the roof has nothing else to stand on)
       }
       // what fire has done to it
       if (Math.abs(W.burn - D.burnt) > 0.015) { W.burn = D.burnt; const k = Math.min(1, D.burnt * 1.25); for (const q of W.parts) { if (q.M.userData.base) q.M.color.copy(q.M.userData.base).lerp(this._c.setRGB(0.012, 0.011, 0.01), k); if (k > 0.2) { q.M.roughness = 0.9; if (q.M.roughnessMap) q.M.roughnessMap = null; q.M.metalness = Math.max(0, (q.M.metalness ?? 0) * (1 - k)); q.M.needsUpdate = W.matOnce !== true; } } W.matOnce = k > 0.2; }
+      if(!D.ride && D.kind!=='ship' && (D.dead || D.kind==='bike')){
+        // Settle on the lowest point of the deformed shell, even on its side.
+        if(W.bottomVer!==D.ver || (!D.falling && Math.abs(W.pitch-D.pitch)+Math.abs(W.roll-D.roll)>.01)){
+          W.obj.updateMatrix();
+          const e=W.obj.matrix.elements;
+          let low=Infinity;
+          for(const part of W.parts){
+            const p=part.G.attributes.position.array;
+            for(let i=0;i<p.length;i+=3)low=Math.min(low,p[i]*e[1]+p[i+1]*e[5]+p[i+2]*e[9]);
+          }
+          W.lift=Number.isFinite(low)?-low:0;
+          W.bottomVer=D.ver; W.pitch=D.pitch; W.roll=D.roll;
+        }
+        W.obj.position.y=D.pos[1]+W.lift;
+      }
       // flames and smoke: only near you are they worth drawing
       const dist = Math.hypot(D.pos[0] - px, D.pos[2] - pz);
       if (fx && dist < 420) {

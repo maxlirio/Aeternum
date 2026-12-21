@@ -1,3 +1,5 @@
+import { overDeck } from '../sim/airbase.js';
+import { roadDeck } from '../world/road-deck.js';
 import { trunkAt } from '../gen/street-trees.js';
 // Collision against the same data the renderer draws: the graded ground surface plus
 // building plans (walls with door gaps, floor slabs, stair ramps, furniture).
@@ -274,15 +276,21 @@ export class CollisionWorld {
   inside(b, lx, lz, m = 0) { return lx >= -m && lz >= -m && lx <= b.w + m && lz <= b.d + m; }
 
   // Highest walkable surface at (x, z) no higher than yFeet + STEP.
-  groundAt(x, z, yFeet, airborne = false) {
+  groundAt(x, z, yFeet, airborne = false, includeVehicles = true) {
     if (yFeet > SPACE) return { h: this.planet.seaLevel, where: null };
+    if(this.flightDecks)for(const base of this.flightDecks){
+      if(yFeet+STEP>=base.y && Math.abs(x-base.x)<180 && overDeck(base,x,z))
+        return {h:base.y,where:{deck:true,roof:true}};
+    }
     // well clear of anything built (the megacity's towers and anything standing up there aside), the land's own shape answers: asking for the towns, rivers and roads under
     // a ship going over at thousands of metres a second would have every one of them worked out as it passes
     { const c = this.city; if (!(c && Math.abs(x - c.cx) < c.R + 1500 && Math.abs(z - c.cz) < c.R + 1500)) { const raw = rawHeight(this.planet, x, z); if (yFeet - raw > (airborne && !this.planet.genome?.noGround ? 350 : 2500) && !this.near(x, z).length) return { h: raw, where: null }; } }     // (a ring's floor, a great ship's deck: those are asked about as usual)
     let best = surfaceHeight(this.planet, x, z), where = null;
     { const d = deckAt(this.planet, x, z); if (d !== null && d <= yFeet + STEP && d > best) { best = d; where = { bridge: true }; } }
+    const street=roadDeck(this.planet,x,z,yFeet,STEP,Infinity);
+    if(street && street.h>best)best=street.h;
     // the roof of a standing car; the deck of a watchtower
-    if (this.carBoxes) for (const V of this.carBoxes) { if (!V.roof || Math.abs(x - V.x) > V.reach || Math.abs(z - V.z) > V.reach) continue; const dx = x - V.x, dz = z - V.z, top = V.y + V.h; if (top <= yFeet + STEP && top > best && Math.abs(dx * V.fx + dz * V.fz) < V.hl && Math.abs(dx * V.fz - dz * V.fx) < V.hw) { best = top; where = { car: true, roof: true, V }; } }
+    if (includeVehicles && this.carBoxes) for (const V of this.carBoxes) { if (!V.roof || Math.abs(x - V.x) > V.reach || Math.abs(z - V.z) > V.reach) continue; const dx = x - V.x, dz = z - V.z, top = V.y + V.h; if (top <= yFeet + STEP && top > best && Math.abs(dx * V.fx + dz * V.fz) < V.hl && Math.abs(dx * V.fz - dz * V.fx) < V.hw) { best = top; where = { car: true, roof: true, V }; } }
     if (this.flora) sitesNear(this.planet, x, z, 6, S => { if (Math.abs(S.x - x) > S.clear + 60 || Math.abs(S.z - z) > S.clear + 60) return;
       if (S.kind === 'gallery') {
         const q = stoneAt(S,x,z);
@@ -528,6 +536,8 @@ export class CollisionWorld {
 
   // Is the point inside solid geometry (camera collision)?
   solidAt(x, y, z, pad = 0.15, ground = true, aboveSites = false) {      // (ground false: only what's built, not the land)
+    if(this.flightDecks)for(const base of this.flightDecks)
+      if(y+pad>base.y-8 && y-pad<base.y && Math.abs(x-base.x)<180 && overDeck(base,x,z))return true;
     if (y > SPACE) return false;
     if (ground && y < surfaceHeight(this.planet, x, z) + 0.15) return true;
     if (!aboveSites && this.planet.frontier && this.flora) {

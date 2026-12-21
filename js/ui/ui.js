@@ -1,3 +1,4 @@
+import { loadingHints } from './loading-hints.js';
 // DOM overlays: title, loading, HUD, prompts, toasts, pause menu and leave dialog. Plain DOM, no framework.
 import { ACTIVITIES } from '../sim/processes/character.js';
 import { formatHour, solarHour, dayNumber } from '../sim/clock.js';
@@ -34,7 +35,7 @@ export class UI {
     const p = el('div', 'panel ' + cls, `<div class="card">${html}</div>`);
     this.root.append(p); this.current = p; return p;
   }
-  closePanel() { this.current?.remove(); this.current = null; }
+  closePanel() { this.stopHints?.(); this.stopHints = null; this.current?.remove(); this.current = null; }
 
   // The front door: who you are and what your name's worth, your armoury (what you own, what there is to buy, what you're fitted out with),
   // and where to go next. A: { record, tier, member, credits, slots: [[key, label]], itemsOf(slot), kit() → { owned, loadout }, buy(id) → { ok, why },
@@ -93,6 +94,7 @@ export class UI {
     if (this.insertion) { this.insertion.progress(text, frac*.91); return; }
     if (this.hush) return;      // (coming out of FTL: the tunnel's showing, not a progress bar)
     if (!this.current?.classList.contains('loading')) this.panel(`<p class="ltext"></p><div class="progress"><b></b></div>`, 'loading');
+    this.stopHints ??= loadingHints($('.card',this.current));
     $('.ltext', this.current).textContent = text;
     $('.progress b', this.current).style.width = Math.round(frac * 100) + '%';
   }

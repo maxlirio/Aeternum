@@ -149,6 +149,43 @@ async function checkRendering() {
   return { calls, grass, full, distant, facades, near: nearby.length };
 }
 
+async function checkLiftWash() {
+  const { Matrix4, Euler, Group } = await import('three');
+  const { LiftWash } = await import('../js/render/lift-wash.js');
+  const { TYPES } = await import('../js/gen/vehicles.js');
+  const { liftPods, hoverGap } = await import('../js/gen/hover.js');
+  const wash = new LiftWash(new Group()), mat = new Matrix4();
+  for (const type of [TYPES.speeder, TYPES.truck]) {
+    const pods = liftPods(type);
+    for (const loaded of [false, true]) {
+      const v = { pos: [11, 30, 12], roll: .36, pitch: .12, facing: 1.7, speed: 24 };
+      const dx = loaded ? .14 : Math.sin(v.facing)*Math.tan(v.pitch);
+      const dz = loaded ? -.1 : Math.cos(v.facing)*Math.tan(v.pitch);
+      const road = (x,z) => 30 + dx*(x-11) + dz*(z-12);
+      wash.surface = (x,y,z) => loaded ? {h:road(x,z), dx, dz} : null;
+      const chassis = new Matrix4().makeRotationFromEuler(new Euler(v.roll,v.facing-Math.PI/2,v.pitch,'YZX'));
+      chassis.setPosition(11,30+hoverGap,12);
+      wash.begin(.016);
+      wash.draw(pods,chassis,v,8);
+      wash.end();
+      assert.equal(wash.mesh.count,3*pods.length);
+      // All corners need clearance, including the downhill side of a turn.
+      for (let i=2; i<wash.mesh.count; i+=3) {
+        wash.mesh.getMatrixAt(i,mat);
+        const e=mat.elements;
+        for (const u of [-.5,.5]) for (const w of [-.5,.5]) {
+          const at=k=>e[12+k]+e[k]*u+e[4+k]*w;
+          const clearance=at(1)-road(at(0),at(2));
+          assert(Math.abs(clearance-(loaded ? .038 : .065))<1e-5);
+        }
+      }
+      wash.begin(.016);
+      wash.draw(pods,chassis,{...v,air:true},8);
+      assert.equal(wash.mesh.count,2*pods.length);
+    }
+  }
+}
+await checkLiftWash();
 const result = await checkRendering();
 hooks.deregister();
 assert.deepEqual(result.grass[0], [[0,10,20,30], [], [0,10,20,30]]);

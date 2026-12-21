@@ -203,3 +203,23 @@
 .hud.on-duty .bar:has(.fitness),.hud.on-duty .bar:has(.hunger),.hud.on-duty .credits { display:none; }
 .hud.on-duty .bar .health { background:#85efe0; }
 .hud.on-duty .way { color:#dae6ea; }
+
+/* The guide replaces the role picker only after a launch is committed. */
+.launching .op-roles,.launching .op-equipment { display:none; }
+.loading-hint { color:#edf7fb; text-align:left; min-height:131px; margin:0 0 13px; }
+.loading-hint > div { display:flex; align-items:center; gap:9px; color:#83ebd8; font:600 11px ui-monospace,Menlo,monospace; text-transform:uppercase; letter-spacing:.09em; }
+.loading-hint svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.65; stroke-linejoin:round; }
+.loading-hint > div > button { display:grid; place-items:center; height:32px; width:36px; margin:0 0 0 auto; padding:0; color:#96e9e1; background:#193441; border:1px solid #83ebd840; border-radius:4px; cursor:pointer; }
+.loading-hint > div > button:hover { background:#28505c; color:white; }
+.loading-hint strong { display:block; font:650 21px/1.2 system-ui,sans-serif; letter-spacing:-.025em; margin:4px 0 7px; }
+.loading-hint p { font:14px/1.55 system-ui,sans-serif; color:#bad0da; margin:0; }
+.loading-hint p kbd { padding:1px 5px; background:#1d3644; border:1px solid #44707c; border-bottom-width:2px; border-radius:4px; font:600 12px ui-monospace,Menlo,monospace; color:#d6fff6; }
+.panel.loading .card { background:linear-gradient(125deg,#122937,#08131dfc); border:1px solid #416470; }
+.panel.loading .ltext { text-align:left; font-size:13px; color:#98b9c7; border-top:1px solid #a1ccdf29; padding-top:16px; }
+.panel.loading .progress b { background:#85efe0; }
+@media(max-height:650px),(max-width:620px) {
+  .loading-hint { min-height:0; margin-bottom:4px; }
+  .loading-hint p { font-size:13px; line-height:1.4; }
+  .loading-hint strong { font-size:17px; margin:2px 0 4px; }
+  .launching .op-fine { display:none; }
+}

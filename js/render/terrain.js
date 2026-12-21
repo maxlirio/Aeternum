@@ -267,7 +267,7 @@ export class TerrainStreamer {
   }
   // tiles built on background threads (gen/chunk-worker.js): the frame only turns what comes back into meshes. Without them (or if one
   // fails) the tiles are built here, as before; the first ground at boot always is.
-  useWorkers(n = Math.min(3, Math.max(1, (navigator.hardwareConcurrency || 4) - 2))) {
+  useWorkers(n = Math.min(2, Math.max(1, (navigator.hardwareConcurrency || 4) - 2))) {
     if (typeof Worker === 'undefined') return;
     try {
       this.pool = []; this.inflight = new Map();

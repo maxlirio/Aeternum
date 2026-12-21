@@ -43,7 +43,15 @@ try {
   await click(front);
   await click(foot);
   await click(launch);
+  const guide=page.locator('.launching .loading-hint');
+  await guide.waitFor();
+  const title=await guide.locator('strong').textContent();
+  await guide.getByRole('button',{name:'Next hint'}).click();
+  assert.notEqual(await guide.locator('strong').textContent(),title);
+  assert(await page.locator('.op-progress').isVisible());
+  if(process.env.HINT_CAPTURE)await page.screenshot({path:process.env.HINT_CAPTURE});
   await active();
+  assert.equal(await guide.count(),0);
   const first = await identity();
   assert.notEqual(first.owner, first.id);
   assert.notEqual(first.weapon, 'knife');
@@ -78,6 +86,7 @@ try {
   await page.waitForFunction(name => ORBIS.ctrl.mode === 'pilot' &&
     document.querySelector('.hud .place').textContent === name &&
     document.querySelector('.hud .way').textContent.startsWith('Flying '), town);
+  assert(await page.evaluate(()=>ORBIS.world.flightDecks.some(b=>b.side==='ours' && b.distance>4000)));
   await withdraw('report');
   await click('.op-report [data-a=stay]');
   await page.waitForFunction(() => !ORBIS.store.deployment && !document.querySelector('.ops,.arm,.hud.hidden'));

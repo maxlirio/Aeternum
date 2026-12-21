@@ -1,3 +1,4 @@
+import { airbase, launchCraft } from './airbase.js';
 // War on the ground and in the air where two nations fight (gen/society.js): the front, and the battle along it.
 // The front between your nation and an enemy is where their lands meet on the line between their capitals. Near it the war
 // is going on whether you're there or not: fighters of both sides in waves, artillery falling on both sides of the line.
@@ -50,8 +51,10 @@ export class FrontBattle {
   step(dt, nat, pos) {
     const F = (nat ? this.near(nat, pos[0], pos[2]) : null) || this.pin || null;      // (pin: the front whose battle is kept going wherever you are — main.js)
     if (!F) { if (this.F) { this.end(); } return; }
-    if (!this.F || this.F.b !== F.b) { this.end(); this.F = F; this.wave = 1; this.events.push({ type: 'front', F }); return; }      // (whoever's listening gives it the battle's aircraft before the first goes up)
-    const g = this.ground(F.x, F.z), ux = Math.sin(F.dir), uz = Math.cos(F.dir), px = -uz, pz = ux;
+    if (!this.F || this.F.b !== F.b) { this.end(); this.F = F; this.wave = 1;
+      const terrain=this.war.lookY || this.ground;
+      this.bases={ours:airbase(F,'ours',terrain),theirs:airbase(F,'theirs',terrain)}; this.events.push({ type: 'front', F }); return; }      // (whoever's listening gives it the battle's aircraft before the first goes up)
+    const ux = Math.sin(F.dir), uz = Math.cos(F.dir), px = -uz, pz = ux;
     // the air over it: each side keeps three fighters up while it has them, one more sent up at a time as they're lost; and sends a gunship
     // over the other's men, to work along their positions until it's shot down or its time on station is up. Every one comes out of that
     // side's aircraft for this battle; a side with none left and none up has lost the sky, and the other's gunships have it to themselves.
@@ -60,12 +63,16 @@ export class FrontBattle {
       this.guns[side] = L.filter(c => c.alive && !c.gone); this.gunT[side] -= dt; }
     if (this.wave <= 0) {
       this.wave = 12;
-      if (this.ours.length < 3 && this.take('ours')) { const k = this.ours.length, c = this.war.spawn(['interceptor', 'striker', 'warden'][k % 3], 'security', [F.x - ux * 4000 + px * (k - 1) * 600, g + 900 + k * 80, F.z - uz * 4000 + pz * (k - 1) * 600], F.dir, 150); this.ours.push(c); }
-      if (this.theirs.length < 3 && this.take('theirs')) { const k = this.theirs.length, c = this.war.spawn(['needle', 'shade', 'striker'][k % 3], 'raider', [F.x + ux * 4500 + px * (k - 1) * 600, g + 1000 + k * 80, F.z + uz * 4500 + pz * (k - 1) * 600], F.dir + Math.PI, 150); this.theirs.push(c); }
+      for(const side of ['ours','theirs']){
+        const wing=this[side];
+        if(wing.length>=3 || !this.take(side))continue;
+        const models=side==='ours'?['interceptor','striker','warden']:['needle','shade','striker'];
+        wing.push(launchCraft(this.war,this.bases[side],models[wing.length],-45,150));
+      }
       for (const side of ['ours', 'theirs']) { const sg = side === 'ours' ? -1 : 1, owns = this.sky === side;
         if (this.sky && !owns || this.guns[side].length >= (owns ? 2 : 1) || this.gunT[side] > 0 || !(owns || this.take(side))) continue;
         const w = (Math.random() - 0.5) * 240, tx = F.x - ux * sg * 34 + px * w, tz = F.z - uz * sg * 34 + pz * w;      // (over the other side's forward positions)
-        const c = this.war.spawn(side === 'ours' ? 'gunship0' : 'gunship1', side === 'ours' ? 'security' : 'raider', [F.x + ux * sg * 4200 + px * w, g + 700, F.z + uz * sg * 4200 + pz * w], side === 'ours' ? F.dir : F.dir + Math.PI, 130);
+        const c=launchCraft(this.war,this.bases[side],side==='ours'?'gunship0':'gunship1',45,130);
         c.bomber = true; c.groundTarget = [tx, this.ground(tx, tz), tz]; c.since = this.war.t; c.line = true; this.guns[side].push(c); this.gunT[side] = 40 + Math.random() * 25; this.events.push({ type: 'gunship', side }); }
     }
     if (this.air && !this.sky) for (const side of ['ours', 'theirs']) if (this.air[side] <= 0 && !this.up(side)) { this.sky = side === 'ours' ? 'theirs' : 'ours'; this.events.push({ type: 'sky', winner: this.sky }); break; }
@@ -76,7 +83,7 @@ export class FrontBattle {
       const x = F.x + ux * d + px * w, z = F.z + uz * d + pz * w; this.hooks.blast?.({ p: [x, this.ground(x, z), z], R: 14, by: theirSide ? 'our guns' : 'their guns' });
     }
   }
-  end() { for (const side of ['ours', 'theirs']) for (const c of (side === 'ours' ? this.ours : this.theirs).concat(this.guns[side])) if (c.alive && !c.gone) { this.war.craft = this.war.craft.filter(x => x !== c); if (this.air) this.air[side]++; }      // (what's still up goes back into the reserve: the battle's still on)
+  end() { this.bases=null; for (const side of ['ours', 'theirs']) for (const c of (side === 'ours' ? this.ours : this.theirs).concat(this.guns[side])) if (c.alive && !c.gone) { this.war.craft = this.war.craft.filter(x => x !== c); if (this.air) this.air[side]++; }      // (what's still up goes back into the reserve: the battle's still on)
     this.ours = []; this.theirs = []; this.guns = { ours: [], theirs: [] }; this.air = null; this.sky = null; if (this.F) this.events.push({ type: 'left' }); this.F = null; }
   drain() { const e = this.events; this.events = []; return e; }
 }

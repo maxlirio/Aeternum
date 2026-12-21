@@ -4,7 +4,8 @@
 //   under  3: nothing          3–9: scuffed, a dent
 //   9–18: crumpled, hurts      18+: may catch fire (likelier the harder), and fire may reach the fuel
 //   38+: can go up on the spot
-const SCUFF = 3, FIRE_AT = 18, BLOW_AT = 38, STRENGTH = { bike: 0.7, car: 1, ship: 1.6 };
+export const SCUFF = 3;
+const FIRE_AT = 18, BLOW_AT = 38, STRENGTH = { bike: 0.7, car: 1, ship: 1.6 };
 
 export class Crashes {
   // hooks: world (for shoving wrecks about), ground(x, z, y), save(id, data), load(id), rnd
@@ -18,6 +19,15 @@ export class Crashes {
     D = { id, kind: v.kind || 'car', L: v.L, W: v.W, H: v.H, type: v.type, model: v.model, colour: v.colour || 0, pos: v.pos.slice(), facing: v.facing, pitch: v.pitch || 0, roll: v.roll || 0, hp: 100, hits: [], ver: 0,
       fire: 0, fuse: null, burnsOut: 0, burnt: 0, smoke: 0, dead: false, exploded: false, ride: false, vel: [0, 0, 0], spin: 0, pitchV: 0, rollV: 0 };
     if (saved) Object.assign(D, { hp: saved.hp, hits: saved.hits || [], burnt: saved.burnt || 0, dead: !!saved.dead, exploded: !!saved.exploded, smoke: saved.dead ? 0.35 : 0, ver: 1, pos: saved.pos || D.pos, facing: saved.facing ?? D.facing, pitch: saved.pitch ?? D.pitch, roll: saved.roll ?? D.roll });
+    // Saved impacts can precede the first fall or bounce. Reacquire the
+    // ground once after loading, even when the saved velocity is zero.
+    if (saved) {
+      D.effectsVersion=D.ver;
+      if (D.kind !== 'ship') {
+        D.falling=true;
+        D.restoredHeight=D.pos[1];
+      }
+    }
     this.list.set(id, D);
     return D;
   }
@@ -47,6 +57,7 @@ export class Crashes {
     if (D.exploded) return; D.exploded = true; D.dead = true; D.hp = 0; D.fuse = null; D.fire = 1; D.burnsOut = 35 + this.rnd() * 30; D.burnt = Math.max(D.burnt, 0.6); D.ver++;
     // thrown up and over by its own blast
     const up = 4 + 5 * this.rnd() / Math.sqrt(Math.max(1, D.L / 4));
+    D.settled=false; D.restoredHeight=null;
     D.vel[1] += up; D.rollV += (this.rnd() - 0.5) * 4; D.pitchV += (this.rnd() - 0.5) * 3; D.spin += (this.rnd() - 0.5) * 1.6;
     // and blown out from the inside
     for (let k = 0; k < 4; k++) { const a = this.rnd() * 6.28; D.hits.push({ p: [Math.cos(a) * D.L * 0.3, D.H * (0.25 + 0.5 * this.rnd()), Math.sin(a) * D.W * 0.3], d: [Math.cos(a) * 0.6, 0.5, Math.sin(a) * 0.6], depth: +(0.1 + 0.16 * this.rnd()).toFixed(3), out: true }); }
@@ -54,7 +65,7 @@ export class Crashes {
   }
   // A blast nearby rocks whatever's in range; close enough and it goes too.
   blastAt(pos, R, skip) { for (const D of this.list.values()) { if (D === skip || D.exploded) continue; const d = Math.hypot(D.pos[0] - pos[0], D.pos[2] - pos[2]); if (d > R) continue; const f = 1 - d / R; this.shove(D, (D.pos[0] - pos[0]) / (d || 1) * 9 * f, 4 * f, (D.pos[2] - pos[2]) / (d || 1) * 9 * f); this.hit(D, 24 * f + 6, [0, D.H * 0.5, 0], [0, 0, 1]); if (f > 0.55 && !D.fire) this.ignite(D); } }
-  shove(D, vx, vy, vz) { D.vel[0] += vx; D.vel[1] += vy; D.vel[2] += vz; D.spin += (vx * Math.cos(D.facing) - vz * Math.sin(D.facing)) * 0.08; }
+  shove(D, vx, vy, vz) { D.settled=false; D.restoredHeight=null; D.vel[0] += vx; D.vel[1] += vy; D.vel[2] += vz; D.spin += (vx * Math.cos(D.facing) - vz * Math.sin(D.facing)) * 0.08; }
   // A bullet. dmg in hit points; a holed tank can catch.
   shot(D, dmg, at, dir) { D.hp = Math.max(0, D.hp - dmg * (D.kind === 'ship' ? 0.1 : 0.32)); D.hits.push({ p: at, d: dir, depth: 0.015 }); D.ver++; if (D.hits.length > 14) D.hits.shift(); if (D.hp < 45) D.smoke = Math.max(D.smoke, (45 - D.hp) / 45); if (D.hp <= 0 && !D.dead) D.dead = true; if (!D.fire && !D.exploded && D.hp < 35 && this.rnd() < 0.35) this.ignite(D); this.save(D); }
   step(dt) {
@@ -67,12 +78,20 @@ export class Crashes {
       if (D.ride) continue;                // (the one you're in moves by its own rules: player/ride.js)
       // shoved, thrown, or falling
       const mv = Math.hypot(D.vel[0], D.vel[1], D.vel[2]);
-      if (mv > 0.02 || Math.abs(D.rollV) > 0.02 || Math.abs(D.pitchV) > 0.02) {
+      if (D.falling || mv > 0.02 || Math.abs(D.rollV) > 0.02 || Math.abs(D.pitchV) > 0.02) {
         let x = D.pos[0] + D.vel[0] * dt, z = D.pos[2] + D.vel[2] * dt; const ground = this.h.ground ? this.h.ground(x, z, D.pos[1] + 1) : 0;
         D.vel[1] -= 9.81 * dt; let y = D.pos[1] + D.vel[1] * dt, on = false;
         if (y <= ground) { y = ground; if (D.vel[1] < -7) this.hit(D, -D.vel[1], [0, 0, 0], [0, 1, 0]); D.vel[1] = D.vel[1] < -3 ? -D.vel[1] * 0.22 : 0; on = true; }
+        D.falling = !on || D.vel[1] > 0;
         D.pos = [x, y, z]; D.facing += D.spin * dt; D.pitch += D.pitchV * dt; D.roll += D.rollV * dt;
-        if (on) { const k = Math.exp(-dt * 2.6); D.vel[0] *= k; D.vel[2] *= k; D.spin *= k; D.pitchV *= Math.exp(-dt * 5); D.rollV *= Math.exp(-dt * 5); D.pitch += settle(D.pitch) * Math.min(1, dt * 3); D.roll += settle(D.roll) * Math.min(1, dt * 3); if (Math.hypot(D.vel[0], D.vel[2]) < 0.05) { D.vel[0] = D.vel[2] = 0; D.spin = 0; } }
+        if (on) { const k = Math.exp(-dt * 2.6); D.vel[0] *= k; D.vel[2] *= k; D.spin *= k; D.pitchV *= Math.exp(-dt * 5); D.rollV *= Math.exp(-dt * 5); D.pitch += settle(D.pitch) * Math.min(1, dt * 3); D.roll += settle(D.roll) * Math.min(1, dt * 3); if (Math.hypot(D.vel[0], D.vel[2]) < 0.05) { D.vel[0] = D.vel[2] = 0; D.spin = 0;
+          if (!D.vel[1] && D.kind!=='ship' && !D.settled) {
+            const moved=D.restoredHeight==null || Math.abs(y-D.restoredHeight)>.005;
+            if (moved && (D.hits.length || D.dead || D.burnt)) this.save(D);
+            D.restoredHeight=null;
+            D.settled=true;
+          }
+        } }
       } else { D.pitch += settle(D.pitch) * Math.min(1, dt * 3); D.roll += settle(D.roll) * Math.min(1, dt * 3); }
     }
   }

@@ -102,6 +102,6 @@ export class CrowdView {
         im.setColorAt(i, this.color.setHex(L[im.userData.kind]));
       }
     }
-    for (const im of this.meshes) { im.count = n; im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; }
+    for (const im of this.meshes) { im.count = n; im.visible = n>0; im.instanceMatrix.needsUpdate = n>0; if (im.instanceColor) im.instanceColor.needsUpdate = true; }
   }
 }

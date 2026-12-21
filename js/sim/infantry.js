@@ -111,7 +111,7 @@ export class Infantry {
   end() { this.assault=null; this.plan = null; this.orders = null; this.F = null; this.men = []; this.shots = []; this.nades = []; this.drops = []; this.barks = []; this.armor?.end(); }
   spawn(side) {
     // up from the rally point to near one of the objectives (the first of them straight into their own line)
-    const [a0] = this.rally[side], O = this.obj[Math.floor(Math.random() * 3)], s = O.s + (Math.random() - 0.5) * 140, first = this.n < PER_SIDE * (1 + this.press.men), a = first ? (side === 'ours' ? -1 : 1) * (LINE + 3 + Math.random() * 5) : a0 + (Math.random() - 0.5) * 30, p = this.at(...(this.clear ? this.clear(a, s, 1) : [a, s]));
+    const [a0] = this.rally[side], O = this.obj[Math.floor(Math.random() * 3)], s = O.s + (Math.random() - 0.5) * 140, first = !this.plan && this.n < PER_SIDE * (1 + this.press.men), a = first ? (side === 'ours' ? -1 : 1) * (LINE + 3 + Math.random() * 5) : a0 + (Math.random() - 0.5) * 30, p = this.at(...(this.clear ? this.clear(a, s, 1) : [a, s]));
     const k = this.n++, M = { id: `inf:${side}:${k}`, side, squad: Math.floor(k / 2) % SQUAD, pos: p, facing: side === 'ours' ? this.dir : this.dir + Math.PI, hp: 100, state: 'move', goal: null, cool: 1 + Math.random() * 2, dwell: 0, moving: false, aim: 0, dead: 0,
       sup: 0, duck: 0, flinch: 0, threat: 0, support: 0, nadeCd: 8 + Math.random() * 20, barkCd: Math.random() * 3, saw: false, fall: 0, at: k % 5 === 2, rk: 2, via: null, routeT: 0, post: null, walk: null, postCd: Math.random() * 12, path: null, pathT: 0, acq: 0, tok: 0, tokCd: 0, mag: 3 + Math.floor(Math.random() * 5), rel: 0, shock: 0, back: 0, lastYou: null };      // (one man in five carries a launcher)
     this.men.push(M); this.plan?.spent(side); return M;
@@ -430,10 +430,11 @@ export class Infantry {
     return hit;
   }
   // how far from a toward b the first thing in the way is (sandbags, armour, and whatever the world has that's solid: hooks.hard), or null if it's clear
-  blockAt(a, b) { const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], L = Math.hypot(dx, dy, dz) || 1, d = [dx / L, dy / L, dz / L]; let best = null;
+  blockAt(a, b, perception = false) { const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], L = Math.hypot(dx, dy, dz) || 1, d = [dx / L, dy / L, dz / L]; let best = null;
     const c = this.coverOnRay(a, d, L - 0.3, 0); if (c) best = c.along;
     const h = this.armor?.onRay(a, d, (best ?? L) - 0.4); if (h) best = h.along;
-    const w = this.hooks.hard?.(a, d, (best ?? L) - 0.35); if (w != null) best = w;
+    const ray = perception && this.hooks.sight ? this.hooks.sight : this.hooks.hard;
+    const w = ray?.(a, d, (best ?? L) - 0.35); if (w != null) best = w;
     return best; }
   along(a, b, t) { const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], L = Math.hypot(dx, dy, dz) || 1; return [a[0] + dx / L * t, a[1] + dy / L * t, a[2] + dz / L * t]; }
   coverBetween(a, b) { const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], L = Math.hypot(dx, dy, dz) || 1; return !!this.coverOnRay(a, [dx / L, dy / L, dz / L], L - 0.3) || !!this.armor?.blocks(a, b); }

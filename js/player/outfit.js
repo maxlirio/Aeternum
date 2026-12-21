@@ -1,3 +1,4 @@
+import { suitImages } from '../render/image-budget.js';
 // Putting a look on the body. The body the game loads (its skeleton, its clips, the issue hardsuit) stays; a look's file (assets/outfits/<id>.glb,
 // tools/outfits) holds only meshes, skinned to the same bones, and they're bound to the loaded skeleton by bone name. The issue look's own meshes
 // are kept aside, so it can be put back. Then the dyes: each part of the look that takes one gets its colour, the rest stay as they're made.
@@ -15,7 +16,7 @@ const nameOf = (o) => o.userData?.name ?? o.name ?? '';
 // Outfits use the same content-addressed images. Coalesce even simultaneous loads,
 // but keep samplers, UV transforms and colour space local to each glTF texture.
 const sources = new Map();
-const outfitLoader = new GLTFLoader().register((parser) => {
+const outfitLoader = new GLTFLoader().register(suitImages).register((parser) => {
   const decode = parser.loadImageSource.bind(parser);
   parser.loadImageSource = (index, loader) => {
     const uri = parser.json.images[index].uri;

@@ -70,7 +70,7 @@ export class LiftWash {
     const m = this.mesh;
     const flow = T.MathUtils.clamp((v.speed || 0) * 0.017, -0.3, 0.79);
     const strength = Math.min(1, (60 - distance) / 24) * (0.69 + Math.abs(flow) * 0.38);
-    const ground = !v.air && Math.abs(v.roll || 0) < 0.18 && Math.abs(v.pitch || 0) < 0.16;
+    const ground = !v.air && Math.abs(v.roll || 0)<.7 && Math.abs(v.pitch || 0)<.6;
     for (const { x, z, length: l, width: w, bottom } of pods) {
       if (m.count + 3 > capacity) break;
       const h = (bottom + hoverGap + 0.035) * (1 + Math.abs(flow) * 0.39);
@@ -86,7 +86,21 @@ export class LiftWash {
       set(0.86);
       if (ground) {
         model.set(l * 2, 0, 0, x - shear * 0.78, 0, 0, -1, 0.035 - hoverGap, 0, w * 3.6, 0, z, 0, 0, 0, 1);
-        set(1, 1);
+        frame.multiplyMatrices(matrix, model);
+        const e = frame.elements;
+        const deck = this.surface?.(e[12], v.pos[1], e[14]);
+        // Project the centre and both axes. While a road streams in, use
+        // its forward incline and ignore the chassis lean. Keep normal
+        // depth testing so the light stays behind walls and barriers.
+        const slope = deck ? 0 : Math.tan(v.pitch || 0);
+        const dx = deck ? deck.dx : Math.sin(v.facing) * slope;
+        const dz = deck ? deck.dz : Math.cos(v.facing) * slope;
+        e[13] = deck ? deck.h + .038 :
+          v.pos[1] + .065 + (e[12] - v.pos[0]) * dx + (e[14] - v.pos[2]) * dz;
+        e[1] = dx * e[0] + dz * e[2];
+        e[5] = dx * e[4] + dz * e[6];
+        m.setMatrixAt(m.count, frame);
+        m.setColorAt(m.count++, colour.setRGB(strength, x + z, 1));
       }
     }
   }

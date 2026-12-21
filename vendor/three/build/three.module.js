@@ -30228,7 +30228,17 @@ class WebGLRenderer {
 
 			// AETERNUM: with lazyPrograms set, a program still being compiled and linked by the driver isn't waited for (that wait is a frozen frame):
 			// what uses it is left out of the picture until it's ready. Off by default, so one-off renders get everything.
-			if ( _this.lazyPrograms === true && program.isReady() === false ) return null;
+			// AETERNUM: Only stream regular surface materials in the live world.
+			// One-shot lighting captures, the compositor, people and shadows
+			// must render on their first pass. Refresh lights on the retry.
+			const streaming = _this.streamingScene === scene && material.isMeshStandardMaterial && ! object.isSkinnedMesh;
+			if ( ( streaming || _this.lazyPrograms === true ) && program.isReady() === false ) {
+
+				materialProperties.lightsStateVersion = - 1;
+				materialProperties.__version = - 1;
+				return null;
+
+			}
 
 			let refreshProgram = false;
 			let refreshMaterial = false;

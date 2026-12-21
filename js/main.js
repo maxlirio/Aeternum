@@ -1,3 +1,7 @@
+import { airbase, launchCraft, launchPosition } from './sim/airbase.js';
+import { FlightDecks } from './render/airbase.js';
+import { roadDeck } from './world/road-deck.js';
+import { pavementAt } from './gen/pavement.js';
 import { solidIn } from './gen/formshape.js';
 import { FieldTools, obscured, TOOLS } from './sim/field-tools.js';
 import { ToolView } from './render/field-tools.js';
@@ -175,7 +179,8 @@ import { ShipView, cockpitReadout, LIVERY } from './render/ships.js';
 import { FloraView } from './render/flora.js';
 import { RockView } from './render/rocks.js';
 import { GroundMarks } from './render/prints.js';
-import { Crashes, toLocal, dirLocal } from './sim/crash.js';
+import { vehicleContact } from './sim/vehicle-contact.js';
+import { Crashes, SCUFF, toLocal, dirLocal } from './sim/crash.js';
 import { felledOf, fellKey, floraNear } from './gen/flora.js';
 import { FX } from './render/fx.js';
 import { bridgeGroup } from './render/bridges.js';
@@ -456,6 +461,10 @@ async function start(fresh) {
 
   // ---- renderer & scene
   const scene = new THREE.Scene();
+  // Keep all one-shot environment captures synchronous. During play the
+  // driver can finish new surface shaders between frames.
+  if(!params.has('syncshaders') && renderer.extensions.has('KHR_parallel_shader_compile'))
+    renderer.streamingScene=scene;
   const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.1, 60000);
   addEventListener('resize', () => { fitScreen(); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
   const root = new THREE.Group(); scene.add(root);   // world content; offset = floating origin
@@ -540,6 +549,12 @@ async function start(fresh) {
   // what a body's limbs stop against when a take throws it about (player/contact.js): the ground under it (floors, decks, roofs), and what's built
   const bodyContact = { floor: (x, y, z) => { const W = fromRender(x, y, z); return world.groundAt(W[0], W[2], W[1]).h - origin[1]; }, solid: (x, y, z) => { const W = fromRender(x, y, z); return world.solidAt(W[0], W[1], W[2], 0.02, false); } };
   const probe = new SurfaceProbe(() => [town.group, ...[...towns.full.values()].map(T => T.town?.group), outposts.group, siteRooms?.group, cityRooms?.group, ledgeView?.group, vesperStreets?.group]);
+  // The lift pools belong to the road, independent of the chassis roll.
+  vehView.wash.surface=cityTraffic.vehicles.wash.surface=(x,y,z)=>{
+    const deck=roadDeck(planet,x+origin[0],z+origin[2],y+origin[1],.8,.8);
+    if(deck)deck.h-=origin[1];
+    return deck;
+  };
   const fromRender = (x, y, z) => [x + origin[0], y + origin[1], z + origin[2]];
   const ledgeView = new LedgeView(); root.add(ledgeView.group);
   // you: the ADVENTURER body once it has loaded (the placeholder until then, or for good with ?body=placeholder)
@@ -1222,7 +1237,7 @@ async function start(fresh) {
   const fx = new FX(); root.add(fx.group); fx.eye=()=>ctrl.pos;
   const thrustView = new ThrustView(scene, shipView, fx);
   const trafficGone = new Set(), outSince = new Map(); let goneAtBoot = null;
-  const wrecks = new Crashes({ ground: (x, z, y) => Math.max(world.groundAt(x, z, y).h, planet.seaLevel), load: id => store.getDelta('wreck/' + id) || null, save: (id, d) => store.patchDelta('wreck/' + id, d) });
+  const wrecks = new Crashes({ ground: (x, z, y) => Math.max(world.groundAt(x, z, y, false, false).h, planet.seaLevel), load: id => store.getDelta('wreck/' + id) || null, save: (id, d) => store.patchDelta('wreck/' + id, d) });
   const wreckView = new WreckView(D => {
     if (D.kind === 'ship') { const M = shipView.models?.[D.model]; if (!M) return null; const { W, D: dp } = M.L; return { prims: M.hullPrims, fit: new THREE.Matrix4().makeRotationY(Math.PI / 2).multiply(new THREE.Matrix4().makeTranslation(-W / 2, 0, -dp / 2)) }; }
     const K = vehView.types[D.type]; if (!K) return null; return K;
@@ -1252,19 +1267,37 @@ async function start(fresh) {
   let lastTraffic = [], waterTick = 0, shadowTick = 0, rezT = 0, rezN = 0, rezUp = 0, rezCap = 9, rezCapT = 0;
   // Things you can hit that aren't walls: parked vehicles, the road's and the city's traffic
   function rideBumps(t) {
-    if (!ride) return; const me = ride.pos, T = ride.T, R0 = Math.max(T.L, T.W) * 0.5;
+    if (!ride) return; const me = ride.pos, T = ride.T;
     const hitOne = (id, pos, facing, speed, O, make) => {
-      const dx = me[0] - pos[0], dz = me[2] - pos[2], d = Math.hypot(dx, dz), R = R0 * 0.72 + Math.max(O.L, O.W) * 0.36; if (d >= R || d < 1e-3 || Math.abs(pos[1] - me[1]) > Math.max(T.H, O.H)) return;
-      const nx = dx / d, nz = dz / d, ov = [Math.sin(facing) * speed, Math.cos(facing) * speed], mine = T.L * T.W, theirs = O.L * O.W, share = theirs / (mine + theirs);
-      const dv = ride.collide(nx, nz, 0.15, share * 1.15 + 0.15, ov, 0.9, 0); if (!dv) return;
-      ride.pos[0] += nx * (R - d) * 0.6; ride.pos[2] += nz * (R - d) * 0.6;
-      const D = make(), big = (dv / Math.max(0.2, share)) * (1 - share);
+      if (id===ride.v.id) return;
+      const contact=vehicleContact(me,ride.facing,T,pos,facing,O);
+      if(!contact)return;
+      const {nx,nz,depth,lever,lat}=contact;
+      const ov=O.vel ? [O.vel[0],O.vel[2]] : [Math.sin(facing)*speed,Math.cos(facing)*speed];
+      const mine=T.L*T.W, theirs=O.L*O.W, share=theirs/(mine+theirs);
+      const dv=ride.collide(nx,nz,.15,share*1.15+.15,ov,lever,lat);
+      ride.pos[0]+=nx*depth*.6;
+      ride.pos[2]+=nz*depth*.6;
+      const big=(dv/Math.max(.2,share))*(1-share);
+      // A glancing impact with a heavier vehicle can knock the rider
+      // without doing enough damage to replace the other vehicle.
+      if(big<SCUFF)return;
+      const D=make();
       const lx = toLocal(D, me[0], pos[1] + O.H * 0.5, me[2]), L = Math.hypot(lx[0], lx[2]) || 1, at = [lx[0] / L * Math.min(O.L * 0.5, Math.abs(lx[0])), O.H * 0.5, lx[2] / L * Math.min(O.W * 0.5, Math.abs(lx[2]))], w = dirLocal(D, -nx, 0, -nz);
       wrecks.hit(D, big, at, w); wrecks.shove(D, -nx * big * 0.75 + ov[0] * 0.8, big * 0.08, -nz * big * 0.75 + ov[1] * 0.8); fx.sparks([(me[0] + pos[0]) / 2, pos[1] + O.H * 0.5, (me[2] + pos[2]) / 2], Math.min(40, Math.round(dv * 2.5)), Math.min(14, 3 + dv * 0.4));
       if (mayhem && dv > 3) mayhem.crime(t, 'a smash', Math.min(0.8, dv * 0.03), pos);
     };
-    for (const v of vehicles) { if (v.id === ride.v.id) continue; const O = typeOf(v); if (Math.abs(v.pos[0] - me[0]) > 15 || Math.abs(v.pos[2] - me[2]) > 15) continue; const live = wrecks.get(v.id); hitOne(v.id, live ? live.pos : v.pos, live ? live.facing : v.facing, 0, O, () => crashRec(v.id, v, O)); }
-    for (const D of wrecks.list.values()) { if (D.ride || D.kind === 'ship' || vehicles.some(v => v.id === D.id) || Math.abs(D.pos[0] - me[0]) > 15 || Math.abs(D.pos[2] - me[2]) > 15) continue; hitOne(D.id, D.pos, D.facing, 0, D, () => D); }
+    // A displaced wreck can be a long way from its original parking spot.
+    for (const D of wrecks.list.values()) {
+      if (D.ride || D.kind==='ship' || Math.abs(D.pos[0]-me[0])>15 || Math.abs(D.pos[2]-me[2])>15) continue;
+      hitOne(D.id,D.pos,D.facing,0,D,()=>D);
+    }
+    for (const v of vehicles) {
+      if (v.id === ride.v.id || wrecks.has(v.id)) continue;
+      if (Math.abs(v.pos[0]-me[0])>15 || Math.abs(v.pos[2]-me[2])>15) continue;
+      const O=typeOf(v);
+      hitOne(v.id,v.pos,v.facing,0,O,()=>crashRec(v.id,v,O));
+    }
     // a tree in the way goes over, if you're moving and it isn't too big
     if (Math.abs(ride.speed) > 9) floraNear(planet, me[0] + Math.sin(ride.facing) * T.L * 0.5, me[2] + Math.cos(ride.facing) * T.L * 0.5, T.W * 0.5 + 1.2, p => { if (!p.solid || p.felled || Math.abs(p.y - me[1]) > 3 || p.size > 8 + Math.abs(ride.speed) * 0.7) return; const a = Math.atan2(Math.sin(ride.facing), Math.cos(ride.facing)); felledOf(planet).set(fellKey(p), +ride.facing.toFixed(2)); p.felled = { a: ride.facing }; store.patchDelta('felled', { list: [...felledOf(planet).entries()] }); flora.at = null; fx.dust([p.x, p.y + 0.2, p.z], 16, [0.32, 0.28, 0.2]); wreckView.throwBits({ facing: 0, pos: [p.x, p.y, p.z] }, [0, 1, 0], [0, 0, 0], 16, 4, [0.26, 0.17, 0.09]); ride.speed *= 0.72; const dv = Math.abs(ride.speed) * 0.3; if (!ride.crash || dv > ride.crash.dv) ride.crash = { dv, at: [T.L * 0.48, T.H * 0.4, 0], dir: [-1, 0, 0], nx: 0, nz: 0 }; });
     const near = trafficNear(planet, s, clock.now(), me[0], me[2], 18, cityTraffic.life.delayOf);
@@ -1295,7 +1328,11 @@ async function start(fresh) {
   }
   let burnTick = 0;
   function throwClear(C) {
-    const v = ride.v, sp = Math.abs(ride.speed) + C.dv * 0.8, f = ride.facing; park(store, v, ride.pos, f); wrecks.get(v.id) && (wrecks.get(v.id).ride = false);
+    const v = ride.v, sp = Math.abs(ride.speed) + C.dv * 0.8, f = ride.facing; park(store, v, ride.pos, f); const D=wrecks.get(v.id);
+    if(D){
+      D.ride=false; D.falling=true; D.settled=false;
+      wrecks.shove(D,Math.sin(f)*ride.speed+ride.slide[0],ride.vy||0,Math.cos(f)*ride.speed+ride.slide[1]);
+    }
     ctrl.pos = [ride.pos[0] + Math.sin(f) * (ride.T.L * 0.5 + 0.6), ride.pos[1] + 1.1, ride.pos[2] + Math.cos(f) * (ride.T.L * 0.5 + 0.6)];
     ctrl.mode = 'walk'; const nx = -(C.nx || 0) * -0.6, nz = -(C.nz || 0) * -0.6; ride = null; cam.dist = camDist; vehicles = allVehicles();
     ctrl.knock((Math.sin(f) * 0.7 + nx) * Math.min(14, sp), Math.min(7, 2 + C.dv * 0.2), (Math.cos(f) * 0.7 + nz) * Math.min(14, sp), 1.6);
@@ -1307,8 +1344,8 @@ async function start(fresh) {
         sound.boom(e.pos,e.R);
         fx.blast(e.pos, e.R); wreckView.throwBits(e.D, [0, e.D.H * 0.6, 0], [0, -0.3, 0], 40, 15, wreckView.items.get(e.D.id)?.paint || [0.2, 0.2, 0.2]);
         // what's on the road when it goes up goes with it
-        for (const v of trafficNear(planet, s, t, e.pos[0], e.pos[2], e.R * 1.4, cityTraffic.life.delayOf)) { if (v.parked || trafficGone.has(v.id) || Math.hypot(v.pos[0] - e.pos[0], v.pos[2] - e.pos[2]) > e.R * 1.2) continue; trafficGone.add(v.id); crashRec(v.id, v, typeOf(v)); }
-        for (const v of cityTraffic.nearby) { if (v.ship || !v.car || v.car === mayhem?.rider?.car || Math.hypot(v.pos[0] - e.pos[0], v.pos[2] - e.pos[2]) > e.R * 1.2) continue; const id = 'city:' + v.car.i; if (trafficGone.has(id)) continue; trafficGone.add(id); cityTraffic.taken.add(v.car.i); crashRec(id, v, typeOf(v)); }
+        for (const v of trafficNear(planet, s, t, e.pos[0], e.pos[2], e.R * 1.4, cityTraffic.life.delayOf)) { if (v.parked || trafficGone.has(v.id) || Math.hypot(v.pos[0] - e.pos[0], v.pos[1]-e.pos[1], v.pos[2] - e.pos[2]) > e.R * 1.2) continue; trafficGone.add(v.id); crashRec(v.id, v, typeOf(v)); }
+        for (const v of cityTraffic.nearby) { if (v.ship || !v.car || v.car === mayhem?.rider?.car || Math.hypot(v.pos[0] - e.pos[0], v.pos[1]-e.pos[1], v.pos[2] - e.pos[2]) > e.R * 1.2) continue; const id = 'city:' + v.car.i; if (trafficGone.has(id)) continue; trafficGone.add(id); cityTraffic.taken.add(v.car.i); crashRec(id, v, typeOf(v)); }
         for (const v of vehicles) { if (ride?.v.id !== v.id && Math.hypot(v.pos[0] - e.pos[0], v.pos[2] - e.pos[2]) < e.R * 1.2) crashRec(v.id, v); }
         wrecks.blastAt(e.pos, e.R * 1.5, e.D);
         // you
@@ -1323,7 +1360,28 @@ async function start(fresh) {
       }
     }
     // a wreck still moving carries on into whatever's next
-    for (const D of wrecks.list.values()) { const sp = Math.hypot(D.vel[0], D.vel[2]); if (D.ride || sp < 4 || D.kind === 'ship') continue; const hitAny = (O, id, make) => { const d = Math.hypot(O.pos[0] - D.pos[0], O.pos[2] - D.pos[2]); if (d > (D.L + O.L) * 0.42 || d < 0.01) return; const M = make(), nx = (O.pos[0] - D.pos[0]) / d, nz = (O.pos[2] - D.pos[2]) / d, vn = D.vel[0] * nx + D.vel[2] * nz; if (vn < 1) return; wrecks.hit(M, vn, [0, M.H * 0.5, 0], [0, 0, 1]); wrecks.shove(M, nx * vn * 0.6, vn * 0.05, nz * vn * 0.6); wrecks.hit(D, vn * 0.7, [D.L * 0.45, D.H * 0.5, 0], [-1, 0, 0]); D.vel[0] -= nx * vn * 0.7; D.vel[2] -= nz * vn * 0.7; fx.sparks([(O.pos[0] + D.pos[0]) / 2, D.pos[1] + 0.7, (O.pos[2] + D.pos[2]) / 2], 22, 8); }; for (const O of wrecks.list.values()) if (O !== D && !O.ride && O.kind !== 'ship') hitAny(O, O.id, () => O); for (const v of vehicles) if (v.id !== D.id && ride?.v.id !== v.id) hitAny({ pos: v.pos, L: typeOf(v).L }, v.id, () => crashRec(v.id, v)); for (const v of traffic) if (!v.parked && !trafficGone.has(v.id)) hitAny({ pos: v.pos, L: typeOf(v).L }, v.id, () => { trafficGone.add(v.id); return crashRec(v.id, v, typeOf(v)); }); }
+    for (const D of wrecks.list.values()) {
+      if (D.ride || D.kind==='ship' || Math.hypot(D.vel[0],D.vel[2])<4) continue;
+      const hitAny=(other,shape,make)=>{
+        const hit=vehicleContact(other.pos,other.facing,shape,D.pos,D.facing,D);
+        if(!hit)return;
+        const {nx,nz}=hit;
+        const vn=D.vel[0]*nx+D.vel[2]*nz;
+        if(vn<SCUFF)return;
+        const M=make();
+        wrecks.hit(M,vn,[0,M.H*.5,0],dirLocal(M,nx,0,nz));
+        wrecks.shove(M,nx*vn*.6,vn*.05,nz*vn*.6);
+        wrecks.hit(D,vn*.7,[D.L*.45,D.H*.5,0],dirLocal(D,-nx,0,-nz));
+        D.vel[0]-=nx*vn*.7; D.vel[2]-=nz*vn*.7;
+        fx.sparks([(M.pos[0]+D.pos[0])/2,D.pos[1]+.7,(M.pos[2]+D.pos[2])/2],22,8);
+      };
+      for(const O of wrecks.list.values())if(O!==D&&!O.ride&&O.kind!=='ship')hitAny(O,O,()=>O);
+      for(const v of vehicles)if(!wrecks.get(v.id)&&ride?.v.id!==v.id)hitAny(v,typeOf(v),()=>crashRec(v.id,v));
+      for(const v of traffic)if(!v.parked&&!trafficGone.has(v.id))hitAny(v,typeOf(v),()=>{
+        trafficGone.add(v.id);
+        return crashRec(v.id,v);
+      });
+    }
     const wx = weatherAt(planet, t, ctrl.pos).wind;
     wreckView.update(dt, wrecks, (x, z, y) => Math.max(world.groundAt(x, z, y).h, planet.seaLevel), fx, wx, ctrl.pos[0], ctrl.pos[2]);
     fx.update(dt, renderer);
@@ -1360,7 +1418,8 @@ async function start(fresh) {
   }
   function getOff() {
     if (Math.abs(ride.speed) > 4 && !ride.v.fly) { ui.toast('Slow down first.', 'warn', 2000); return; }
-    park(store, ride.v, ride.pos, ride.facing); if (wrecks.get(ride.v.id)) wrecks.get(ride.v.id).ride = false;
+    park(store, ride.v, ride.pos, ride.facing); const released=wrecks.get(ride.v.id);
+    if(released) { released.ride=false; released.falling=true; released.settled=false; }
     if (ride.v.fly && ride.pos[1] - world.groundAt(ride.pos[0], ride.pos[2], ride.pos[1]).h > 3) {       // out of a sky car, in the sky
       ctrl.pos = [ride.pos[0] - Math.cos(ride.facing) * 1.6, ride.pos[1], ride.pos[2] + Math.sin(ride.facing) * 1.6]; ctrl.vel = [Math.sin(ride.facing) * ride.speed * 0.8, 0, Math.cos(ride.facing) * ride.speed * 0.8]; ctrl.grounded = false; ctrl.mode = 'walk'; ctrl.facing = ride.facing; ride = null; cam.dist = camDist; vehicles = allVehicles(); return;
     }
@@ -2907,7 +2966,8 @@ async function start(fresh) {
   // their feet. Player and nearby combat always test the exact surface.
   const battleRay = (o, d, far, step, from) =>
     world.rayHard(o, d, far, step, from, battleSeen || battleNear(o, 2600) ? null : battleY);
-  const infantry = new Infantry({ ground: battleY, resolve: (x, z, y) => world.resolve(x, z, y + 0.05, 0.3, 1.7, true), hooks: { hitPlayer: (d, by, from) => hurtPlayer(d, by, from), hard: (o, d, far) => battleRay(o, d, far, 0.2, 0.5) } }), infantryView = new InfantryView(scene, root, planet, toRender);      // (sim/infantry.js: the war on foot along the same line)
+  const infantry = new Infantry({ ground: battleY, resolve: (x, z, y) => world.resolve(x, z, y + 0.05, 0.3, 1.7, true), hooks: { hitPlayer: (d, by, from) => hurtPlayer(d, by, from), hard: (o, d, far) => battleRay(o, d, far, 0.2, 0.5),
+    sight: (o,d,far) => world.rayHard(o,d,far,0.2,0.5,battleY) } }), infantryView = new InfantryView(scene, root, planet, toRender);      // (sim/infantry.js: the war on foot along the same line)
   // Simulate distant flights without loading towns, woods or caves along
   // their route. Keep the detailed battlefield height for ground attacks.
   // Keep the full world around the player, in the city and on cloud planets.
@@ -2990,15 +3050,7 @@ async function start(fresh) {
   // Match the graded road rectangles, including angled roads and their sidewalks.
   infantry.hooks.pavement=(x,z,y)=>{
     const q=battleTown();
-    if(!q?.roads || y>=q.h || y<q.h-3.5)return y;
-    const [u,v]=q.toLocal(x,z);
-    for(const r of q.roads){
-      const dx=r.b[0]-r.a[0],dz=r.b[1]-r.a[1],len=Math.hypot(dx,dz);
-      if(!len)continue;
-      const du=u-r.a[0],dv=v-r.a[1],along=(du*dx+dv*dz)/len,half=r.w*.5;
-      if(along>=-half && along<=len+half && Math.abs(du*dz-dv*dx)/len<half+2.1)return q.h;
-    }
-    return y;
+    return q?.roads ? pavementAt(q,...q.toLocal(x,z)) ?? y : y;
   };
   const battleTown = () => { const k = infantry.F?.town; return k ? townOfKey(planet, k) : null; };
   const centreOfB = (q, b) => q.toWorld(b.O[0] + b.ex[0] * b.w / 2 + b.ez[0] * b.d / 2, b.O[1] + b.ex[1] * b.w / 2 + b.ez[1] * b.d / 2);
@@ -3291,7 +3343,8 @@ async function start(fresh) {
         for (const m of [throat, heat, glare]) { m.frustumCulled = false; g.add(m); } g.userData = { heat, glare }; scene.add(g); strikeView.ventMesh.push(g); }
       // its escort; and the town's own fighters go up to meet it
       for (let k = 0; k < 3; k++) strikeView.escort.push(war.spawn(['needle', 'shade', 'needle'][k], 'raider', [P.x + (k - 1) * 300, P.y - 300, P.z + 200 * k], P.yaw, 150));
-      for (let k = 0; k < 2; k++) strikeView.escort.push(war.spawn(['interceptor', 'striker'][k], 'security', [S.cx + 800 + k * 200, S.g + 500, S.cz - 600], S.bearing, 140));
+      strikeView.base=airbase({x:S.cx,z:S.cz,dir:S.bearing+Math.PI/2},'ours',farY);
+      for(let k=0;k<2;k++)strikeView.escort.push(launchCraft(war,strikeView.base,['interceptor','striker'][k],k?45:-45,140));
       const q = townOfKey(planet, S.key);      // each building, and when the beam gets to it
       strikeView.list = q ? q.buildings.map(b => { const [x, z] = q.toWorld(b.O[0] + b.ex[0] * b.w / 2 + b.ez[0] * b.d / 2, b.O[1] + b.ex[1] * b.w / 2 + b.ez[1] * b.d / 2); return { x, z, y: (q.h ?? landY(x, z)) + (b.floors || 2) * 3.2, tb: burnAt(S, x, z) }; }).sort((a, b) => a.tb - b.tb) : [];
       while (strikeView.bi < strikeView.list.length && strikeView.list[strikeView.bi].tb < tt - 2) strikeView.bi++;      // (picked up halfway: what's burnt is burnt)
@@ -3340,6 +3393,17 @@ async function start(fresh) {
     let n = 0; while (V.bi < V.list.length && V.list[V.bi].tb <= (isDown ? Math.min(tt, S.down) : tt)) { const b = V.list[V.bi++]; if (n++ > 3) continue; const p = [b.x, b.y, b.z], sh = fx.shake; fx.blast(p, 26); fx.shake = Math.max(sh, tremor(me,p,.17,310));
       if (Math.random() < 0.5) sound.boom(p, 12); wrecks.blastAt(p, 24); }
   }
+  const decks=new FlightDecks(root);
+  world.flightDecks=[];
+  function updateDecks(){
+    const active=world.flightDecks;
+    active.length=0;
+    if(front.bases)active.push(front.bases.ours,front.bases.theirs);
+    if(sortie?.base)active.push(sortie.base);
+    if(raid?.base)active.push(raid.base,raid.enemyBase);
+    if(strikeView?.base)active.push(strikeView.base);
+    decks.update(active);
+  }
   const front = new FrontBattle({ planet, war, ground: landY, hooks: { blast: e => { infantry.blast(e.p, e.R); if (battleNear(e.p, 9000)) { groundBlast(e); sound.boom(e.p, e.R); } } } });      // (sim/front.js: where your nation is at war, the war is on near its border)
   const fleetWar = new FleetWar({ war, fleet, ground: groundY, hooks: { blast: e => { groundBlast(e); sound.boom(e.p,e.R); } } }), fleetWarView = new FleetWarView(scene, shipView, fx, renderer);
   let myCraft = null, raid = null, firing = false;
@@ -3352,11 +3416,12 @@ async function start(fresh) {
     if (raid) { for (const c of raid.raiders.concat(raid.defenders)) war.craft = war.craft.filter(x => x !== c); raid = null; }
     const T = Z?.T || [homeS.cx, homeS.h, homeS.cz], over = Z?.name || homeS.name, b = Z?.bearing ?? Math.random() * Math.PI * 2, tier = tierOf(recordOf(store.meta, store.savedPlayer.name).renown);
     const model = fighterOf(tier);      // (a better name gets a better fighter)
-    const x = T[0] - Math.sin(b) * 2200, z = T[2] - Math.cos(b) * 2200, y = Math.max(world.groundAt(x, z, 1e5).h, planet.seaLevel, T[1]) + 1100;
+    const base=airbase({x:T[0],z:T[2],dir:b},'ours',farY);
+    const [x,y,z]=launchPosition(base);
     const sh = { id: 'issued:sky:' + Math.floor(clock.now()), model, name: `${player.given}'s ${model}`, colour: 4 };
-    flight = new Flight(world, planet, sh, [x, y, z], b); flight.onGround = false; flight.vtol = false; flight.vel = [Math.sin(b) * 150, 0, Math.cos(b) * 150]; flight.throttle = 0.75; flight.issued = { x: T[0], z: T[2], sky: true };
+    flight = new Flight(world, planet, sh, [x, y, z], b); flight.onGround = false; flight.vtol = false; flight.vel = [Math.sin(b) * 150, 12, Math.cos(b) * 150]; flight.throttle = 0.75; flight.issued = { x: T[0], z: T[2], sky: true };
     ctrl.mode = 'pilot'; ctrl.pos = [x, y + 2.4, z]; ctrl.vel = [0, 0, 0]; camDist = cam.dist; cam.dist = cam.cur = Math.max(22, flight.L.D * 1.6); cam.pitch = 0.25; cam.yaw = b; aimDir = null; aimSt = {}; joinWar();
-    sortie = new SkySortie(war, { town: T, bearing: b, waves: wavesFor(Z?.level || 0, SKY_WAVES) }); sortie.begin(myCraft);
+    sortie = new SkySortie(war, { town: T, bearing: b, waves: wavesFor(Z?.level || 0, SKY_WAVES) }); sortie.base=base; sortie.begin(myCraft);
     run = { area: 'sky', t0: clock.now(), town: over, enemyId: Z?.enemyId ?? null, line: !!Z?.T };
     ui.toast(Z?.T ? `<b>Over ${esc(over)}.</b> Their fighters are coming in from the ${compass(b)}, and gunships for our positions. You and two wingmen: keep them off the line.` : `<b>Sky battle over ${esc(over)}.</b> Raiders are coming in from the ${compass(b)}. You and two wingmen are all that's up: keep them off the town.`, 'bad', 10000);
   }
@@ -3853,14 +3918,14 @@ async function start(fresh) {
     const tier = tierOf(recordOf(store.meta, store.savedPlayer.name).renown), model = fighterOf(tier);
     if (issuedShip) { const b0 = placed.get(issuedShip.id); if (b0) { world.removeStructure(b0); placed.delete(issuedShip.id); } dropDelta(shipKey(issuedShip.id)); }
     const sh = issuedShip = { id: 'issued:sky:' + Math.floor(clock.now()), model, name: `${player.given}'s ${model}`, colour: 4, owner: 'you:' + player.id, ownerName: 'you', field: true };
-    flight = new Flight(world, planet, sh, [x, y, z], b); flight.onGround = false; flight.vtol = false; flight.vel = [Math.sin(b) * 150, 0, Math.cos(b) * 150]; flight.throttle = 0.75; flight.issued = { x: to[0], z: to[1], sky: true };
+    flight = new Flight(world, planet, sh, [x, y, z], b); flight.onGround = false; flight.vtol = false; flight.vel = [Math.sin(b) * 150, 12, Math.cos(b) * 150]; flight.throttle = 0.75; flight.issued = { x: to[0], z: to[1], sky: true };
     ctrl.mode = 'pilot'; ctrl.pos = [x, y + 2.4, z]; ctrl.vel = [0, 0, 0]; camDist = cam.dist; cam.dist = cam.cur = Math.max(22, flight.L.D * 1.6); cam.pitch = 0.25; cam.yaw = b; aimDir = null; aimSt = {}; joinWar();
   }
   // into the air battle over a front (sim/front.js): no waves laid on for you — what's up there is what the two sides have up, and you're one more of ours
   function airJoin(F) {
     const nat = myNation(); if (player.soldier?.nation !== nat.id) player.soldier = { nation: nat.id, rank: 0, kills: 0, since: clock.now() }; store.touchPlayer();
-    const x = F.x - Math.sin(F.dir) * 5200, z = F.z - Math.cos(F.dir) * 5200; let top = planet.seaLevel; for (let k = 0; k <= 5200; k += 400) top = Math.max(top, landY(x + Math.sin(F.dir) * k, z + Math.cos(F.dir) * k));      // (above everything between you and the line)
-    issueFighter(x, top + 800, z, F.dir, [F.x, F.z]);
+    const base=airbase(F,'ours',farY);
+    issueFighter(...launchPosition(base),base.facing,[F.x,F.z]);
     run = { area: 'air', t0: clock.now(), front: F.b.name, enemyId: F.b.id, x: F.x, z: F.z, kills: 0, guns: 0, strafed: 0, e: war.events.length };
     ui.toast(`<b>Over the ${esc(F.b.name)} line.</b> The battle's below you and the air battle's ahead. Their fighters, and their gunships going in on our men: every one you bring down is one they haven't got. Their men and armour on the ground are yours to strafe.`, 'bad', 12000);
   }
@@ -3883,8 +3948,8 @@ async function start(fresh) {
   // against a dreadnought: up in a fighter a few kilometres off the town as it comes in
   function dreadBegin(T) {
     const q = T.town, S = planetWar.cur?.key === q.key ? planetWar.cur : planetWar.begin(q, clock.now(), T.enemy), b = S.bearing + Math.PI / 2;
-    const x = q.cx - Math.sin(b) * 3200, z = q.cz - Math.cos(b) * 3200, y = Math.max(world.groundAt(x, z, 1e5).h, planet.seaLevel, S.g) + HANG * 0.8;
-    issueFighter(x, y, z, b, [q.cx, q.cz]);
+    const base=airbase({x:q.cx,z:q.cz,dir:b},'ours',farY);
+    issueFighter(...launchPosition(base),b,[q.cx,q.cz]);
     run = { area: 'dread', t0: clock.now(), town: q.name, key: q.key, enemy: T.enemy.name, kills: 0, e: war.events.length };
   }
   function dreadTick(now) {
@@ -3930,14 +3995,22 @@ async function start(fresh) {
     if (sortie) return;      // (a sortie is its own raid: game/sky.js)
     const k = raidIndex(planet, t), R = raidAt(planet, s, k);
     if (!raid && (force || (t >= R.t && t < R.t + 200)) && !store.getDelta('raid/' + k)) {
-      const dist = 7000, bx = Math.sin(R.bearing), bz = Math.cos(R.bearing), C = cityView.city;
+      const C = cityView.city;
       // where you are decides what they hit: the megacity (its sky lanes and tower tops), or the town
       const inCity = Math.hypot(ctrl.pos[0] - C.cx, ctrl.pos[2] - C.cz) < C.R + 2500;
       const tgt = inCity ? [ctrl.pos[0] * 0.6 + C.cx * 0.4, C.h + 260, ctrl.pos[2] * 0.6 + C.cz * 0.4] : [s.cx, s.h, s.cz], n = inCity ? R.n + 2 : R.n, nd = inCity ? R.defenders + 2 : R.defenders;
       raid = { k, t0: t, raiders: [], defenders: [], city: inCity, bearing: R.bearing, target: tgt };
-      for (let i = 0; i < n; i++) raid.raiders.push(Object.assign(war.spawn(R.models[i % R.models.length], 'raider', [tgt[0] + bx * dist + (i - n / 2) * 140, Math.max(tgt[1], s.h) + 1300 + i * 90, tgt[2] + bz * dist + i * 60], R.bearing + Math.PI, 170), { groundTarget: tgt }));
-      const hq = pop.buildingByKey.get(polity.security), at = inCity ? [tgt[0] - bx * 1500, C.h + 400, tgt[2] - bz * 1500] : hq ? b2w(hq, hq.w / 2, 0, hq.d / 2) : [s.cx, s.h, s.cz];
-      for (let i = 0; i < nd; i++) raid.defenders.push(war.spawn(R.defModels[i % R.defModels.length], 'security', [at[0] + i * 60, (inCity ? at[1] : s.h + 260) + i * 40, at[2] - 80], R.bearing, inCity ? 170 : 140));
+      const axis={x:tgt[0],z:tgt[2],dir:R.bearing};
+      const height=(x,z)=>Math.max(farY(x,z),tgt[1]);
+      raid.base=airbase(axis,'ours',height);
+      raid.enemyBase=airbase(axis,'theirs',height);
+      const launch=(base,model,i)=>launchCraft(war,base,model,(i%3-1)*45,160,88-74*Math.floor(i/3),15+Math.floor(i/3)*5);
+      for(let i=0;i<n;i++){
+        const enemy=launch(raid.enemyBase,R.models[i%R.models.length],i);
+        enemy.groundTarget=tgt;
+        raid.raiders.push(enemy);
+      }
+      for(let i=0;i<nd;i++)raid.defenders.push(launch(raid.base,R.defModels[i%R.defModels.length],i));
       const dir = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][Math.round(((-R.bearing + Math.PI * 2.5) % (Math.PI * 2)) / (Math.PI / 4)) % 8];
       ui.toast(`<b>Raiders inbound</b> — ${n} fighters from the ${dir}${inCity ? `, making for ${esc(C.name)}` : ''}. ${inCity ? `${esc(C.name)} Defence` : esc(polity.securityName)} is scrambling ${nd}.`, 'bad', 10000);
     }
@@ -4543,21 +4616,18 @@ async function start(fresh) {
         ctrl.pos[0] = a.pos[0] + ux * 0.6; ctrl.pos[2] = a.pos[2] + uz * 0.6;
       }
     }
-    if (!paused && !flight && t > hitUntil && (ride || ctrl.mode === 'walk')) {       // traffic doesn't stop for you
-      const me = ride ? ride.pos : ctrl.pos, near = traffic.filter(v => Math.abs(v.pos[0] - me[0]) < 12 && Math.abs(v.pos[2] - me[2]) < 12);
-      for (const v of cityTraffic.nearby) if (!v.parked && !v.ship && v.car !== mayhem?.rider?.car && Math.abs(v.pos[0] - me[0]) < 12 && Math.abs(v.pos[2] - me[2]) < 12) near.push(v);
-      const v = near.find(q => struckBy(q, me[0], me[1], me[2], ride ? 0.7 : 0.32) && (q.id.startsWith('tr:') ? q.speed * cityTraffic.life.rateOf(q.id) : q.speed) > 1.5);
+    if (!paused && !flight && t > hitUntil && !ride && ctrl.mode === 'walk') {       // traffic doesn't stop for you
+      const me = ctrl.pos, near = traffic.filter(v => !trafficGone.has(v.id) && Math.abs(v.pos[0] - me[0]) < 12 && Math.abs(v.pos[2] - me[2]) < 12);
+      for (const v of cityTraffic.nearby) if (!v.parked && !v.ship && !trafficGone.has('city:'+v.car?.i) && v.car !== mayhem?.rider?.car && Math.abs(v.pos[0] - me[0]) < 12 && Math.abs(v.pos[2] - me[2]) < 12) near.push(v);
+      const v = near.find(q => struckBy(q, me[0], me[1], me[2], 0.32) && (q.id.startsWith('tr:') ? q.speed * cityTraffic.life.rateOf(q.id) : q.speed) > 1.5);
       if (v) {
         hitUntil = t + 2;
         const vs = v.id.startsWith('tr:') ? v.speed * cityTraffic.life.rateOf(v.id) : v.speed;      // (what it's still doing after braking)
         const T = typeOf(v), fx = Math.sin(v.facing), fz = Math.cos(v.facing), dx = me[0] - v.pos[0], dz = me[2] - v.pos[2], side = dx * fz - dz * fx >= 0 ? 1 : -1;
-        const hit = ride ? Math.hypot(Math.sin(ride.facing) * ride.speed - fx * vs, Math.cos(ride.facing) * ride.speed - fz * vs) : vs;
-        if (ride) { ride.speed *= 0.2; hurtPlayer(Math.min(90, hit * 2), `a ${T.name.toLowerCase()} hit you`); }
-        else {
-          ctrl.knock(fx * hit * 0.75 + fz * side * 2, fz * hit * 0.75 - fx * side * 2, 2.5 + hit * 0.18, 1.2 + hit * 0.06);
-          hurtPlayer(Math.min(95, hit * hit * 0.22 * (T.L > 5.5 ? 1.5 : 1) + 6), `a ${T.name.toLowerCase()} hit you`);
-          scare(me, t);
-        }
+        const hit = vs;
+        ctrl.knock(fx * hit * 0.75 + fz * side * 2, fz * hit * 0.75 - fx * side * 2, 2.5 + hit * 0.18, 1.2 + hit * 0.06);
+        hurtPlayer(Math.min(95, hit * hit * 0.22 * (T.L > 5.5 ? 1.5 : 1) + 6), `a ${T.name.toLowerCase()} hit you`);
+        scare(me, t);
       }
     }
     // (from the very list the vehicles were drawn from this frame: asked again here, after a car held at a light has had its wait added to, they'd sit a frame's worth off it and shake)
@@ -4569,9 +4639,11 @@ async function start(fresh) {
     }));
     // and its driver got out: standing by what's left of it (unless there's nothing left of it, or them)
     for (const id of trafficGone) { if (!id.startsWith('tr:') || goneAtBoot.has(id)) continue; const seen = outSince.get(id) ?? outSince.set(id, t).get(id); if (t - seen > 300) continue; const D = wrecks.get(id);      // (a few minutes by it, then they've gone off to sort it out)
-      if (!D?.pos || D.exploded || Math.abs(D.pos[0] - ctrl.pos[0]) > 160 || Math.abs(D.pos[2] - ctrl.pos[2]) > 160) continue;
+      if (!D?.pos || D.exploded || D.falling || Math.hypot(...D.vel)>1 || Math.abs(D.pos[0] - ctrl.pos[0]) > 160 || Math.abs(D.pos[2] - ctrl.pos[2]) > 160) continue;
       const f = D.facing ?? 0, W = (D.W || 1.8) / 2 + 0.9, x = D.pos[0] + Math.cos(f) * W, z = D.pos[2] - Math.sin(f) * W, y = world.groundAt(x, z, D.pos[1] + 1).h;
-      riders.push({ id: id + ':driver', age: 30, pose: 'stand', moving: false, facing: Math.atan2(D.pos[0] - x, D.pos[2] - z), pos: toRender(x, y, z) }); }
+      const person={id:id+':driver',age:30};
+      riders.push({id:person.id, person, driver:true, age:30, pose: 'stand', moving: false, facing: Math.atan2(D.pos[0] - x, D.pos[2] - z), pos: toRender(x, y, z) }); }
+    if (riders.some(r=>r.driver) && !crowd.cast.loading) crowd.cast.prepare(avatar.streetClips);
     window.__riders = riders;
     // the people of the ring you're in, each standing up off its own bit of the curved floor
     const ringPeople = []; { const rb = !flight ? ringHere() : null;
@@ -4657,7 +4729,7 @@ async function start(fresh) {
     if(quays?.deck){
       if(!crowd.cast.loading)crowd.cast.prepare(avatar.streetClips);
       crowd.update(quays.camera(camera,toRender),paused?0:dt,camera.position);
-    } else crowd.update(ringPeople.concat(shipFolk, deckCrew, agents.filter(a => !burntAt(a.pos[0], a.pos[2]) && !lostAt(a.pos)).map(a => ({ ...a, pos: toRender(...a.pos), badge:streetBadge(a.person), uniform: !!(a.person.job && pop.jobById.get(a.person.job)?.security), crew: pop.gangOf?.(a.person.id)?.colour || null })).concat(riders, walkers.map(w => ({ ...w, pos: toRender(...w.pos) })), (mayhem ? mayhem.crowd() : []).map(w => ({ ...w, pos: toRender(...w.pos) })))), paused ? 0 : dt, camera.position);
+    } else crowd.update(ringPeople.concat(shipFolk, deckCrew, agents.filter(a => !burntAt(a.pos[0], a.pos[2]) && !lostAt(a.pos)).map(a => ({ ...a, pos: toRender(...a.pos), badge:streetBadge(a.person), uniform: !!(a.person.job && pop.jobById.get(a.person.job)?.security), crew: pop.gangOf?.(a.person.id)?.colour || null })).concat(riders, walkers.map(w => ({ ...w, person:w.person || (w.age>=18 ? {id:w.id,age:w.age} : null), pos: toRender(...w.pos) })), (mayhem ? mayhem.crowd() : []).map(w => ({ ...w, pos: toRender(...w.pos) })))), paused ? 0 : dt, camera.position);
     if (!flight && !ride && !paused && ctrl.mode === 'walk' && avatar.rig) crowd.cast.avoidPlayer(avatar);
     if (!paused && !dying && !flight && !ride && scrap?.pending && t - scrap.swing >= 0.17 && t - scrap.swing <= 0.75) {
       const landed = scrap.touch ? scrap.touch(avatar.object) : t - scrap.swing >= 0.42;
@@ -4730,6 +4802,7 @@ async function start(fresh) {
     war.step(dt, !!myCraft); combatView.update(war, toRender); drawMarkers();
     strikeTick(dt);
     { const nat = townSociety(planet, s)?.nation; front.step(dt, player.soldier ? nationsOf(planet)[player.soldier.nation] || nat : nat, flight ? flight.pos : ctrl.pos);
+      updateDecks();
       for (const e of front.drain()) {
         if (e.type === 'front') { const R = battleRec(e.F, true); if (R) { front.air = R.battle.air; front.sky = R.battle.sky; } if (liveWar) front.pin = e.F;
           if (battleNear([e.F.x, 0, e.F.z], 9500)) ui.toast(`<b>The front.</b> ${esc(e.F.a.name)} and ${esc(e.F.b.name)} are at ${e.F.state === 'war' ? 'war' : 'it along the border'} here.${R ? ' ' + esc(battleSay(R.battle, clock.now())) + '.' : ''}`, 'bad', 9000); }
@@ -4982,7 +5055,7 @@ async function start(fresh) {
     if (now - fpsT > 1000) {
       fps = frames; frames = 0; fpsT = now;
       const info = renderer.info.render;
-      ui.debug(`${fps} fps · ${info.calls} calls · ${(info.triangles / 1e3).toFixed(0)}k tris · tiles ${terrain.count} (+${terrain.pending}) · pos ${camW.map(v => v.toFixed(0)).join(',')} · jobs ${store.jobs.length} · deltas ${store.deltas.size}`);
+      ui.debug(`${fps} fps · ${info.calls} calls · ${(info.triangles / 1e3).toFixed(0)}k tris · tiles ${terrain.count} (+${terrain.pending}) · pos ${camW.map(v => v.toFixed(0)).join(',')} · ${s.name} · seed ${seedHex(planet.universeSeed)} · yaw ${(cam.yaw*180/Math.PI).toFixed(1)}° · pitch ${(cam.pitch*180/Math.PI).toFixed(1)}°`);
     }
     if (performance.now() - lastSave > 10000) { lastSave = performance.now(); save(); }
     waterTick -= dt; if (waterTick <= 0) { waterTick = 1.5; const [wx0, , wz0] = ctrl.pos; let nearW = ctrl.pos[1] < planet.seaLevel + 90; for (const r of [150, 450, 900]) for (let k = 0; k < 8 && !nearW; k++) { const a = k * 0.785; if ((flight ? rawHeight : surfaceHeight)(planet, wx0 + Math.cos(a) * r, wz0 + Math.sin(a) * r) < planet.seaLevel + 1) nearW = true; } sea.waterNear = nearW; }
@@ -5017,7 +5090,7 @@ async function start(fresh) {
     const deck = !flight && ctrl.where?.b?.plan?.work && fleet.find(q=>!q.off && q.ship.id===ctrl.where.b.key);
     const enclosed = deck && enclosedDeck(camera,deck.decks,ctrl.where.b.plan.layout);
     if (!enclosed && !params.has('norefl') && !cloudW) sea.renderReflection(renderer, scene, camera, [ringView.group, fx.group, grass.group, weatherView.rain, crowd.group, infantryView.group, vehView.group, rocks.group, faunaView.group, prints.group, flora.group].filter(Boolean));
-    renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = (shadowTick++ & 1) === 0 || !!ride || !!flight || ctrl.speed > 4.5 || !!ringHere();     // (in a ring everything's turning: a map a frame stale shakes everyone in it)     // (every other frame only while nothing near you is moving fast: at speed a stale map shakes the car's own shadows)
+    renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = shadowTick++ % (battleSeen && resolution<1 ? 3 : 2) === 0 || !!ride || !!flight || ctrl.speed > 4.5 || !!ringHere();     // (in a ring everything's turning: a map a frame stale shakes everyone in it)     // (every other frame only while nothing near you is moving fast: at speed a stale map shakes the car's own shadows)
     // If this machine can't keep up, draw fewer pixels rather than drop frames; go back up when it can
     { const nowR = performance.now(); rezN++; if (!rezT) rezT = nowR; if (nowR - rezT > 1200) { const fps = rezN * 1000 / (nowR - rezT); rezT = nowR; rezN = 0; const top = pixelLimit(), floor = Math.min(top, params.has('auto') ? 1 : Math.max(0.75, top * 0.5));
       // (a quick step down when it's slow, a slow one back up when there's room; a level that proved too much isn't tried again for a minute, so it doesn't hunt)

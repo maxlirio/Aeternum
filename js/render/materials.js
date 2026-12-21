@@ -4,6 +4,7 @@ import { weathered } from './weathering.js';
 // density. Per-building colour variation rides on vertex colours, keeping one material
 // (one draw call per mesh cell) per surface kind.
 import * as THREE from 'three';
+import { budgetImage } from './image-budget.js';
 import { texture } from './textures.js';
 
 // Baked PBR surfaces (tools/assets/build.py → assets/materials/): colour, normal and
@@ -69,7 +70,9 @@ export function surfaceTexture(url, srgb, tile, anisotropy) {
   let base = surfaceImages.get(url);
   if (!base) {
     const pending = new Set();
-    const texture = new THREE.TextureLoader().load(url, () => {
+    const texture = new THREE.TextureLoader().load(url, async image => {
+      await budgetImage(image, srgb ? 768 : url.includes('_orm.') ? 256 : 512, true);
+      base.ready = true;
       for (const t of pending) t.needsUpdate = true;
       pending.clear();
     }, undefined, () => surfaceImages.delete(url));
@@ -78,7 +81,7 @@ export function surfaceTexture(url, srgb, tile, anisotropy) {
   }
   const t = new THREE.Texture();
   t.source = base.texture.source;
-  if (t.image) t.needsUpdate = true;
+  if (base.ready) t.needsUpdate = true;
   else base.pending.add(t);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.repeat.set(1 / tile, 1 / tile);

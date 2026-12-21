@@ -1,3 +1,4 @@
+import { suitImages } from '../render/image-budget.js';
 import { handPose, fitThumbs, softenGrip } from './hand-pose.js';
 // You, as the ADVENTURER body (assets/adventurer.glb, packed from ~/Developer/ADVENTURER by tools/pack-adventurer.mjs):
 // the same interface as the placeholder (player/avatar.js createPlaceholderAvatar), so the game swaps one for the other
@@ -39,7 +40,7 @@ function aim(bone, child, dir) { bone.getWorldPosition(_v); const c = child.getW
 const soldierURL = './assets/soldier.glb';
 let soldierSource;
 export function soldierRig() {
-  return soldierSource ??= new GLTFLoader().loadAsync(soldierURL)
+  return soldierSource ??= new GLTFLoader().register(suitImages).loadAsync(soldierURL)
     .catch(error=>{ soldierSource = null; throw error; });
 }
 async function soldierCopy() {
@@ -56,7 +57,7 @@ async function soldierCopy() {
 export async function loadAdventurer(url = './assets/adventurer.glb', look = null, pack = null, soldierId = null) {
   const motion = soldierId == null ? null : soldierMotion(soldierId);
   let motionTime = 0, sightLean = 0;
-  const [g] = await Promise.all([pack || (url===soldierURL ? soldierCopy() : new GLTFLoader().loadAsync(url)), loadMixamo().catch(e => console.warn('recorded clips', e)), gripsReady()]), root = g.scene, by = {};
+  const [g] = await Promise.all([pack || (url===soldierURL ? soldierCopy() : new GLTFLoader().register(suitImages).loadAsync(url)), loadMixamo().catch(e => console.warn('recorded clips', e)), gripsReady()]), root = g.scene, by = {};
   if (look || root.getObjectByName('Helm')) try { await wear(root, look || {}); } catch (e) { console.warn('outfit', e); }
   else root.traverse(fitThumbs);
   for (const id of ['sprint', 'rifle_walk', 'rifle_run', 'rifle_strafe_l', 'rifle_strafe_r', 'rifle_back', 'strafe_l', 'strafe_r', 'rifle_aim', 'rifle_fire', 'rifle_draw', 'bayonet', 'slash', 'hook', 'grenade', 'hit_a', 'hit_b', 'punched', 'land_hard', 'jump_down', 'get_up', 'dazed', 'death_front', 'death_back', 'dying', 'prone_fire', 'fight_a', 'fight_b', 'nade_stand', 'nade_crouch', 'jump_run', 'jump_up', 'fall']) { const c = clipFor(id); if (c && !g.animations.some(a => a.name === id)) g.animations.push(c); }      // (the recorded takes: player/mixamo.js)

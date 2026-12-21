@@ -3,6 +3,7 @@
 // Everything that needs "the ground" — terrain meshes, collision, building pads —
 // uses this one function, so they can never disagree.
 import { rawHeight, weathering } from './terrain.js';
+import { pavementAt } from './pavement.js';
 import { settlementNear } from './settlement.js';
 import { outRoutes, nearRoute } from './highways.js';
 import { linksAt } from './network.js';
@@ -59,7 +60,11 @@ export function bareSurfaceAt(planet, x, z, far = false, step = 0) {
 export function surfaceAt(planet, x, z, far = false, step = 0) {
   const b = bareSurfaceAt(planet, x, z, far, step), pad = padAt(planet, x, z);
   if (pad) b.h = lerp(b.h, pad.h, pad.w * (1 - (b.roadW || 0)));
-  if (planet.craters?.length) b.h -= craterAt(planet, x, z);
+  // Keep the terrain beneath intact paving. The asphalt is drawn separately.
+  if (planet.craters?.length && b.city !== 1) {
+    const cut = craterAt(planet, x, z);
+    if (cut && !(b.town && streetAt(planet,x,z) !== null)) b.h -= cut * (1-(b.road || 0));
+  }
   // where a great ship has come down (gen/hulk.js bedsOf; part of the save, like craters): the earth before its dock is ploughed level with the dock's
   // floor, and under its decks the ground it drove through is gone (low: only ever lowered, along a line x,z → x2,z2)
   if (planet.beds?.length) for (const B of planet.beds) { const w = bedW(B, x, z); if (w > 0) b.h = B.low ? Math.min(b.h, lerp(b.h, B.h, w)) : lerp(b.h, B.h, w); }
@@ -89,7 +94,14 @@ export function railHold(planet, x, z, yFeet, reach) {
     const most = Math.max(0.2, r.w / 2 + 0.7 - 0.28 - reach); if (q.d <= most) return null; const a = r.pts[q.i], b = r.pts[Math.min(q.i + 1, r.pts.length - 1)], cx = a[0] + (b[0] - a[0]) * q.f, cz = a[1] + (b[1] - a[1]) * q.f, k = most / (q.d || 1); return [cx + (x - cx) * k, cz + (z - cz) * k]; }
   return null;
 }
-export const surfaceHeight = (planet, x, z) => surfaceAt(planet, x, z).h;
+// Do this before the expensive geology and crater queries. A single street
+// can be sampled thousands of times by soldiers, vehicles and visibility rays.
+function streetAt(planet,x,z) {
+  const s=settlementNear(planet,x,z);
+  if (!s || Math.abs(x-s.cx)>s.R+30 || Math.abs(z-s.cz)>s.R+30) return null;
+  return pavementAt(s,...s.toLocal(x,z));
+}
+export const surfaceHeight = (planet, x, z) => streetAt(planet,x,z) ?? surfaceAt(planet, x, z).h;
 
 // how much a wreck's bed has hold of the ground at (x, z): 0..1
 function bedW(B, x, z) {

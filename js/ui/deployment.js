@@ -1,3 +1,4 @@
+import { loadingHints } from './loading-hints.js';
 import { chart, relief } from './relief.js';
 
 const esc = text => String(text ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -151,6 +152,7 @@ export function deployment({ planet, home, nation, initial, update, previous, ki
       const bar = get('.op-progress');
       bar.hidden = false;
       root.querySelectorAll('button').forEach(button=>button.disabled=true);
+      const stopHints=loadingHints(get('.op-launch'),role);
       let fraction = 0;
       function progress(label, f) {
         fraction = Math.max(fraction, Math.min(1,f));
@@ -159,7 +161,7 @@ export function deployment({ planet, home, nation, initial, update, previous, ki
         bar.querySelector('i').style.setProperty('--fill', (fraction*100)+'%');
       }
       progress('Preparing deployment',0);
-      resolve({ zone:selected, kind:role, progress, close:()=>{ root.remove(); window.render_game_to_text = previousText; } });
+      resolve({ zone:selected, kind:role, progress, close:()=>{ stopHints(); root.remove(); window.render_game_to_text = previousText; } });
     }
     function select(zone, key, focus) {
       choose(zone, key);

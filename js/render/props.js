@@ -166,9 +166,9 @@ export class PropView {
       const v = this.lib.variants.get(name);
       for (const pr of v.prims) {
         const im = new THREE.InstancedMesh(VIEWS.get(pr)?.pop() || share(pr.geometry), pr.material, list.length); im.prim = pr;
-        im.count = 0; im.frustumCulled = false; im.castShadow = true; im.receiveShadow = true;
+        im.count = 0; im.visible=false; im.frustumCulled = true; im.castShadow = true; im.receiveShadow = true;
         if (pr.tinted) im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(list.length * 3), 3);
-        this.group.add(im); this.meshes.push({ im, list, tinted: pr.tinted });
+        this.group.add(im); this.meshes.push({ im, list, tinted: pr.tinted, shown:[] });
       }
     }
     return this.group;
@@ -178,16 +178,28 @@ export class PropView {
     if (!this.meshes) return;
     const R2 = this.R * this.R, L = this.live;
     this.furniture.update(it=>!it.dead && (!L||it.b==null||L.has(it.b)) && (x-it.p[0])**2+(z-it.p[1])**2<R2 && Math.abs(it.y-y)<=7);
-    for (const { im, list, tinted } of this.meshes) {
-      let n = 0;
+    // Placement is static. Repack only when an item enters or leaves
+    // the visible set, and let each batch be culled by its new extent.
+    for (const { im, list, tinted, shown } of this.meshes) {
+      let n = 0, changed=false;
       for (const it of list) {
         const dx = it.p[0] - x, dz = it.p[1] - z;
         if (it.dead || (L && it.b != null && !L.has(it.b)) || dx * dx + dz * dz > R2 || Math.abs(it.y - y) > 7) continue;      // other floors are behind slabs
-        im.setMatrixAt(n, it.m);
-        if (tinted) im.setColorAt(n, it.c);
+        if(shown[n]!==it){
+          shown[n]=it;
+          changed=true;
+          im.setMatrixAt(n, it.m);
+          if (tinted) im.setColorAt(n, it.c);
+        }
         n++;
       }
-      im.count = n; im.instanceMatrix.needsUpdate = true;
+      if(!changed && n===im.count)continue;
+      shown.length=im.count=n;
+      im.visible=n>0;
+      if(!n)continue;
+      im.computeBoundingSphere();
+      if(!changed)continue;
+      im.instanceMatrix.needsUpdate=true;
       if (tinted && im.instanceColor) im.instanceColor.needsUpdate = true;
     }
   }

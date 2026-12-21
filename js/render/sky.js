@@ -46,8 +46,8 @@ export class SkySystem {
     this.sun = new THREE.DirectionalLight(0xffffff, 3);
     this.sun.castShadow = true;
     const sc = this.sun.shadow;
-    sc.mapSize.set(3072, 3072); sc.bias = -0.0004; sc.normalBias = 0.04;
-    const R = 70; Object.assign(sc.camera, { left: -R, right: R, top: R, bottom: -R, near: 1, far: 600 });
+    sc.mapSize.set(2048, 2048); sc.bias = -0.0004; sc.normalBias = 0.04;
+    const R = 52; Object.assign(sc.camera, { left: -R, right: R, top: R, bottom: -R, near: 1, far: 600 });
     scene.add(this.sun, this.sun.target);
     this.ambient = new THREE.HemisphereLight(0x8fa6c4, 0x3a3226, 0.0);
     scene.add(this.ambient);
@@ -106,7 +106,7 @@ export class SkySystem {
     this.sun.color.copy(el > -0.05 ? sunCol : new THREE.Color(0.55, 0.65, 0.9));
     const cover = w ? w.cloud : 0;
     this.sun.intensity = (el > -0.05 ? 5.35 * THREE.MathUtils.smoothstep(el, -0.05, 0.12) : 0.45) * (1 - 0.72 * THREE.MathUtils.smoothstep(cover, 0.45, 0.95));
-    const snap = 70 * 2 / this.sun.shadow.mapSize.x;
+    const snap = this.sun.shadow.camera.right * 2 / this.sun.shadow.mapSize.x;
     const fx = Math.round(focus.x / snap) * snap, fz = Math.round(focus.z / snap) * snap;
     this.sun.target.position.set(fx, focus.y, fz);
     this.sun.position.set(fx + lightDir.x * 300, focus.y + lightDir.y * 300, fz + lightDir.z * 300);
