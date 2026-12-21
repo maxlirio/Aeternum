@@ -1,6 +1,6 @@
 // Against a running local game server, with Chrome, Playwright and
 // three-mesh-bvh@0.8.3 available to Node (development dependencies only).
-// node tools/weapon-contact.mjs http://127.0.0.1:8517 [soldier|warden|lancer|player] [poses|movement|ladder|blades] [soldier-id]
+// node tools/weapon-contact.mjs http://127.0.0.1:8517 [soldier|warden|lancer|player] [poses|movement|ladder|blades|hafts] [soldier-id]
 // Checks the posed skin against the rendered weapon. The hands intentionally
 // touch the grips and are excluded. No game state or save file is loaded.
 import { createRequire } from 'node:module';
@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const modulePath = join(dirname(require.resolve('three-mesh-bvh')), 'index.module.js');
 const [url = 'http://127.0.0.1:8517', suit = 'soldier', mode = 'poses', soldierId = null] = process.argv.slice(2);
-if (!['soldier', 'warden', 'lancer', 'player'].includes(suit) || !['poses', 'movement', 'ladder', 'blades'].includes(mode))
+if (!['soldier', 'warden', 'lancer', 'player'].includes(suit) || !['poses', 'movement', 'ladder', 'blades', 'hafts'].includes(mode))
   throw Error('Invalid suit or test');
 const browser = await chromium.launch({ channel: 'chrome' });
 try {
@@ -163,12 +163,16 @@ try {
       const ladder = { foot: [0, 0, 0], head: [0, 4, 0], roof: [0, 4, 1.3], facing: 0, par: 0.4 };
       const failures = [];
       let frames = 0;
-      const ids = Object.keys(ARMS).filter((id) => mode === 'blades'
+      const ids = Object.keys(ARMS).filter((id) => mode === 'hafts'
+        ? ['axe','maul'].includes(ARMS[id].form) && id === ARMS[id].adv
+        : mode === 'blades'
         ? ARMS[id].form === 'blade' && ARMS[id].reach >= 1.75 && id === ARMS[id].adv
         : ARMS[id].ranged);
       if (!ids.length) throw Error('No matching weapons');
       const { gripOf } = await import('/js/render/weapons.js');
-      let maxGap = 0;
+      const receiver = mode === 'hafts' ? await loadAdventurer('./assets/soldier.glb') : null;
+      const { haftDuration, HAFT_IMPACT } = await import('/js/sim/performance.js');
+      let maxGap = 0, maxBend = 0, maxStep = 0, impacts = 0;
       for (const id of ids) {
         a.setHeld(id);
         for (let j = 0; j < 48; j++) a.update(1 / 30, 0, true);
@@ -180,29 +184,67 @@ try {
           frames++;
           if (Object.keys(contacts).length) failures.push({ id, state, contacts });
         };
-        if (mode === 'blades') {
+        if (mode === 'blades' || mode === 'hafts') {
           const meta = gun.userData.meta;
           const marks = (meta.two ? ['r', 'l'] : ['r']).map(side => {
             const grip = gripOf(meta.adv, side), socket = root.getObjectByName('socket_hand_' + side);
-            const handle = new V().fromArray(side === 'r' ? meta.grip : meta.off);
+            const handle = mode==='hafts'
+              ? new V(0,0,-new V(...grip.p).applyQuaternion(new T.Quaternion(...grip.q).normalize().invert()).z)
+              : new V().fromArray(side === 'r' ? meta.grip : meta.off);
             // A round handle can roll, but the corresponding points on the
             // palm and the centreline of the handle must stay together.
             const palm = handle.clone().applyQuaternion(new T.Quaternion().fromArray(grip.q)).add(new V().fromArray(grip.p));
-            return { side, socket, handle, palm };
+            const bone=k=>root.getObjectByName(k+'_'+side);
+            return { side, socket, handle, palm, wrist:bone('hand'),knuckle:bone('middle_01'),elbow:bone('lowerarm') };
           });
-          for (const speed of [0, 2.5]) {
+          // Repeat the standing moves against a real opponent. Returning
+          // from a stopped blow follows a different path from a full miss.
+          for (const [speed, contact] of receiver ? [[0, false], [2.5, false], [0, true]] : [[0, false], [2.5, false]]) {
+            if (contact) {
+              receiver.object.rotation.y = Math.PI;
+              receiver.object.position.z = meta.two ? 1.32 : 1;
+              receiver.update(1 / 30, 0, true);
+              receiver.object.updateMatrixWorld(true);
+            }
             for (let i = 0; i < 16; i++) a.update(1 / 30, speed, true);
+            for (const m of marks)m.last=null;
             for (let cut = 0; cut < 3; cut++) {
-              if (!a.melee(id)) throw Error('No cut for ' + id);
-              for (let i = 0; i < 32; i++) {
+              let elapsed = 0;
+              const times = [];
+              const hit = () => { times.push(elapsed); impacts++; return true; };
+              hit.model = () => receiver.object;
+              if (!a.melee(id, contact ? hit : null)) throw Error('No cut for ' + id);
+              for (let i = 0; i < (mode==='hafts'?38:32); i++) {
+                elapsed = (i + 1) / 30;
                 a.update(1 / 30, speed, true);
-                const state = { speed, cut, frame: i };
+                const state = { speed, cut, frame: i, contact };
                 check(state);
-                for (const { side, socket, handle, palm } of marks) {
-                  const gap = socket.localToWorld(palm.clone()).distanceTo(gun.localToWorld(handle.clone()));
+                for (const m of marks) {
+                  const {side,socket,handle,palm}=m;
+                  const local=gun.worldToLocal(socket.localToWorld(palm.clone()));
+                  if(mode==='hafts'){
+                    const P=b=>b.getWorldPosition(new V()), joint=P(m.wrist);
+                    const bend=P(m.knuckle).sub(joint).angleTo(joint.sub(P(m.elbow)))*180/Math.PI;
+                    const rot=m.wrist.getWorldQuaternion(new T.Quaternion()).normalize();
+                    const step=m.last?rot.angleTo(m.last)*180/Math.PI:0;
+                    m.last=rot;
+                    maxBend=Math.max(maxBend,bend);
+                    maxStep=Math.max(maxStep,step);
+                    if(bend>55 || step>65)failures.push({id,state,side,bend,step});
+                    if(side==='r' && meta.two){
+                      if(local.z<.13 || local.z>handle.z+.004)failures.push({id,state,z:local.z});
+                      local.z=handle.z;
+                    }
+                  }
+                  const gap=local.distanceTo(handle);
                   if (!(gap <= .003)) failures.push({ id, state, side, gap });
                   maxGap = Math.max(maxGap, gap);
                 }
+              }
+              if (contact) {
+                const expected = HAFT_IMPACT * haftDuration(ARMS[id]);
+                if (times.length !== 1 || Math.abs(times[0] - expected) > .09)
+                  failures.push({ id, cut, times, expected });
               }
             }
           }
@@ -251,7 +293,7 @@ try {
           }
         }
       }
-      return { suit, mode, soldierId, weapons: ids.length, frames, maxGap, failures };
+      return { suit, mode, soldierId, weapons: ids.length, frames, impacts, maxGap, maxBend, maxStep, failures };
     },
     { suit, mode, soldierId },
   );

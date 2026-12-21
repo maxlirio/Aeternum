@@ -16,6 +16,7 @@ function volumes(actor) {
 export function poseContact(prop, hands) {
   const line = new THREE.Line3(), center = new THREE.Vector3(), nearest = new THREE.Vector3();
   const tip = prop?.userData.meta?.tip;
+  const face = prop?.userData.meta?.strikeFace;
   // A closed fist leads with the knuckles. Sweep both ends of each
   // proximal phalanx so a fast jab can make contact between frames.
   const contacts = [];
@@ -34,7 +35,13 @@ export function poseContact(prop, hands) {
   let initialized = false;
   return actor => {
     if (!actor?.visible) return false;
-    if (tip) {
+    if (face) {
+      // Sweep the head between frames so neither a trailing handle nor
+      // the hand sliding down it can stop the blow prematurely.
+      prop.localToWorld(line.start.set(face.x,face.y,face.z-face.span));
+      prop.localToWorld(line.end.set(face.x,face.y,face.z+face.span));
+      points.forEach((point,i)=>line.at(i/(points.length-1),point));
+    } else if (tip) {
       hands[0].getWorldPosition(line.start);
       prop.localToWorld(line.end.fromArray(tip));
       points.forEach((point, i) => line.at(i / (points.length - 1), point));
@@ -47,7 +54,7 @@ export function poseContact(prop, hands) {
         const travel = q.distanceToSquared(p);
         if (!initialized || travel < 1e-8 || travel > 1.44) nearest.copy(p);
         else line.set(q, p).closestPointToPoint(center, true, nearest);
-        const gap = nearest.distanceTo(center) - radius - (tip ? .06 : contacts[i].radius);
+        const gap = nearest.distanceTo(center) - radius - (face ? .032 : tip ? .06 : contacts[i].radius);
         if(gap<distance){
           distance=gap;
           const dir=center.clone().sub(nearest).normalize();

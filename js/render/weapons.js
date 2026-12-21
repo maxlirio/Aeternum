@@ -167,6 +167,13 @@ function advObject(A, W) {
   // (the model's own frame: its origin at the top of the main grip, +z down the bore; meta is in that frame too)
   g.userData.meta = { two: !!A.two, off: W.grip2 || (A.two && A.ranged ? [0, (W.lo?.[1] ?? -0.03) * 0.25, Math.min((W.hi?.[2] ?? 0.4) * 0.55, 0.34)] : null), tip: W.muzzle || [0, 0, W.hi?.[2] ?? 0.3], adv: W.id, grip };
   g.userData.butt = Math.max(0.12, -(W.stock ? W.stock[2] : W.lo ? W.lo[2] : -0.2)); g.userData.drop = (W.muzzle ? W.muzzle[1] : 0.03) + 0.02;
+  // Use each model's cutting edge or hammer face during a swing.
+  if (A.form === 'axe' || A.form === 'maul') {
+    const tip = g.userData.meta.tip[2];
+    g.userData.meta.strikeFace = A.form === 'axe'
+      ? { x: 0, y: W.lo[1], z: tip, span: (W.hi[2] - tip) * .76 }
+      : { x: W.hi[0], y: 0, z: tip, span: .022 };
+  }
   let M = advMade.get(W.id); if (!M) advMade.set(W.id, M = new GLTFLoader().loadAsync(new URL(`../../assets/weapons/${W.id}.glb`, import.meta.url).href).then(q => { q.scene.traverse(o => { if (o.isMesh) { o.castShadow = true; o.frustumCulled = false; } }); return q.scene; }));
   M.then(scene => { g.add(scene.clone(true)); g.userData.ready = true; }).catch(e => console.warn('weapon model', W.id, e));
   return g;

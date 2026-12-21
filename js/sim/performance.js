@@ -24,6 +24,15 @@ export function performanceAt(name, elapsed, previous = elapsed, impact) {
   return { time, response };
 }
 
+// The head crosses the target just after mid-swing. Field combat also
+// needs this timing when the actor is too far away to pose its skeleton.
+export const HAFT_IMPACT = .57;
+export function haftDuration(weapon) {
+  if (weapon.form === 'maul') return 1.13;
+  if (weapon.form === 'axe') return weapon.two ? 1.02 : .71;
+  return 0;
+}
+
 export function advanceAction(take, dt) {
   if (!take.contact || take.out || dt <= 0) return dt;
   const beat = take.contact;

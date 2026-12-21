@@ -1,4 +1,5 @@
 import {streetOrders,followPost} from './street-orders.js';
+import { HAFT_IMPACT, haftDuration } from './performance.js';
 import {ARMS} from '../gen/weapons.js';
 
 // Two sections advance into a defended objective. One of each family per section.
@@ -347,7 +348,10 @@ function act(I,m,dt,all){
         return run([p[0]+Math.sin(a),p[1],p[2]+Math.cos(a)],2.15,'slipping',bearing);
       }
     }
-    const reach=Math.min(w.reach*.87,w.form==='lance'?1.95:w.two?1.46:1.18);
+    // Bring the striking face into reach before committing to the swing.
+    const swing = haftDuration(w);
+    const reach = swing ? (w.two ? (w.form === 'maul' ? 1.33 : 1.46) : 1.04)
+      : Math.min(w.reach*.87,w.form==='lance'?1.95:w.two?1.46:1.18);
     if(e&&d<reach+.08&&visible(I,m,e)){
       if(m.cool>.28 && m.cool<.82){
         const yaw=bearing+Math.PI+m.turnBias*.67;
@@ -356,7 +360,8 @@ function act(I,m,dt,all){
       stop('guarding');
       if(m.cool<=0 && m.speed<.58 && Math.abs(delta(bearing,m.facing))<.25){
         m.stab=I.t;I.events.push({type:'swing',p:m.pos,weapon:m.weapon});
-        m.cool=Math.max(w.every,1.35);m.pending={at:I.t+.39,other:e};
+        m.cool=Math.max(w.every,1.35);
+        m.pending={at:I.t+(swing ? swing * HAFT_IMPACT : .39),other:e};
       }
       return;
     }

@@ -8,9 +8,10 @@ import { handPose, fitThumbs, softenGrip } from './hand-pose.js';
 import { muzzlePlume, flashAt } from '../render/muzzle.js';
 import { recoilMotion } from '../game/weapon-feel.js';
 import {soldierMotion} from './soldier-motion.js';
+import { haftPose } from './haft-pose.js';
 import { bladePose, dropBlade } from './blade-pose.js';
 import {firearmPose} from './firearm-pose.js';
-import { advanceAction } from '../sim/performance.js';
+import { advanceAction, HAFT_IMPACT, haftDuration } from '../sim/performance.js';
 import { copyRig } from '../render/sparring.js';
 import { boxingStrikes } from '../render/boxing.js';
 import { poseContact } from './pose-contact.js';
@@ -139,13 +140,15 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     take.swing = true;
     take.end = take.to;
     const boxing = take.id.startsWith('box_');
-    const time = boxing ? .36 : fitBlade ? take.from + .5 * (take.to - take.from) : accent(take);
-    take.rate = Math.max(take.rate, Math.min(2.2, (time - take.from) / 0.45));
+    const time = boxing ? .36 : fitBlade
+      ? take.from + (take.haft ? HAFT_IMPACT : .5) * (take.to - take.from)
+      : accent(take);
+    if (!take.haft) take.rate = Math.max(take.rate, Math.min(2.2, (time - take.from) / 0.45));
     if (notify?.model) {
       take.touch = boxing ? poseContact(null,[take.id === 'box_jab' ? by.hand_l : by.hand_r])
         : poseContact(held.children[0], [by.hand_r, by.hand_l]);
       take.notify = notify;
-      take.startCheck = take.from + (time - take.from) * 0.49;
+      take.startCheck = take.from + (take.haft ? (take.to - take.from) * .33 : (time - take.from) * .49);
     } else if (notify) take.contact = { time, notify, pending: true, hold: 0 };
     return true;
   }
@@ -154,7 +157,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     for (const T of takes) { if (!T.out) { T.t += advanceAction(T, dt) * T.rate; if (T.t >= T.to) { if (T.loop) T.t = T.t - T.to + (T.from || 0); else if (T.hold) T.t = T.to - 1e-3; else { T.t = T.to - 1e-3; T.out = true; T.done?.(); } } }
       if (T.swing && !T.out) {
         const elapsed = (T.t - T.from) / T.rate, remaining = (T.to - T.t) / T.rate;
-        T.k = THREE.MathUtils.smoothstep(elapsed, 0, 0.14) * THREE.MathUtils.smoothstep(remaining, 0, 0.23);
+        T.k = THREE.MathUtils.smoothstep(elapsed, 0, 0.14) * THREE.MathUtils.smoothstep(remaining, 0, T.haft ? (T.end-T.from)/T.rate*.32 : .23);
       } else T.k = Math.max(0, Math.min(1, T.k + (T.out ? -1 : 1) * dt * (T.fast ? 16 : T.hold && !T.loop ? 4 : 7)));
       T.A.time = T.t; T.A.weight = T.k * T.w * (T.upper ? 4 : 1); }
     for (let i = takes.length - 1; i >= 0; i--) if (takes[i].out && takes[i].k <= 0) { takes[i].A.weight = 0; takes[i].A.stop(); takes.splice(i, 1); } }
@@ -210,7 +213,9 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     // Both body packs include the standing cuts. Only some packs include
     // the travelling one-handed takes, whose root spins away from the target.
     const useBlade = A.form === 'blade' && k !== 'knife' && FIGHT.great.blows.every(n => clip(n));
-    const blows = (useBlade ? FIGHT.great : F).blows.filter(n => clip(n)); return blows.length && clip(F.idle) ? { ...F, kind: k, blows, useBlade } : null; };
+    const haft = haftDuration(A) > 0;
+    const blows = (useBlade || haft ? FIGHT.great : F).blows.filter(n => clip(n));
+    return blows.length && clip(F.idle) ? { ...F, kind: k, blows, useBlade, haft } : null; };
   // the left hand onto its stored grip on what the right hand holds (a greatsword's hilt, a hammer's haft): its socket where the thing wants it, the arm after it
   const leftOn = k => { const gun = held.children[0], S = by.socket_hand_l; if (!gun || !stored.l || !S || !by.upperarm_l) return; root.updateMatrixWorld(true);
     const gq = gun.getWorldQuaternion(new THREE.Quaternion()), gp = gun.getWorldPosition(new THREE.Vector3()), oq = new THREE.Quaternion().fromArray(stored.l.q), op = new THREE.Vector3().fromArray(stored.l.p);
@@ -440,6 +445,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
         // a make with stored grips lies in the hand as its grip has it; one without, by its grip point in the middle of the palm
         if (adv) { stored.r = softenGrip(gripOf(adv, 'r'), 'r', by); stored.l = softenGrip(gripOf(supportPattern(adv), 'l'), 'l', by); if (stored.r) { gun.position.fromArray(stored.r.p); gun.quaternion.fromArray(stored.r.q); } else gun.position.fromArray(gun.userData.meta.grip).multiplyScalar(-1); }
         if (adv && fight?.useBlade) fitBlade = bladePose(root, by, gun, stored);
+        if (adv && fight?.haft) fitBlade = haftPose(root, by, gun, stored, W.form === 'axe');
       }
     },
     // k 0..1 how far the gun's up; pitch the camera's (+ looking down)
@@ -459,7 +465,12 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       }
       if (!fight) return gesture(play('slash', { from: 0.3, to: 1.9, rate: 1.5, upper: true }), notify);
       const name = fight.blows[blowN++ % fight.blows.length];
-      return gesture(play(name, { rate: 1.08, upper: lastSpeed > 0.6 }), notify);
+      const take = play(name, { rate: 1.08, upper: lastSpeed > 0.6 });
+      if (take && fight.haft && fitBlade) {
+        take.haft = true;
+        take.rate = (take.to - take.from) / haftDuration(W);
+      }
+      return gesture(take, notify);
     },
     moveDir(a) { moveAng = a; },
     guard(on) { guard = !!on; },      // (fists up, squared up to someone: you step round them sideways)
@@ -670,6 +681,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       if (plume) flashAt(plume, held.children[0], shotAge, ARMS[heldId], 1+.17*Math.sin(shotIndex*8.4));
       for (const take of takes) {
         if (!take.touch || take.out || dt <= 0 || take.t < take.startCheck || take.k < 0.45) continue;
+        if (take.haft && take.t > take.from + .73 * (take.end - take.from)) { take.touch=null; continue; }
         if (take.id.startsWith('box_') && take.t > .5) { take.touch=null; continue; }
         const person = take.notify.model();
         const strike=take.touch(person);if (!strike) continue;
