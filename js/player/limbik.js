@@ -40,6 +40,20 @@ export function solveLimb(upper, lower, end, target, pole) {
   return Math.max(0, full - d);
 }
 
+// Point the forearm along the solved bones and let it take the roll.
+// Otherwise the glove twists around a motionless cuff.
+export function orientWrist(elbow, hand, axis, desired, seat = 0) {
+  const fore = desired.clone().multiply(hand.userData.q0.clone().invert());
+  const line = hand.position.clone().normalize().applyQuaternion(fore);
+  fore.premultiply(new THREE.Quaternion().setFromUnitVectors(line, axis));
+  // Both frames point along the solved forearm. Distribute the twist
+  // across the approach instead of unwinding in the final two frames.
+  if (seat > 0) fore.slerp(elbow.getWorldQuaternion(new THREE.Quaternion()), seat);
+  elbow.quaternion.copy(elbow.parent.getWorldQuaternion(new THREE.Quaternion()).invert()).multiply(fore);
+  hand.quaternion.copy(fore.invert()).multiply(desired);
+  elbow.updateMatrixWorld(true);
+}
+
 const v3 = a => new THREE.Vector3(a[0], a[1], a[2]);
 // A world rotation whose local axes X, Y, Z point along the three given (orthonormal) vectors.
 const basis = (x, y, z) => new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));

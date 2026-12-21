@@ -9,7 +9,7 @@ import { muzzlePlume, flashAt } from '../render/muzzle.js';
 import { recoilMotion } from '../game/weapon-feel.js';
 import {soldierMotion} from './soldier-motion.js';
 import { haftPose } from './haft-pose.js';
-import { bladePose, dropBlade } from './blade-pose.js';
+import { bladePose, dropBlade, fitKnifeWrist } from './blade-pose.js';
 import { weaponCarry } from './weapon-carry.js';
 import {firearmPose} from './firearm-pose.js';
 import { advanceAction, HAFT_IMPACT, haftDuration } from '../sim/performance.js';
@@ -564,6 +564,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       // a long gun ready (the recorded rifleman's stance, firing when you are); else the weapon's own idle
       { const up = long && gunUp > 0.3, want = up ? act.rifle_aim || aimIdle : aimIdle; for (const A of [act.rifle_aim, act.rifle_fire, aimIdle]) if (A && A !== want) A.weight += (0 - A.weight) * Math.min(1, dt * 6);
         if (want && !pose) { want.play(); want.weight += ((speed < 0.3 ? 1 : 0) * (up ? 1 : 1 - gunUp) - want.weight) * Math.min(1, dt * 6); } }
+      if (aimIdle && mounts) aimIdle.weight = Math.min(aimIdle.weight, mounts.stance());
       if (fightUp) fightUp.weight += (0 - fightUp.weight) * Math.min(1, dt * 8);
       firing = Math.max(0, firing - dt);
       // prone: down on your front, the rifle in front of you (the recorded take, its shots played while you fire)
@@ -716,6 +717,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       // Body contact and recoil must finish before constraining the weapon.
       if (fallingBlade?.(dt)) fallingBlade = null;
       if (fitBlade && !pose && !climb) fitBlade(takes, speed);
+      else if (fight?.kind === 'knife' && !pose && !climb) fitKnifeWrist(by);
       if (fitted) fitGun(held.children[0], stored, ARMS[heldId], dt, speed, prone ? 1 : gunUp, gunPitch, kick, riflePhase, shotAge, sightFit, presentation);
       mounts?.update(dt);
       if (plume) flashAt(plume, held.children[0], shotAge, ARMS[heldId], 1+.17*Math.sin(shotIndex*8.4));

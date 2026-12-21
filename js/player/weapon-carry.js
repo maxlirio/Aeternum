@@ -103,6 +103,7 @@ function mount(root, by, planet, id, index, sling) {
     id,
     back,
     ranged: !!arm.ranged,
+    two: !!arm.two,
     left,
     carrier,
     gun,
@@ -180,11 +181,41 @@ function transfer(root, by, hands, slot, source, t) {
   if (back) {
     gun.position.copy(grip).applyQuaternion(slot.roll).negate();
     gun.quaternion.copy(slot.roll);
-    shoulderDraw(by, hands, slot, source, t);
-    const free = 1 - ease(t, 0.67, 0.98);
-    const rest = other.clone().add(rel(0.126, -0.514, 0.136));
-    reach(by, 'l', rest, null, other.clone().add(rel(0.22, -0.42, -0.14)), free);
-    if (t < 0.78) hands[1]?.pose('rest');
+    // Capture the fitted support wrist before the right arm moves the
+    // hidden reference weapon. Approach the moving fore-end from below.
+    const goal = P(by.hand_l);
+    const socket = source.worldToLocal(goal.clone());
+    const fingerFrame = R(by.hand_l).invert().multiply(R(source));
+    const wrist = by.hand_l.quaternion.clone();
+    const elbow = P(by.lowerarm_l);
+    // Bring the weight in first. Give the off hand the last part
+    // of the beat to take the weight without chasing the muzzle.
+    const lead = 0.097 * ease(t, 0.575, 0.814);
+    shoulderDraw(by, hands, slot, source, Math.min(1, t + lead));
+    const approach = ease(t, 0.61, 0.965);
+    const seat = slot.two ? ease(t, 0.916, 0.978) : ease(t, 0.5, 0.932);
+    const rest = other.clone().add(rel(0.115, -0.49, 0.139));
+    const pole = other
+      .clone()
+      .add(rel(0.215, -0.41, -0.17))
+      .lerp(elbow, slot.two ? approach : 0);
+    if (slot.two) {
+      const target = gun.localToWorld(socket);
+      const gap = 4 * approach * (1 - approach);
+      const follow = target.sub(goal).clampLength(0, 0.055);
+      rest.lerp(goal.addScaledVector(follow, ease(t, 0.745, 0.89)), approach);
+      rest.addScaledVector(rel(0.033, -0.06, -0.014), gap);
+      const below = ease(t, 0.68, 0.82) * (1 - ease(t, 0.81, 0.961));
+      rest.addScaledVector(slot.ranged ? rel(-0.033, -0.075, -0.069) : rel(0.068, -0.015, -0.045), below);
+      const reachLimit = (by.lowerarm_l.position.length() + by.hand_l.position.length()) * 0.959;
+      const delta = rest.clone().sub(other);
+      if (delta.length() > reachLimit) rest.copy(other).add(delta.setLength(reachLimit));
+    }
+    reach(by, 'l', rest, null, pole, 1 - seat);
+    by.hand_l.quaternion.slerpQuaternions(by.hand_l.userData.q0, wrist, ease(t, 0.68, 0.94));
+    const axis = slot.ranged ? new V(0, 0, 1).applyQuaternion(fingerFrame) : undefined;
+    hands[1]?.approach(ease(t, 0.58, 0.816), MathUtils.clamp((t - 0.876) / 0.118, 0, 1), axis);
+    by.hand_l.updateMatrixWorld(true);
     return;
   }
   const center = shoulder.clone().lerp(other, 0.5);
@@ -221,16 +252,13 @@ function transfer(root, by, hands, slot, source, t) {
     }
     rotation.slerp(base.clone().multiply(turn(0.81, 0, 0)), across).slerp(end, finish);
   }
-  const local = R(carrier).invert();
-  gun.quaternion.copy(local).multiply(rotation);
-  gun.position.copy(at).sub(P(carrier)).applyQuaternion(local).sub(grip.clone().applyQuaternion(gun.quaternion));
 
   // Recover the exact gun-to-wrist transform from the fitted combat pose.
   const inverse = end.clone().invert();
   const offset = P(by.hand_r).sub(ready).applyQuaternion(inverse);
   const handQ = inverse.multiply(R(by.hand_r));
   if (slot.blade) {
-    const twist = new Q().setFromAxisAngle(new V(0, 0, 1), -Math.PI * (1 - ease(t, 0.45, 0.76)));
+    const twist = new Q().setFromAxisAngle(new V(0, 0, 1), -2.72 * (1 - ease(t, 0.386, 0.744)));
     offset.applyQuaternion(twist);
     handQ.premultiply(twist);
   }
@@ -239,6 +267,7 @@ function transfer(root, by, hands, slot, source, t) {
   const pole = shoulder.clone().add(rel(-0.56, -0.065, -0.12 - 0.27 * across));
   const right = graspAt(by, 'r', at, offset.applyQuaternion(rotation), wrist, pole, 1 - ease(t, 0.77, 0.95));
   const rest = shoulder.clone().add(rel(-0.23, -0.46, 0.15));
+  if (!left) right.addScaledVector(side, 0.044 * 4 * grasp * (1 - grasp));
   if (!left && !slot.ranged && !slot.blade) right.addScaledVector(side, 0.014 * (1 - ease(t, 0.26, 0.46)));
   if (left) {
     // The left hand lifts a left-side item into reach. The right hand
@@ -246,15 +275,29 @@ function transfer(root, by, hands, slot, source, t) {
     const take = ease(t, 0.44, 0.7);
     right.lerp(rest, 1 - take);
     wrist.slerp(R(by.lowerarm_r).multiply(by.hand_r.userData.q0), 1 - take);
-    if (t < 0.64) hands[0]?.pose('rest', 'cup', take);
+    hands[0]?.approach(take, MathUtils.clamp((t - 0.58) / 0.16, 0, 1));
   } else {
     right.lerp(rest, 1 - grasp);
     wrist.slerp(R(by.lowerarm_r).multiply(by.hand_r.userData.q0), 1 - grasp);
-    if (t < 0.19) hands[0]?.pose('rest', 'cup', grasp);
+    hands[0]?.approach(
+      grasp,
+      MathUtils.clamp((t - 0.115) / 0.16, 0, 1),
+      slot.ranged ? new V(0, -1, 0).applyQuaternion(handQ.invert()) : undefined
+    );
   }
   reach(by, 'r', right, wrist, pole, 1 - ease(t, 0.82, 1));
-  const hold = left ? grasp * (1 - ease(t, 0.66, 0.86)) : 0;
+  // Once the tip is clear, drive the visible item from the actual
+  // hand socket. The arm may reach its limit before the nominal track.
+  const locked = left ? ease(t, 0.642, 0.75) : ease(t, 0.49, 0.614);
+  if (locked > 0) {
+    at.lerp(source.localToWorld(grip.clone()), locked);
+    rotation.slerp(R(source), locked);
+  }
+  gun.quaternion.copy(R(carrier).invert()).multiply(rotation);
+  gun.position.copy(carrier.worldToLocal(at.clone())).sub(grip.clone().applyQuaternion(gun.quaternion));
+  const hold = left ? grasp * (1 - ease(t, 0.607, 0.807)) : 0;
   const support = other.clone().add(rel(0.192, -0.5, 0.155));
+  if (left) support.addScaledVector(side, 0.086 * 4 * grasp * (1 - grasp));
   const normal = R(by.lowerarm_l).multiply(by.hand_l.userData.q0);
   const leftPole = other.clone().add(rel(0.48, -0.045, -0.38));
   if (left) {
@@ -266,15 +309,42 @@ function transfer(root, by, hands, slot, source, t) {
       .multiply(palm.invert())
       .multiply(R(by.hand_l));
     const leftOffset = forward.multiplyScalar(-0.078).add(rel(0.029, 0.002, 0));
+    if (slot.blade) {
+      // Slide to the pommel and offer the clear part of the handle.
+      const pass = ease(t, 0.48, 0.634);
+      leftOffset.addScaledVector(new V(0, 0, -1).applyQuaternion(rotation), 0.047 * pass);
+    }
     support.lerp(graspAt(by, 'l', at, leftOffset, contact, leftPole, 1), hold);
     normal.slerp(contact, hold);
   }
   reach(by, 'l', support, normal, leftPole, 1 - finish);
-  if (t < 0.75) hands[1]?.pose('rest', 'cup', hold);
+  // Close around the left-side item, then release it finger by finger
+  // once the right hand has arrived.
+  const close = left ? ease(t, 0.135, 0.26) * (1 - ease(t, 0.565, 0.682)) : 0;
+  if (t < 0.86) hands[1]?.cup(hold, close * (slot.blade ? 0.51 : 0.36));
+  else hands[1]?.approach(0, (t - 0.86) / 0.14);
 }
 
 export function weaponCarry(root, by, hands, held, equip, sling) {
   const rack = [null, null, null];
+  // Keep transitions in the character's local frame. A step or a camera
+  // turn between frames must carry the arms along with the chest.
+  const joints = [
+    by.spine_01,
+    by.spine_02,
+    by.spine_03,
+    ...['r', 'l'].flatMap((side, i) => [
+      ...['clavicle', 'upperarm', 'lowerarm', 'hand'].map((k) => by[k + '_' + side]),
+      ...(hands[i]?.bones || []),
+    ]),
+  ].filter(Boolean);
+  const capture = () => joints.map((j) => j.quaternion.clone());
+  function blendFrom(pose, weight) {
+    if (!pose || weight <= 0) return;
+    joints.forEach((j, i) => j.quaternion.slerp(pose[i], weight));
+    by.spine_01.updateMatrixWorld(true);
+  }
+  let release = null;
   let active = null,
     desired = null,
     action = null;
@@ -287,6 +357,7 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
     slot.gun.quaternion.copy(slot.roll);
   }
   function instant(id) {
+    release = null;
     reset(action?.slot);
     action = null;
     active = desired = id;
@@ -308,11 +379,19 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
       } else instant(desired);
       return;
     }
+    const origin = drawing ? capture() : null;
+    release = null;
     if (drawing) {
       active = id;
       equip(id);
     }
-    action = { slot, drawing, age: 0, duration: slot.back ? 1.22 : slot.left ? 0.76 : 0.53 };
+    action = {
+      slot,
+      drawing,
+      origin,
+      age: 0,
+      duration: slot.back ? 1.46 : slot.left ? 1.04 : slot.blade || !slot.ranged ? 0.91 : 0.78,
+    };
   }
   return {
     load(planet, loadout, inventory) {
@@ -335,6 +414,12 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
       }
       begin();
     },
+    stance() {
+      // Blend the hips into the weapon stance too, including when reversing
+      // an interrupted switch. AnimationMixer actions default to full weight.
+      if (!action) return 1;
+      return ease(action.drawing ? action.age : action.duration - action.age, 0, 0.21);
+    },
     handling() {
       return action ? (action.drawing ? 'Drawing ' : 'Stowing ') + ARMS[active].name : '';
     },
@@ -351,10 +436,18 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
           slot.align();
           slot.gun.visible = slot.id !== active || action?.slot === slot;
         }
-      if (!action) return;
+      if (!action) {
+        if (release) {
+          release.age += dt;
+          blendFrom(release.pose, 1 - ease(release.age, 0, 0.21));
+          if (release.age >= 0.21) release = null;
+        }
+        return;
+      }
       const { slot, drawing, duration } = action;
       held.visible = false;
       if (!slot.gun.userData.ready || !held.children[0]?.userData.ready) {
+        if (drawing) blendFrom(action.origin, 1);
         // Never strand the player in a failed or interrupted model load.
         action.wait = (action.wait || 0) + dt;
         if (action.wait > 2 || slot.gun.userData.failed) instant(desired);
@@ -362,11 +455,15 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
       }
       action.age += dt;
       const progress = Math.min(1, action.age / duration);
-      transfer(root, by, hands, slot, held.children[0], drawing ? progress : 1 - progress);
+      const time = (drawing ? progress : 1 - progress) * duration;
+      const t = MathUtils.clamp((time - 0.085) / (duration - 0.085), 0, 1);
+      transfer(root, by, hands, slot, held.children[0], t);
+      blendFrom(action.origin, 1 - ease(time, 0, 0.156));
       if (progress < 1) return;
       reset(slot);
       action = null;
       if (!drawing) {
+        release = { pose: capture(), age: 0 };
         active = null;
         equip(null);
       }

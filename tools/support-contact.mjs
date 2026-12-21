@@ -68,7 +68,7 @@ try {
         }
       });
       if (!parts.length) throw Error('Empty gun for ' + id);
-      let support, indexed;
+      let support, indexed, freeWrist;
       function sample(pose, aimed = false) {
         actor.object.updateMatrixWorld(true);
         inverse.copy(gun.matrixWorld).invert();
@@ -94,15 +94,26 @@ try {
           }
         }
         const muzzle = gun.userData.meta.tip[2] - glove.max.z;
-        // On a sidearm the two gloves share a single grip. Test in
+        // During aim the two gloves share a single pistol grip. Test in
         // gun space so world movement and the slide stroke cancel out.
         if (!ARMS[id].two) {
           const point = (bone) => bone.getWorldPosition(new T.Vector3()).applyMatrix4(inverse);
           const supportAt = point(hand);
-          support ??= supportAt;
-          const drift = supportAt.distanceTo(support);
-          wristDrift = Math.max(wristDrift, drift);
-          if (!(drift < 0.002)) failures.push({ id, pose, wristDriftMm: mm(drift) });
+          // The lowered pistol is carried one-handed. During the raise the
+          // support wrist must approach the firing hand before locking on.
+          const separation = point(actor.object.getObjectByName('hand_r')).distanceTo(supportAt);
+          if (pose === 'low') {
+            freeWrist = separation;
+            if (separation < 0.27) failures.push({ id, pose, separation });
+          } else if (pose === 'raise') {
+            if (separation >= freeWrist) failures.push({ id, pose, separation, freeWrist });
+          } else {
+            support ??= supportAt;
+            const drift = supportAt.distanceTo(support);
+            wristDrift = Math.max(wristDrift, drift);
+            if (separation > 0.18 || drift >= 0.002)
+              failures.push({ id, pose, separation, wristDriftMm: mm(drift) });
+          }
           const tip = point(finger);
           indexed ??= tip;
           if (aimed) {

@@ -13,7 +13,7 @@ try {
   );
   await page.goto(new URL('/draw-check', process.argv[2] || 'http://127.0.0.1:8517').href);
   const data = await page.evaluate(async () => {
-    const { Vector3: V, Quaternion: Q } = await import('three');
+    const { Vector3: V, Quaternion: Q, Matrix4 } = await import('three');
     const { loadAdventurer } = await import('/js/player/adventurer.js');
     const { lookOf } = await import('/js/game/outfits.js');
     const { itemsOf } = await import('/js/game/service.js');
@@ -23,62 +23,159 @@ try {
     const root = a.object,
       B = (n) => root.getObjectByName(n),
       P = (n) => B(n).getWorldPosition(new V());
-    const seen = new Set(),
-      results = [];
-    for (const { id } of itemsOf('primary')) {
-      const m = M[ARMS[id].adv];
-      if (seen.has(m.id)) continue;
-      seen.add(m.id);
-      a.setHeld(null, true);
-      a.setLoadout({ primary: id });
-      const g = B('carried_' + id);
-      a.setHeld(id);
-      const source = a.heldObject();
-      for (let i = 0; i < 500 && (!g.userData.ready || !source.userData.ready); i++)
-        await new Promise((r) => setTimeout(r, 10));
-      if (!source.userData.ready || !g.userData.ready) throw Error('Model failed ' + id);
-      let last = null,
-        prev = null;
-      const s = { id, bend: 0, step: 0, turn: 0, rise: 0, error: 0, grip: 0 };
-      for (let i = 0; i <= 76; i++) {
-        a.update(1 / 60, 0, true);
-        const sh = P('upperarm_r'),
-          el = P('lowerarm_r'),
-          wr = P('hand_r'),
-          pm = P('middle_01_r');
-        const fore = wr.clone().sub(el),
-          palm = pm.clone().sub(wr);
-        const gun = g.visible ? g : source;
-        const q = gun.getWorldQuaternion(new Q());
-        if (i > 0 && i < 69) s.bend = Math.max(s.bend, Math.round((180 / Math.PI) * palm.angleTo(fore)));
-        if (last) s.step = Math.max(s.step, Math.round(el.distanceTo(last) * 1000));
-        if (prev) s.turn = Math.max(s.turn, Math.round((q.angleTo(prev) * 180) / Math.PI));
-        if (i < 30) s.rise = Math.max(s.rise, Math.round(1000 * (el.y - sh.y)));
-        if (i === 27) {
-          const at = gun.localToWorld(new V(...m.grip));
-          s.grip = Math.round(1000 * pm.distanceTo(at));
-          s.error = Math.round(1000 * at.distanceTo(B('mount_0').getWorldPosition(new V())));
-        }
-        last = el;
-        prev = q;
+    const results = [];
+    const degrees = (angle) => Math.round((angle * 180) / Math.PI);
+    const fingers = ['thumb', 'index', 'middle', 'ring', 'pinky'];
+    const watch = ['r', 'l'].flatMap((side) =>
+      ['lowerarm', 'hand', ...fingers.flatMap((name) => ['01', '02', '03'].map((k) => name + '_' + k))].map(
+        (name) => B(name + '_' + side)
+      )
+    );
+    // Check the actual skinned fingers as they approach the handguard.
+    // The handguard's local box is conservative around its bevels.
+    const points = [];
+    root.traverseVisible((mesh) => {
+      if (!mesh.isSkinnedMesh) return;
+      const indices = mesh.geometry.attributes.skinIndex;
+      for (let i = 0; i < indices.count; i++) {
+        const bone = mesh.skeleton.bones[indices.getX(i)].name;
+        if (/^(?:thumb|index|middle|ring|pinky)_0[123]_l$/.test(bone)) points.push({ mesh, i });
       }
-      if (!a.weaponReady(id)) throw Error('Unfinished ' + id);
-      results.push(s);
+    });
+    if (!points.length) throw Error('No skinned glove');
+    let guardFrames = 0;
+    function checkSupport(gun, s) {
+      const guard = gun.getObjectByName('handguard');
+      if (!guard) throw Error('No handguard');
+      guardFrames++;
+      guard.geometry.boundingBox || guard.geometry.computeBoundingBox();
+      const { min, max } = guard.geometry.boundingBox;
+      const inv = new Matrix4().copy(guard.matrixWorld).invert(),
+        p = new V();
+      for (const { mesh, i } of points) {
+        mesh.getVertexPosition(i, p).applyMatrix4(mesh.matrixWorld).applyMatrix4(inv);
+        const d = Math.min(p.x - min.x, max.x - p.x, p.y - min.y, max.y - p.y, p.z - min.z, max.z - p.z);
+        s.inside = Math.max(s.inside, Math.round(d * 1000));
+      }
+    }
+    for (const slot of ['primary', 'sidearm', 'melee']) {
+      const seen = new Set();
+      for (const { id } of itemsOf(slot)) {
+        const m = M[ARMS[id].adv];
+        if (seen.has(m.id)) continue;
+        seen.add(m.id);
+        a.setHeld(null, true);
+        a.setLoadout({ [slot]: id });
+        for (let i = 0; i < 30; i++) a.update(1 / 60, 0, true);
+        const g = B('carried_' + id);
+        let last = P('lowerarm_r'),
+          prev = g.getWorldQuaternion(new Q());
+        const previous = watch.map((j) => j.quaternion.clone());
+        const s = {
+          id,
+          slot,
+          bend: 0,
+          step: 0,
+          turn: 0,
+          rise: 0,
+          grip: Infinity,
+          inside: 0,
+          arm: 0,
+          finger: 0,
+          slip: 0,
+        };
+        a.setHeld(id);
+        const source = a.heldObject();
+        for (let i = 0; i < 500 && (!g.userData.ready || !source.userData.ready); i++)
+          await new Promise((r) => setTimeout(r, 10));
+        if (!source.userData.ready || !g.userData.ready) throw Error('Model failed ' + id);
+        const wrist = new V(),
+          grip = new V(...m.grip);
+        for (const next of [id, null]) {
+          a.setHeld(next);
+          let ready = 0;
+          for (let i = 0; ready < 14 && i < 142; i++) {
+            a.update(1 / 60, 0, true);
+            if (a.weaponReady(next)) ready++;
+            const el = P('lowerarm_r'),
+              sh = P('upperarm_r'),
+              wr = P('hand_r'),
+              pm = P('middle_01_r');
+            const gun = g.visible ? g : source;
+            const q = gun.getWorldQuaternion(new Q());
+            s.step = Math.max(s.step, Math.round(last.distanceTo(el) * 1000));
+            s.turn = Math.max(s.turn, degrees(prev.angleTo(q)));
+            last = el;
+            prev = q;
+            watch.forEach((joint, j) => {
+              const key = /^hand|^lowerarm/.test(joint.name) ? 'arm' : 'finger';
+              s[key] = Math.max(s[key], degrees(previous[j].angleTo(joint.quaternion)));
+              previous[j].copy(joint.quaternion);
+            });
+            if (m.id === 'm_caldera_longbow') checkSupport(gun, s);
+            if (slot === 'primary') {
+              const mounted = gun.localToWorld(grip.clone()).distanceTo(P('mount_0')) < 0.002;
+              if (mounted) {
+                s.rise = Math.max(s.rise, Math.round((el.y - sh.y) * 1000));
+                s.grip = Math.min(s.grip, Math.round(pm.distanceTo(P('mount_0')) * 1000));
+              }
+              s.bend = Math.max(s.bend, degrees(pm.sub(wr).angleTo(wr.sub(el))));
+            } else if (next && ready === 1) {
+              // The final wrist must already be seated before the visible
+              // copy on the holster switches to the held model.
+              s.slip = Math.round(wrist.distanceTo(gun.worldToLocal(wr)) * 1000);
+            } else if (next && !ready) wrist.copy(gun.worldToLocal(wr));
+          }
+          if (ready < 14) throw Error('Stalled transfer ' + id);
+        }
+        results.push(s);
+      }
+    }
+    if (!guardFrames) throw Error('Missing support-hand check');
+    // Test several full strides. A stationary guard can mask a sharply bent
+    // wrist as the running animation pulls the shoulder away from the grip.
+    for (const [id, slot, hands] of [
+      ['b_greatsword', 'primary', ['r', 'l']],
+      ['b_vibro_knife', 'melee', ['r']],
+    ]) {
+      a.setLoadout({ [slot]: id });
+      a.setHeld(id, true);
+      const source = a.heldObject();
+      for (let i = 0; i < 500 && !source.userData.ready; i++) await new Promise((r) => setTimeout(r, 10));
+      if (!source.userData.ready) throw Error('Model failed ' + id);
+      for (const speed of [1.5, 2.5, 4]) {
+        for (let i = 0; i < 120; i++) {
+          a.update(1 / 60, speed, true);
+          for (const side of hands) {
+            const wrist = P('hand_' + side);
+            const palm = P('middle_01_' + side).sub(wrist);
+            const bend = degrees(palm.angleTo(wrist.sub(P('lowerarm_' + side))));
+            if (!(bend <= 55)) throw Error(id + ' at ' + speed + ' m/s, ' + side + ' wrist bent ' + bend);
+          }
+        }
+      }
+      a.setHeld(null, true);
     }
     return results;
   });
-  console.log(data.length, 'models');
-  for (const key of ['bend', 'step', 'turn', 'rise', 'error', 'grip'])
+  console.log(data.length, 'mounts');
+  for (const key of ['arm', 'finger', 'inside', 'slip', 'step', 'turn', 'grip', 'bend']) {
+    const rows = data.filter((r) => Number.isFinite(r[key])).sort((a, b) => b[key] - a[key]);
     console.log(
       key,
-      data
-        .sort((a, b) => (key === 'rise' ? -1 : 1) * (b[key] - a[key]))
-        .slice(0, 6)
-        .map((d) => d.id + ' ' + d[key])
+      rows
+        .slice(0, 3)
+        .map((r) => r.id + ' ' + r[key])
         .join(', ')
     );
-  assert.ok(
-    data.every((s) => s.rise > 150 && s.error < 2 && s.grip < 60 && s.bend <= 50 && s.step < 65 && s.turn < 25)
+  }
+  const failures = data.filter((s) =>
+    s.slot === 'primary' ? !(s.rise > 150 && s.grip < 60 && s.bend <= 55 && s.step < 65 && s.turn < 25) : s.slip > 2
+  );
+  assert.deepEqual(failures, []);
+  assert.deepEqual(
+    data.filter((s) => s.inside > 4 || s.arm > 35 || s.finger > 25),
+    []
   );
 } finally {
   await browser.close();

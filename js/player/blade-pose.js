@@ -1,7 +1,7 @@
 // Fit the hilt after the recorded footwork, torso and hit reaction are posed.
 // +Z runs along the blade. Both wrist frames are fixed in the weapon's space.
 import * as THREE from 'three';
-import { solveLimb } from './limbik.js';
+import { solveLimb, orientWrist } from './limbik.js';
 
 const V = THREE.Vector3, Q = THREE.Quaternion;
 const UP = new V(0, 1, 0);
@@ -12,7 +12,7 @@ const cuts = {
   cut_c_g: { plane: -.78, lift: .13, finish: -.18 },
 };
 
-function wrist(by, side, grip, center) {
+function wrist(by, side, grip, center, two) {
   const socket = by['socket_hand_' + side];
   const inverse = new Q().fromArray(grip.q).normalize().invert();
   const rotation = inverse.clone().multiply(socket.quaternion.clone().invert());
@@ -20,7 +20,7 @@ function wrist(by, side, grip, center) {
     .sub(socket.position.clone().applyQuaternion(rotation)).sub(center);
   // The handle is round. Opposing palms let the wrists pass on either
   // side of the pommel when the blade comes level.
-  const roll = new Q().setFromAxisAngle(new V(0,0,1), side === 'r' ? 1.57 : -1.48);
+  const roll = new Q().setFromAxisAngle(new V(0,0,1), !two ? .53 : side === 'r' ? 1.57 : -1.48);
   offset.applyQuaternion(roll);
   rotation.premultiply(roll);
   return {
@@ -29,14 +29,33 @@ function wrist(by, side, grip, center) {
   };
 }
 
+// Follow through with the whole blade as the wrist reaches its limit.
+// The knuckles, forearm and desired hand rotation share a coordinate frame.
+function limitBend(by, fore, desired) {
+  const palm = by.middle_01_r.position.clone().normalize().applyQuaternion(desired);
+  const bend = palm.angleTo(fore);
+  if (bend <= .55) return;
+  const allowed = .55 + .17 * Math.tanh((bend - .55) / .17);
+  const straighten = new Q().setFromUnitVectors(palm, fore);
+  desired.premultiply(new Q().slerp(straighten, 1 - allowed / bend));
+}
+
+// Knife clips already drive the elbow. Correct only the hand relative to it.
+export function fitKnifeWrist(by) {
+  if (!by.middle_01_r) return;
+  const hand = by.hand_r;
+  limitBend(by, hand.position.clone().normalize(), hand.quaternion);
+  hand.updateMatrixWorld(true);
+}
+
 export function bladePose(root, by, prop, stored) {
   const meta = prop.userData.meta;
   const two = meta.two;
   if (!stored.r || !by.socket_hand_r || (two && (!stored.l || !by.socket_hand_l))) return null;
   const center = new V().fromArray(meta.grip);
   if (two) center.lerp(new V().fromArray(meta.off), .5);
-  const arms = [wrist(by, 'r', stored.r, center)];
-  if (two) arms.push(wrist(by, 'l', stored.l, center));
+  const arms = [wrist(by, 'r', stored.r, center, two)];
+  if (two) arms.push(wrist(by, 'l', stored.l, center, two));
 
   const seating = new Q().fromArray(stored.r.q).normalize().multiply(arms[0].roll.clone().invert());
   const front = new V(), side = new V(), normal = new V(), axis = new V(), edge = new V();
@@ -54,8 +73,11 @@ export function bladePose(root, by, prop, stored) {
     // Blend in angle space. The edge travels in the plane of the cut, so it
     // never flips at the top or takes a shortcut through the face on recovery.
     const run = smooth(speed, .5, 4);
-    let plane = two ? .44 : -.38, angle = two ? 1.04 : .94;
-    let x = two ? -.055 : -.265, y = -.26 - .045 * run, z = two ? .445 : .38;
+    // As the shoulders alternate during a run, tuck the two-handed guard
+    // closer to the chest and center it so both elbows have room to flex.
+    let plane = two ? .44 * (1 - run) : -.38, angle = two ? 1.04 + .11 * run : 1.26;
+    let x = two ? -.055 + .065 * run : -.20, y = -.26 + (two ? .01 : -.045) * run;
+    let z = two ? .445 - .135 * run : .38;
     for (const t of takes) {
       const cut = t.swing && cuts[t.id];
       if (!cut || t.k <= 0) continue;
@@ -113,9 +135,10 @@ export function bladePose(root, by, prop, stored) {
       target.copy(hilt).add(a.arm);
       pole.copy(a.shoulder).addScaledVector(side, .61 * a.sign).addScaledVector(UP, -.84).addScaledVector(front, -.32);
       solveLimb(a.upper, a.lower, a.hand, target, pole);
-      a.hand.parent.getWorldQuaternion(q).invert();
-      a.hand.quaternion.copy(q).multiply(frame).multiply(a.rotation);
-      a.hand.updateMatrixWorld(true);
+      const desired = q.copy(frame).multiply(a.rotation);
+      const fore = a.hand.getWorldPosition(target).sub(a.lower.getWorldPosition(delta)).normalize();
+      if (!two) limitBend(by, fore, desired);
+      orientWrist(a.lower, a.hand, fore, desired);
     }
     if (!two) {
       // The free hand guards the left ribs, clear of the cutting arc.

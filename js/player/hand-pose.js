@@ -67,14 +67,61 @@ export function handPose(wrist) {
     poses.set(name, result);
     return result;
   }
+  const bones = digits.flat();
+  const target = bones.map(() => new Quaternion());
   return {
-    bones: digits.flat(),
+    bones,
+    // Blend both the reach and the curl through the handoff. In
+    // particular the thumb web must not snap open as the fingers leave.
+    cup(hold, curl) {
+      const open = shape('rest'),
+        curved = shape('cup'),
+        closed = shape('fist');
+      digits.forEach((chain, d) =>
+        chain.forEach((joint, j) => {
+          joint.quaternion.slerpQuaternions(curved[d][j], closed[d][j], curl).slerp(open[d][j], 1 - hold);
+        })
+      );
+    },
+    // The weapon solver has already shaped these fingers for the exact
+    // handle and trigger. Preserve that fit as the hand closes in sequence.
+    approach(open, contact, axis) {
+      if (contact >= 1) return;
+      if (axis && open > 0) {
+        // Use an open version of this particular grip. The thumb stays
+        // on the far side while each fingertip rolls around the handle.
+        const spread = 1 - MathUtils.smoothstep(contact, 0.04, 1);
+        for (const [index, chain] of digits.entries()) {
+          const thumb = index === 4;
+          const local = axis.clone().applyQuaternion(parents[index].clone().invert());
+          const lift = (thumb ? -0.37 : index === 0 ? 0.72 : 0.62) * spread;
+          chain[0].quaternion.premultiply(new Quaternion().setFromAxisAngle(local, lift));
+          for (let k = 1; k < 3; k++) chain[k].quaternion.slerp(rest[index][k], (thumb ? 0.17 : 0.35) * spread);
+        }
+        if (open >= 1) return;
+        bones.forEach((b, i) => target[i].copy(b.quaternion));
+        this.pose('rest');
+        bones.forEach((b, i) => b.quaternion.slerp(target[i], open));
+        return;
+      }
+      if (contact > 0) bones.forEach((b, i) => target[i].copy(b.quaternion));
+      this.pose('rest', 'cup', open);
+      if (contact <= 0) return;
+      const lag = [0.12, 0, 0.04, 0.08, 0.16];
+      bones.forEach((b, i) => {
+        const delay = lag[Math.floor(i / 3)] + 0.04 * (i % 3);
+        b.quaternion.slerp(target[i], MathUtils.smoothstep(contact, delay, 1));
+      });
+    },
     orient(direction, up) {
-      wrist.quaternion.copy(wrist.parent.getWorldQuaternion(new Quaternion()).invert())
-        .multiply(frame(direction, up)).multiply(inverse);
+      wrist.quaternion
+        .copy(wrist.parent.getWorldQuaternion(new Quaternion()).invert())
+        .multiply(frame(direction, up))
+        .multiply(inverse);
     },
     pose(name, toward, amount = 0) {
-      const start = shape(name), end = toward && shape(toward);
+      const start = shape(name),
+        end = toward && shape(toward);
       for (let i = 0; i < digits.length; i++) {
         const t = typeof amount === 'function' ? amount(i) : amount;
         for (let j = 0; j < 3; j++) {

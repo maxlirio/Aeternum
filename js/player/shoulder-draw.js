@@ -2,7 +2,7 @@
 // hand positions through the chest. At the latch solve the triangle exactly
 // so the same motion works with different arm lengths and backpack depths.
 import { Vector3 as V, Quaternion as Q, MathUtils, Euler, Matrix4 } from 'three';
-import { solveLimb } from './limbik.js';
+import { solveLimb, orientWrist } from './limbik.js';
 
 const pos = (n) => n.getWorldPosition(new V());
 const rot = (n) => n.getWorldQuaternion(new Q());
@@ -28,17 +28,6 @@ function segment(points, t) {
   };
 }
 
-// Point the forearm along the solved bones and let it take the roll.
-// Otherwise the glove twists around a motionless cuff.
-function orient(elbow, hand, axis, desired) {
-  const fore = desired.clone().multiply(hand.userData.q0.clone().invert());
-  const line = hand.position.clone().normalize().applyQuaternion(fore);
-  fore.premultiply(new Q().setFromUnitVectors(line, axis));
-  elbow.quaternion.copy(rot(elbow.parent).invert()).multiply(fore);
-  hand.quaternion.copy(fore.invert()).multiply(desired);
-  elbow.updateMatrixWorld(true);
-}
-
 export function shoulderDraw(by, hands, slot, source, t) {
   const { carrier, gun, grip, roll, ranged } = slot;
   const chest = rot(by.spine_03);
@@ -56,8 +45,6 @@ export function shoulderDraw(by, hands, slot, source, t) {
     clav.quaternion.copy(rot(clav.parent).invert()).multiply(q).multiply(before);
     clav.updateMatrixWorld(true);
   }
-  const finalElbow = elbow.quaternion.clone(),
-    finalWrist = hand.quaternion.clone();
   const shoulder = pos(upper);
   const finalUpper = pos(elbow).sub(shoulder),
     finalFore = pos(hand).sub(pos(elbow));
@@ -89,8 +76,8 @@ export function shoulderDraw(by, hands, slot, source, t) {
     freeAt = 0.405;
   const pick = [handAt, caughtUpper, caughtFore];
   const entry = [
-    [0, dir(-0.37, -0.91, 0.11), dir(-0.04, -0.94, 0.31)],
-    [0.093, dir(-0.51, -0.61, 0.63), dir(-0.11, 0.42, 0.9)],
+    [0, dir(-0.36, -0.91, 0.12), dir(-0.04, -0.72, 0.69)],
+    [0.095, dir(-0.51, -0.61, 0.63), dir(-0.11, 0.42, 0.9)],
     [0.181, dir(-0.54, 0.27, 0.8), dir(0.045, 0.97, -0.23)],
     [0.263, dir(-0.54, 0.75, 0.42), dir(0.26, -0.25, -0.93)],
     pick,
@@ -107,7 +94,13 @@ export function shoulderDraw(by, hands, slot, source, t) {
   const arm = sample(1),
     fore = sample(2);
   const pivot = shoulder.clone().addScaledVector(arm, a);
-  solveLimb(upper, elbow, hand, pivot.clone().addScaledVector(fore, b), pivot);
+  const aim = pivot.clone().addScaledVector(fore, b);
+  // Bring the thumb around the underside of the stock. Leave the last
+  // few centimetres for seating the web of the hand against the grip.
+  const under = ranged ? ease(t, 0.21, 0.293) * (1 - ease(t, 0.293, 0.354)) : 0;
+  if (under) aim.addScaledVector(new V(-0.018, -0.049, 0.012).applyQuaternion(dock), under);
+  solveLimb(upper, elbow, hand, aim, pivot);
+  if (under) fore.copy(pos(hand)).sub(pos(elbow)).normalize();
 
   let desired;
   if (t <= freeAt) {
@@ -121,7 +114,8 @@ export function shoulderDraw(by, hands, slot, source, t) {
       last = next;
       if (t >= entry[i][0]) break;
     }
-    if (t < 0.35) hands[0]?.pose('rest', 'cup', ease(t, 0.19, 0.35));
+    const axis = ranged ? new V(0, -1, 0).applyQuaternion(socket.clone().invert()) : undefined;
+    hands[0]?.approach(ease(t, 0.135, 0.287), MathUtils.clamp((t - 0.3) / 0.105, 0, 1), axis);
   } else {
     const seat = ease(t, 0.75, 1);
     wrap.setFromAxisAngle(zAxis, twist * (1 - ease(t, 0.49, 0.92)));
@@ -133,7 +127,7 @@ export function shoulderDraw(by, hands, slot, source, t) {
         .clone()
         .slerp(carry, ease(t, 0.47, 0.79))
         .slerp(end, seat);
-      const line = new V(0.38, 0.49, 0.85).normalize().applyQuaternion(frame);
+      const line = new V(0.435, 0.49, 0.85).normalize().applyQuaternion(frame);
       const free = ease(t, freeAt, 0.53) * (1 - ease(t, 0.8, 0.97));
       frame.premultiply(new Q().slerp(new Q().setFromUnitVectors(line, fore), free));
     } else {
@@ -173,12 +167,7 @@ export function shoulderDraw(by, hands, slot, source, t) {
     const weight = (1 - limit / bend) * (1 - ease(t, 0.94, 1)) * (1 - ease(t, 0.28, 0.36) + ease(t, freeAt, 0.51));
     desired.premultiply(new Q().slerp(new Q().setFromUnitVectors(knuckles, fore), weight));
   }
-  orient(elbow, hand, fore, desired);
-  if (t > 0.97) {
-    elbow.quaternion.slerp(finalElbow, ease(t, 0.97, 1));
-    hand.quaternion.slerp(finalWrist, ease(t, 0.97, 1));
-    elbow.updateMatrixWorld(true);
-  }
+  orientWrist(elbow, hand, fore, desired, ranged ? ease(t, 0.88, 1) : 0);
   if (t <= freeAt) return;
   const frame = desired.multiply(socket.invert()).multiply(wrap.clone().invert());
   if (!ranged) offset.z *= ease(t, 0.54, 0.93);
