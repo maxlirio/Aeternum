@@ -68,7 +68,9 @@ try {
         a.setLoadout({ [slot]: id });
         for (let i = 0; i < 30; i++) a.update(1 / 60, 0, true);
         const g = B('carried_' + id);
-        let last = P('lowerarm_r'),
+        const sniper = m.family === 'marksman';
+        const side = sniper ? 'l' : 'r';
+        let last = P('lowerarm_' + side),
           prev = g.getWorldQuaternion(new Q());
         const previous = watch.map((j) => j.quaternion.clone());
         const s = {
@@ -78,6 +80,7 @@ try {
           step: 0,
           turn: 0,
           rise: 0,
+          handoff: 0,
           lift: 0,
           over: 0,
           grip: Infinity,
@@ -93,16 +96,19 @@ try {
         if (!source.userData.ready || !g.userData.ready) throw Error('Model failed ' + id);
         const wrist = new V(),
           grip = new V(...m.grip);
+        const pickup = sniper ? g.worldToLocal(P('mount_0')) : grip;
+        if (sniper && pickup.distanceTo(new V(...m.muzzle)) > 0.095)
+          throw Error(id + ' pickup too far from muzzle');
         for (const next of [id, null]) {
           a.setHeld(next);
           let ready = 0;
           for (let i = 0; ready < 14 && i < 142; i++) {
             a.update(1 / 60, 0, true);
             if (a.weaponReady(next)) ready++;
-            const el = P('lowerarm_r'),
-              sh = P('upperarm_r'),
-              wr = P('hand_r'),
-              pm = P('middle_01_r');
+            const el = P('lowerarm_' + side),
+              sh = P('upperarm_' + side),
+              wr = P('hand_' + side),
+              pm = P('middle_01_' + side);
             const gun = g.visible ? g : source;
             const q = gun.getWorldQuaternion(new Q());
             s.step = Math.max(s.step, Math.round(last.distanceTo(el) * 1000));
@@ -114,21 +120,60 @@ try {
               s[key] = Math.max(s[key], degrees(previous[j].angleTo(joint.quaternion)));
               previous[j].copy(joint.quaternion);
             });
-            if (m.id === 'm_caldera_longbow') checkSupport(gun, s);
+            if (sniper) checkSupport(gun, s);
+            if (next && ready === 1) {
+              // Local X points through the outer cap, mirrored on the left.
+              for (const arm of ['l', 'r']) {
+                const elbow = P('lowerarm_' + arm);
+                const fore = P('hand_' + arm)
+                  .sub(elbow)
+                  .normalize();
+                const hinge = elbow
+                  .sub(P('upperarm_' + arm))
+                  .normalize()
+                  .projectOnPlane(fore);
+                const cap = new V(arm === 'r' ? 1 : -1, 0, 0).applyQuaternion(
+                  B('lowerarm_' + arm).getWorldQuaternion(new Q())
+                );
+                if (hinge.length() > 0.72 && cap.dot(hinge) <= 0) throw Error(id + ' inward elbow guard ' + arm);
+              }
+            }
             if (slot === 'primary') {
               // A raised elbow alone also passes on a sideways pull. Track
               // the actual handle relative to the carrier as the torso turns.
-              const delta = gun.localToWorld(grip.clone()).sub(P('mount_0'));
+              const point = gun.localToWorld(pickup.clone());
+              if (
+                sniper &&
+                next &&
+                pm.distanceTo(point) < 0.06 &&
+                P('middle_01_r').distanceTo(gun.localToWorld(grip.clone())) < 0.06
+              )
+                s.handoff++;
+              const delta = point.sub(P('mount_0'));
               const mounted = delta.length() < 0.002;
               const chest = B('spine_03').getWorldQuaternion(new Q()).invert();
-              if (next) s.lift = Math.max(s.lift, Math.round(delta.applyQuaternion(chest).y * 1000));
               const axis = new V(0, 0, 1).applyQuaternion(q).applyQuaternion(chest);
+              // Muzzle-up rifles clear the clips laterally while still upright.
+              delta.applyQuaternion(chest);
+              if (next && (!sniper || axis.y > 0.8))
+                s.lift = Math.max(s.lift, Math.round((sniper ? delta.x : delta.y) * 1000));
               if (next && axis.z < -0.7) s.over = Math.max(s.over, Math.round((wr.y - sh.y) * 1000));
               if (mounted) {
                 s.rise = Math.max(s.rise, Math.round((el.y - sh.y) * 1000));
                 s.grip = Math.min(s.grip, Math.round(pm.distanceTo(P('mount_0')) * 1000));
               }
               s.bend = Math.max(s.bend, degrees(pm.sub(wr).angleTo(wr.sub(el))));
+              if (sniper) {
+                const wrist = P('hand_r');
+                s.bend = Math.max(
+                  s.bend,
+                  degrees(
+                    P('middle_01_r')
+                      .sub(wrist)
+                      .angleTo(wrist.sub(P('lowerarm_r')))
+                  )
+                );
+              }
             } else if (next && ready === 1) {
               // The final wrist must already be seated before the visible
               // copy on the holster switches to the held model.
@@ -138,6 +183,7 @@ try {
           if (ready < 14) throw Error('Stalled transfer ' + id);
         }
         if (slot === 'primary') {
+          if (sniper && s.handoff < 3) throw Error(id + ' released before the other hand caught the rifle');
           if (s.lift < 145) throw Error(id + ' failed to lift clear of the clips ' + s.lift);
           if (!ARMS[id].ranged && s.over < 150) throw Error(id + ' went around the waist ' + s.over);
         }

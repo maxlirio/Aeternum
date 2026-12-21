@@ -9,7 +9,7 @@ const rot = (n) => n.getWorldQuaternion(new Q());
 const ease = MathUtils.smoothstep;
 const zAxis = new V(0, 0, 1);
 
-function segment(points, t) {
+export function segment(points, t) {
   let i = 0;
   while (i + 2 < points.length && points[i + 1][0] < t) i++;
   const a = points[i],
@@ -30,12 +30,12 @@ function segment(points, t) {
 
 // Pull back the drawing shoulder, make room beside the ear and unwind
 // into the catch. Keep the legs on the walking/standing animation.
-export function windUp(by, t, ranged) {
+export function windUp(by, t, ranged, side = 1) {
   const reach = ease(t, 0, 0.32) * (1 - ease(t, 0.385, 0.79));
   const pull = ease(t, 0.31, 0.5) * (1 - ease(t, 0.5, 0.82));
   const catchWeight = ease(t, 0.56, 0.81) * (1 - ease(t, 0.81, 1));
-  const yaw = -0.28 * reach + (ranged ? 0.08 : 0.19) * catchWeight;
-  const roll = -0.1 * reach - 0.055 * pull + 0.046 * catchWeight;
+  const yaw = side * (-0.28 * reach + (ranged ? 0.08 : 0.19) * catchWeight);
+  const roll = side * (-0.1 * reach - 0.055 * pull + 0.046 * catchWeight);
   const lean = 0.1 * reach - 0.06 * pull + 0.075 * catchWeight;
   for (const [bone, weight] of [
     [by.spine_01, 0.35],
@@ -44,7 +44,9 @@ export function windUp(by, t, ranged) {
   ]) {
     bone.quaternion.multiply(new Q().setFromEuler(new Euler(lean * weight, yaw * weight, roll * weight, 'YXZ')));
   }
-  by.neck_01?.quaternion.multiply(new Q().setFromEuler(new Euler(0.11 * reach, -0.82 * yaw, -0.09 * reach, 'YXZ')));
+  by.neck_01?.quaternion.multiply(
+    new Q().setFromEuler(new Euler(0.11 * reach, -0.82 * yaw, -0.09 * side * reach, 'YXZ'))
+  );
   by.spine_01.updateMatrixWorld(true);
 }
 

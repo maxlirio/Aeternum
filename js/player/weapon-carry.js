@@ -6,6 +6,7 @@ import { carrierPattern } from './carrier-fit.js';
 import { MOUNTS } from '../game/service.js';
 import { ARMS, ARMS_BY_MODEL } from '../gen/weapons.js';
 import { armObject } from '../render/weapons.js';
+import { marksmanDraw, barrelSeat } from './marksman-draw.js';
 import { shoulderDraw, windUp } from './shoulder-draw.js';
 import { solveLimb } from './limbik.js';
 
@@ -26,7 +27,9 @@ function mount(root, by, planet, id, index, sling) {
   const side = left ? 1 : -1;
   let hardware,
     depth = 0.13;
-  const grip = new V(...model.grip);
+  const pickup = back ? barrelSeat(model) : null;
+  const muzzle = !!pickup;
+  const grip = pickup ?? new V(...model.grip);
   const [mouth, , strapHeight] = carrierPattern(model, back);
   const roll = carrierRoll(arm, model, back);
   carrier.name = 'mount_' + index;
@@ -36,12 +39,17 @@ function mount(root, by, planet, id, index, sling) {
   gun.quaternion.copy(roll);
   gun.position.copy(grip).applyQuaternion(roll).negate();
   if (back) {
-    const angle = arm.form === 'lance' ? 0.8 : 0.64;
+    const angle = muzzle ? 0.51 : arm.form === 'lance' ? 0.8 : 0.64;
     // Local +X points away from the suit, +Z follows the weapon.
     const x = new V(0, 0, -1),
-      z = new V(Math.sin(angle), -Math.cos(angle), 0);
+      z = new V(Math.sin(angle), (muzzle ? 1 : -1) * Math.cos(angle), 0);
     carrier.quaternion.setFromRotationMatrix(new Matrix4().makeBasis(x, z.clone().cross(x), z));
-    carrier.position.set(-0.204, arm.ranged ? 0.141 : 0.305, -0.285);
+    if (muzzle) {
+      // The mount follows the pickup point. Keep the measured clips
+      // on the receiver, below the hand and clear of the folded bipod.
+      carrier.position.set(0.223, 0.328, -0.285);
+      pivot.position.fromArray(model.grip).sub(grip);
+    } else carrier.position.set(-0.204, arm.ranged ? 0.141 : 0.305, -0.285);
   }
   const knee = left ? by.calf_l : by.calf_r;
   let fitted;
@@ -100,6 +108,7 @@ function mount(root, by, planet, id, index, sling) {
   return {
     id,
     back,
+    muzzle,
     ranged: !!arm.ranged,
     two: !!arm.two,
     pole: arm.form === 'lance',
@@ -176,12 +185,13 @@ function transfer(root, by, hands, slot, source, t) {
   const { back, left, grip, carrier, gun } = slot;
   const base = R(root);
   const rel = (x, y, z) => new V(x, y, z).applyQuaternion(base);
-  if (back) windUp(by, t, slot.ranged);
+  if (back) windUp(by, t, slot.ranged, slot.muzzle ? -1 : 1);
   const shoulder = P(by.upperarm_r),
     other = P(by.upperarm_l);
   if (back) {
     gun.position.copy(grip).applyQuaternion(slot.roll).negate();
     gun.quaternion.copy(slot.roll);
+    if (slot.muzzle) return marksmanDraw(by, hands, slot, source, t);
     // Capture the fitted support wrist before the right arm moves the
     // hidden reference weapon. Approach the moving fore-end from below.
     const goal = P(by.hand_l);
@@ -390,7 +400,7 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
       active = id;
       equip(id);
     }
-    const backTime = slot.heavy ? 1.64 : slot.ranged ? 1.46 : 1.53;
+    const backTime = slot.muzzle ? 1.96 : slot.heavy ? 1.64 : slot.ranged ? 1.46 : 1.53;
     action = {
       slot,
       drawing,

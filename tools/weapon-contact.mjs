@@ -179,7 +179,7 @@ try {
             if (!inHand.userData.ready || !mounted.userData.ready) throw Error('Failed to load ' + id);
             for (const next of [id, null]) {
               a.setHeld(next);
-              for (let i = 0; i < 100 && !a.weaponReady(next); i++) {
+              for (let i = 0; i < 142 && !a.weaponReady(next); i++) {
                 a.update(1 / 60, 0, true);
                 const contacts = checkGeo(undefined, mounted.visible ? mounted : inHand);
                 frames++;

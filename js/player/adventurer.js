@@ -10,6 +10,7 @@ import { recoilMotion } from '../game/weapon-feel.js';
 import {soldierMotion} from './soldier-motion.js';
 import { haftPose } from './haft-pose.js';
 import { bladePose, dropBlade, fitKnifeWrist } from './blade-pose.js';
+import { elbowGuards } from './elbow-guard.js';
 import { weaponCarry } from './weapon-carry.js';
 import {firearmPose} from './firearm-pose.js';
 import { advanceAction, HAFT_IMPACT, haftDuration } from '../sim/performance.js';
@@ -380,6 +381,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
   const sampledHips = pelvis0?.clone();
   const resetBones = () => { for (const [bone, q] of sampledPose) bone.quaternion.copy(q); if (sampledHips) by.pelvis.position.copy(sampledHips); };
   let mounts;
+  const fitGuards = elbowGuards(by);
   const api = {
     object: root, rig, isPlaceholder: false,
     streetClips: g.animations.filter(clip => /^(idle|walk|box_jab|box_cross|td_fight_a)$/.test(clip.name)),
@@ -727,6 +729,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       else if (fight?.kind === 'knife' && !pose && !climb) fitKnifeWrist(by);
       if (fitted) fitGun(held.children[0], stored, ARMS[heldId], dt, speed, prone ? 1 : gunUp, gunPitch, kick, riflePhase, shotAge, sightFit, presentation);
       mounts?.update(dt);
+      if (!pose && !climb) fitGuards();
       if (plume) flashAt(plume, held.children[0], shotAge, ARMS[heldId], 1+.17*Math.sin(shotIndex*8.4));
       for (const take of takes) {
         if (!take.touch || take.out || dt <= 0 || take.t < take.startCheck || take.k < 0.45) continue;
