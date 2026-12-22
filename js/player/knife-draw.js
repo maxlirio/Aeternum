@@ -21,22 +21,9 @@ export function alignSheath(root, carrier, pivot, gun, grip, roll) {
     .sub(grip.clone().applyQuaternion(gun.quaternion));
 }
 
-// Some adventurer rigs have no recorded knife stance. Give the right
-// wrist a stable destination in front of the moving thigh on those rigs.
-export function knifeGuard(root, by, hand) {
-  const base = R(root),
-    shoulder = P(by.upperarm_r);
-  const target = new V(-0.106, -0.37, 0.27).applyQuaternion(base).add(shoulder);
-  const pole = new V(-0.34, -0.42, -0.14).applyQuaternion(base).add(shoulder);
-  solveLimb(by.upperarm_r, by.lowerarm_r, by.hand_r, target, pole);
-  const elbow = P(by.lowerarm_r);
-  const fore = P(by.hand_r).sub(elbow).normalize();
-  const up = shoulder.sub(elbow).projectOnPlane(fore).normalize();
-  orientWrist(by.lowerarm_r, by.hand_r, fore, hand.orientation(fore, up));
-}
-
-export function crossDraw(root, by, hands, slot, source, t, clearTool) {
+export function crossDraw(root, by, hands, slot, source, t, stowing, clearTool) {
   const { carrier, gun, grip } = slot;
+  const gaze = by.neck_01 && R(by.neck_01);
   const base = R(root),
     rel = (x, y, z) => new V(x, y, z).applyQuaternion(base);
   const upper = by.upperarm_r,
@@ -48,21 +35,27 @@ export function crossDraw(root, by, hands, slot, source, t, clearTool) {
     inverse = R(source).invert();
   const offset = P(wrist).sub(seat).applyQuaternion(inverse);
   const socket = inverse.multiply(R(wrist));
-  const grab = ease(t, 0, 0.32),
-    lift = ease(t, 0.35, 0.565),
-    sweep = ease(t, 0.56, 0.8),
-    finish = ease(t, 0.77, 1);
+  // Give the point time to line up on the return. The same path runs
+  // both ways, including when the player reverses a half-finished draw.
+  t += stowing * .033 * Math.sin(2 * Math.PI * t);
+  const grab = ease(t, 0, .32),
+    lift = 1.10 * ease(t, .345, .605),
+    sweep = ease(t, .54, .95),
+    finish = ease(t, .66, .985);
+  const ready = P(wrist), readyPole = P(elbow);
   const joints = [upper, elbow, wrist, by.upperarm_l, by.lowerarm_l, by.hand_l, ...hands[1].bones];
   const rest = joints.map((b) => b.quaternion.clone());
-  const lean = ease(t, 0, 0.31) * (1 - ease(t, 0.39, 0.77));
+  const lean = ease(t, 0, .35) * (1 - ease(t, .36, .803));
   for (const [bone, w] of [
     [by.spine_01, 0.38],
     [by.spine_02, 0.36],
     [by.spine_03, 0.26],
   ]) {
-    bone.quaternion.multiply(turn(0.29 * w * lean, 0.95 * w * lean, 0.205 * w * lean));
+    bone.quaternion.multiply(turn(0.24 * w * lean, 0.76 * w * lean, 0.14 * w * lean));
   }
-  by.neck_01?.quaternion.multiply(turn(0.09 * lean, -0.66 * lean, -0.12 * lean));
+  const tilt = base.clone().multiply(turn(.173 * lean, 0, 0)).multiply(base.clone().invert());
+  const chest = R(by.spine_02.parent);
+  by.spine_02.quaternion.premultiply(chest.clone().invert().multiply(tilt).multiply(chest));
   by.spine_01.updateMatrixWorld(true);
   const start = R(gun);
   const dock = gun.localToWorld(grip.clone());
@@ -92,21 +85,32 @@ export function crossDraw(root, by, hands, slot, source, t, clearTool) {
     by.spine_01.quaternion.premultiply(parent.clone().invert().multiply(adjust).multiply(parent));
     by.spine_01.updateMatrixWorld(true);
   }
+  // A glance leads the reach, especially when finding the mouth of the
+  // sheath on the return. Keep the eyes level as the shoulders turn.
+  if (gaze) {
+    const glance = ease(t, 0, .26) * (1 - ease(t, .37, .84));
+    const look = turn((.18 + .20 * stowing) * glance, .24 * glance, -.02 * glance);
+    look.premultiply(base).multiply(base.clone().invert()).multiply(gaze);
+    by.neck_01.quaternion.copy(R(by.neck_01.parent).invert()).multiply(look);
+    by.neck_01.updateMatrixWorld(true);
+  }
   const shoulder = P(upper),
     other = P(by.upperarm_l);
-  const center = shoulder.clone().lerp(other, 0.5);
+
   // The free hand stays open and clear above the draw path.
-  const guard = other.clone().add(rel(0.16, -0.23, 0.18));
-  solveLimb(by.upperarm_l, by.lowerarm_l, by.hand_l, guard, other.clone().add(rel(0.37, -0.35, -0.24)));
+  const guard = other.clone().add(rel(.215 - .044 * grab, -.311 + .224 * grab, .147 + .02 * grab));
+  solveLimb(by.upperarm_l, by.lowerarm_l, by.hand_l, guard, other.clone().add(rel(.36, -.4, -.194)));
   by.hand_l.quaternion.copy(by.hand_l.userData.q0);
-  hands[1].pose('rest');
+  hands[1].pose('rest', 'cup', .44 * grab);
   by.hand_l.updateMatrixWorld(true);
-  at.lerp(center.clone().add(rel(-0.18, -0.285, 0.378)), sweep);
+  // One continuous outward curve from the moving sheath to the actual
+  // guard. Let the elbow drop as the forearm turns the point forward.
+  at.lerp(ready, sweep).addScaledVector(rel(-.025, .072, .084), 4 * sweep * (1 - sweep));
   const rotation = q.clone().multiply(socket);
-  const home = shoulder.clone().add(rel(-0.185, -0.438, 0.202));
+  const home = shoulder.clone().add(rel(-.245, -.416, .202));
   const arc = 4 * grab * (1 - grab);
-  at.lerp(home, 1 - grab).addScaledVector(rel(-0.025, 0.075, 0.145), arc);
-  const pole = shoulder.clone().add(rel(-0.46, -0.2, 0.33));
+  at.lerp(home, 1 - grab).addScaledVector(rel(-.025, .075, .145), arc);
+  const pole = shoulder.clone().add(rel(-.46, -.2, .33)).lerp(readyPole, sweep);
   solveLimb(upper, elbow, wrist, at, pole);
   const fore = P(wrist).sub(P(elbow)).normalize();
   const neutral = shoulder.clone().sub(P(elbow)).projectOnPlane(fore).normalize();
@@ -114,14 +118,14 @@ export function crossDraw(root, by, hands, slot, source, t, clearTool) {
   const goal = hand.orientation(fore, neutral).slerp(rotation, grab * (1 - sweep));
   orientWrist(elbow, wrist, fore, goal);
   hand.approach(grab, ease(t, 0.238, 0.346), axis.clone().applyQuaternion(socket.clone().invert()));
-  joints.forEach((b, i) => b.quaternion.slerp(rest[i], finish));
+  joints.forEach((b, i) => b.quaternion.slerp(rest[i], i < 3 ? finish : ease(t, .66, .973)));
   upper.updateMatrixWorld(true);
   by.upperarm_l.updateMatrixWorld(true);
   clearTool(ease(t, 0.79, 0.96));
   // Hold the blade on the sheath axis until the point clears the lip.
   // From there the wrist drives the model, rolling only around the hilt.
-  const lock = ease(t, 0.555, 0.61);
-  const rot = R(source).multiply(turn(0, 0, wrap * (1 - ease(t, 0.56, 0.84))));
+  const lock = ease(t, 0.55, 0.582);
+  const rot = R(source).multiply(turn(0, 0, wrap * (1 - sweep)));
   const pos = draw.lerp(source.localToWorld(grip.clone()), lock);
   gun.quaternion.copy(R(carrier).invert()).multiply(start.slerp(rot, lock));
   gun.position.copy(carrier.worldToLocal(pos)).sub(grip.clone().applyQuaternion(gun.quaternion));

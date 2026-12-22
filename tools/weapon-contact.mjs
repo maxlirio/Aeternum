@@ -1,15 +1,15 @@
 // Against a running local game server, with Chrome, Playwright and
 // three-mesh-bvh@0.8.3 available to Node (development dependencies only).
-// node tools/weapon-contact.mjs http://127.0.0.1:8517 [soldier|warden|lancer|player] [poses|movement|ladder|blades|hafts|carry|compact|holsters] [soldier-id]
+// node tools/weapon-contact.mjs http://127.0.0.1:8517 [soldier|warden|lancer|player] [poses|movement|ladder|blades|knives|hafts|carry|compact|holsters] [soldier-id]
 // Holsters checks hand contact with the worn hardware and the rifle handoff.
-// Other modes exclude hands touching grips. No game state or save file is loaded.
+// Knives checks the free hand too. No game state or save file is loaded.
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const modulePath = join(dirname(require.resolve('three-mesh-bvh')), 'index.module.js');
 const [url = 'http://127.0.0.1:8517', suit = 'soldier', mode = 'poses', soldierId = null] = process.argv.slice(2);
-if (!['soldier', 'warden', 'lancer', 'player'].includes(suit) || !['poses', 'movement', 'ladder', 'blades', 'hafts', 'carry', 'compact', 'holsters'].includes(mode))
+if (!['soldier', 'warden', 'lancer', 'player'].includes(suit) || !['poses', 'movement', 'ladder', 'blades', 'knives', 'hafts', 'carry', 'compact', 'holsters'].includes(mode))
   throw Error('Invalid suit or test');
 const browser = await chromium.launch({ channel: 'chrome' });
 try {
@@ -50,6 +50,7 @@ try {
           g = o.geometry;
         const group = (i) => {
           const name = o.skeleton.bones[idx.getX(i)].name;
+          if (mode === 'knives' && /^(hand|index|middle|ring|pinky|thumb).*_l$/.test(name)) return 'offhand';
           if (mode === 'holsters')
             return /^(hand|index|middle|ring|pinky|thumb).*_[lr]$/.test(name) ? 'glove' : 'hands';
           return /head|neck|jaw|eye/i.test(name) || /^Helm/.test(o.name)
@@ -260,6 +261,67 @@ try {
       const ladder = { foot: [0, 0, 0], head: [0, 4, 0], roof: [0, 4, 1.3], facing: 0, par: 0.4 };
       const failures = [];
       let frames = 0;
+      if (mode === 'knives') {
+        const { isKnife, KNIFE_IMPACT } = await import('/js/sim/performance.js');
+        const ids = Object.keys(ARMS).filter(id => isKnife(ARMS[id]) && id === ARMS[id].adv);
+        const receiver = await loadAdventurer('./assets/soldier.glb');
+        receiver.object.rotation.y = Math.PI;
+        const bone = name => root.getObjectByName(name);
+        const p = name => bone(name).getWorldPosition(new V());
+        const socket = bone('socket_hand_r');
+        let impacts = 0, maxBend = 0, maxStep = 0, maxDrift = 0;
+        if (!ids.length || !actorGroups.offhand) throw Error('Missing knives or free hand');
+        a.setContact({ walker: true, floor: () => 0, solid: () => false });
+        for (const id of ids) {
+          a.setLoadout({ primary: 'marksman', sidearm: 'pistol', melee: id });
+          a.setHeld(id, true);
+          const gun = a.heldObject();
+          for (let i = 0; !gun.userData.ready && i < 500; i++) await new Promise(r => setTimeout(r, 10));
+          if (!gun.userData.ready) throw Error('No model for ' + id);
+          for (const [speed, distance, hz] of [[0, 1, 60], [0, 2, 30], [1.5, 2, 30], [4, 2, 30]]) {
+            receiver.object.position.z = distance;
+            receiver.update(1/30, 0, true);
+            const step = () => { root.position.y = 0; a.update(1/hz, speed, true); };
+            for (let i = 0; i < hz; i++) step();
+            for (const cut of ['swipe', 'thrust']) {
+              let time = 0, previous, low = Infinity, high = -Infinity, lead = -Infinity;
+              const hits = [], feet = [p('foot_r'), p('foot_l')];
+              const hit = () => { hits.push(time); impacts++; return true; };
+              hit.model = () => receiver.object;
+              if (!a.melee(id, hit)) throw Error('No attack for ' + id);
+              for (let i = 1; i <= hz; i++) {
+                time = i / hz;
+                step();
+                frames++;
+                const contacts = checkGeo();
+                const tip = a.muzzle(), wrist = p('hand_r'), left = p('hand_l');
+                const bend = p('middle_01_r').sub(wrist).angleTo(wrist.clone().sub(p('lowerarm_r')));
+                const rotation = bone('hand_r').getWorldQuaternion(new T.Quaternion());
+                const turn = previous ? rotation.angleTo(previous) : 0;
+                previous = rotation;
+                maxStep = Math.max(maxStep, turn);
+                maxBend = Math.max(maxBend, bend);
+                const grip = gun.localToWorld(new V(...gun.userData.meta.grip));
+                const gap = socket.getWorldPosition(new V()).distanceTo(grip);
+                if (Object.keys(contacts).length || gap > .009 || bend > .75 || turn > 1.08)
+                  failures.push({ id, speed, cut, i, contacts, gap, bend, turn });
+                if (!speed) maxDrift = Math.max(maxDrift, feet[0].distanceTo(p('foot_r')), feet[1].distanceTo(p('foot_l')));
+                if (time < .46) {
+                  low = Math.min(low, tip.x);
+                  high = Math.max(high, tip.x);
+                  lead = Math.max(lead, tip.z - left.z);
+                }
+              }
+              if (cut === 'swipe' && (high - low < .44 || lead < .36))
+                failures.push({ id, speed, cut, low, high, lead });
+              if (hits.length !== Number(distance === 1) || hits.some(t => Math.abs(t - KNIFE_IMPACT) > .095))
+                failures.push({ id, speed, cut, distance, hits });
+            }
+          }
+        }
+        if (maxDrift > .046) failures.push({ maxDrift });
+        return { suit, mode, frames, impacts, maxBend, maxStep, maxDrift, failures };
+      }
       if (mode === 'carry' || mode === 'compact') {
         const { itemsOf } = await import('/js/game/service.js');
         const seen = new Set();

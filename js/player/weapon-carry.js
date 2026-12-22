@@ -58,7 +58,11 @@ function mount(root, by, planet, id, index, sling, supportHand) {
     }
   }
   const knee = left ? by.calf_l : by.calf_r;
-  let fitted, clearance;
+  // On a cold swap the knife can load before the opposite holster.
+  // Keep the glove outside the thigh until build() fits the real straps.
+  let fitted, clearance = back ? null : {
+    out: .058, front: .13, rear: .13, end: model.hi[2] - grip.z,
+  };
   function disposeHardware() {
     if (!hardware) return;
     for (const part of [hardware.strap, hardware.shell]) {
@@ -205,7 +209,7 @@ function transfer(root, by, hands, slot, source, t, stowing, clearTool) {
   const { back, left, grip, carrier, gun } = slot;
   const base = R(root);
   const rel = (x, y, z) => new V(x, y, z).applyQuaternion(base);
-  if (slot.cross) return crossDraw(root, by, hands, slot, source, t, clearTool);
+  if (slot.cross) return crossDraw(root, by, hands, slot, source, t, stowing, clearTool);
   if (back && !slot.barrel) windUp(by, t, slot.ranged);
   const shoulder = P(by.upperarm_r),
     other = P(by.upperarm_l);
@@ -475,9 +479,6 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
       if (!action) return 1;
       return ease(action.drawing ? action.age : action.duration - action.age, 0, 0.21);
     },
-    get crossKnife() {
-      return rack[2]?.cross && active === rack[2].id;
-    },
     handling() {
       return action ? (action.drawing ? 'Drawing ' : 'Stowing ') + ARMS[active].name : '';
     },
@@ -520,7 +521,7 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
       // Crossfade the grip if a change of mind reverses the transfer.
       action.stow = MathUtils.clamp(action.stow + ((drawing ? -1 : 1) * dt) / 0.12, 0, 1);
       transfer(root, by, hands, slot, held.children[0], t, action.stow, clearTool);
-      blendFrom(action.origin, 1 - ease(time, 0, 0.156));
+      blendFrom(action.origin, 1 - ease(time, 0, slot.cross ? .18 : .156));
       if (slot.back) {
         swingR(rack[1], 1 - ease(t, 0.04, 0.14));
         swingL(rack[2], 1 - ease(t, 0.25, 0.42));

@@ -18,6 +18,7 @@ export function poseContact(prop, hands) {
   const tip = prop?.userData.meta?.tip;
   const face = prop?.userData.meta?.strikeFace;
   const heavy = face && prop.userData.meta.two;
+  const thickness = face?.radius ?? (face ? .032 : .06);
   const delta = new THREE.Vector3(), offset = new THREE.Vector3();
   // A closed fist leads with the knuckles. Sweep both ends of each
   // proximal phalanx so a fast jab can make contact between frames.
@@ -59,7 +60,7 @@ export function poseContact(prop, hands) {
         if (heavy && initialized && travel > 1e-8 && travel < 4) {
           delta.subVectors(p, q);
           offset.subVectors(q, center);
-          const b = offset.dot(delta), c = offset.lengthSq() - (radius + .032) ** 2;
+          const b = offset.dot(delta), c = offset.lengthSq() - (radius + thickness) ** 2;
           const discriminant = b*b - travel*c;
           if (discriminant < 0 || (c > 0 && b >= 0)) continue;
           const fraction = Math.max(0, (-b - Math.sqrt(discriminant)) / travel);
@@ -72,7 +73,7 @@ export function poseContact(prop, hands) {
         }
         if (!initialized || travel < 1e-8 || travel > 1.44) nearest.copy(p);
         else line.set(q, p).closestPointToPoint(center, true, nearest);
-        const gap = nearest.distanceTo(center) - radius - (face ? .032 : tip ? .06 : contacts[i].radius);
+        const gap = nearest.distanceTo(center) - radius - (tip ? thickness : contacts[i].radius);
         if(gap<distance){
           distance=gap;
           const dir=center.clone().sub(nearest).normalize();

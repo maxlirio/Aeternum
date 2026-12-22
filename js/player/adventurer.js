@@ -10,11 +10,11 @@ import { recoilMotion } from '../game/weapon-feel.js';
 import {fallRate, soldierMotion} from './soldier-motion.js';
 import { haftPose } from './haft-pose.js';
 import { bladePose, dropBlade, fitKnifeWrist } from './blade-pose.js';
-import { knifeGuard } from './knife-draw.js';
+import { knifePose, knifeStroke } from './knife-pose.js';
 import { elbowGuards } from './elbow-guard.js';
 import { weaponCarry } from './weapon-carry.js';
 import {firearmPose} from './firearm-pose.js';
-import { advanceAction, HAFT_IMPACT, haftDuration } from '../sim/performance.js';
+import { advanceAction, HAFT_IMPACT, haftDuration, isKnife } from '../sim/performance.js';
 import { copyRig } from '../render/sparring.js';
 import { boxingStrikes } from '../render/boxing.js';
 import { poseContact } from './pose-contact.js';
@@ -143,15 +143,15 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     take.swing = true;
     take.end = take.to;
     const boxing = take.id.startsWith('box_');
-    const time = boxing ? .36 : fitBlade
+    const time = take.knife ? take.impact : boxing ? .36 : fitBlade
       ? take.from + (take.haft ? HAFT_IMPACT : .5) * (take.to - take.from)
       : accent(take);
     if (!take.haft) take.rate = Math.max(take.rate, Math.min(2.2, (time - take.from) / 0.45));
     if (notify?.model) {
       take.touch = boxing ? poseContact(null,[take.id === 'box_jab' ? by.hand_l : by.hand_r])
-        : poseContact(held.children[0], [by.hand_r, by.hand_l]);
+        : poseContact(held.children[0], take.knife ? [by.hand_r] : [by.hand_r, by.hand_l]);
       take.notify = notify;
-      take.startCheck = take.from + (take.haft ? (take.to - take.from) * .33 : (time - take.from) * .49);
+      take.startCheck = take.knife ? time - .098 : take.from + (take.haft ? (take.to - take.from) * .33 : (time - take.from) * .49);
     } else if (notify) take.contact = { time, notify, pending: true, hold: 0 };
     return true;
   }
@@ -162,8 +162,15 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
         const elapsed = (T.t - T.from) / T.rate, remaining = (T.to - T.t) / T.rate;
         T.k = THREE.MathUtils.smoothstep(elapsed, 0, 0.14) * THREE.MathUtils.smoothstep(remaining, 0, T.haft ? (T.end-T.from)/T.rate*.32 : .23);
       } else T.k = Math.max(0, Math.min(1, T.k + (T.out ? -1 : 1) * dt * (T.fast ? 16 : T.hold && !T.loop ? 4 : 7)));
+      if (!T.A) continue; // Procedural knife strokes have no mixer action.
       T.A.time = T.t; T.A.weight = T.k * T.w * (T.upper ? 4 : 1); }
-    for (let i = takes.length - 1; i >= 0; i--) if (takes[i].out && takes[i].k <= 0) { takes[i].A.weight = 0; takes[i].A.stop(); takes.splice(i, 1); } }
+    for (let i = takes.length - 1; i >= 0; i--) {
+      const take = takes[i];
+      if (!take.out || take.k > 0) continue;
+      if (take.A) { take.A.weight = 0; take.A.stop(); }
+      takes.splice(i, 1);
+    }
+  }
   const stillHips = () => { const k = takes.reduce((m, T) => T.still ? Math.max(m, T.k) : m, 0); if (k <= 0 || !pelvis0) return; const P = by.pelvis.position, up = upAxis;
     for (const a of ['x', 'y', 'z']) if (a !== up) P[a] += (pelvis0[a] - P[a]) * k;
     for (const T of takes) if (T.flat) P[up] += (pelvis0[up] - P[up]) * T.k * T.w; };      // (flat: the hips at standing height, the clip's own rise and fall left out: a jump that was recorded off a ledge, flown here by the jump you made)
@@ -210,12 +217,13 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
   // thing points as the stance means it to (the stances were made for a thing lying square in the hand; a stored grip lies it as a hand really holds it)
   const stored = { r: null, l: null }, _gq = new THREE.Quaternion();
   // what's fought with how (the recorded takes of each kind of thing, those that are in the pack): its stance, and its blows in the order they're thrown
-  const FIGHT = { sword: { idle: 'sword_idle', blows: ['mx_stable_sword_inward_slash_sw', 'cut_lunge_sw', 'cut_double_sw', 'cut_combo_sw'] }, knife: { idle: 'knife_ready', blows: ['knife_stab', 'kv_stab_kn'] },
+  const FIGHT = { sword: { idle: 'sword_idle', blows: ['mx_stable_sword_inward_slash_sw', 'cut_lunge_sw', 'cut_double_sw', 'cut_combo_sw'] }, knife: { idle: 'knife_ready' },
     great: { idle: 'sword_guard_r', blows: ['cut_a_g', 'cut_b_g', 'cut_c_g'], two: true, hilt: true }, pole: { idle: 'kv_pole_thrust', still: true, blows: ['kv_pole_thrust'], two: true } };
-  const fightOf = id => { const A = ARMS[id]; if (!A || A.ranged) return null; const k = A.form === 'lance' ? 'pole' : A.two ? 'great' : A.form === 'blade' && A.reach < 1.75 ? 'knife' : 'sword', F = FIGHT[k];
+  const fightOf = id => { const A = ARMS[id]; if (!A || A.ranged) return null; const k = A.form === 'lance' ? 'pole' : A.two ? 'great' : isKnife(A) ? 'knife' : 'sword', F = FIGHT[k];
+    if (k === 'knife') return { ...F, kind: k };
     // Both body packs include the standing cuts. Only some packs include
     // the travelling one-handed takes, whose root spins away from the target.
-    const useBlade = A.form === 'blade' && k !== 'knife' && FIGHT.great.blows.every(n => clip(n));
+    const useBlade = A.form === 'blade' && FIGHT.great.blows.every(n => clip(n));
     const haft = haftDuration(A) > 0;
     const blows = (useBlade || haft ? FIGHT.great : F).blows.filter(n => clip(n));
     return blows.length && clip(F.idle) ? { ...F, kind: k, blows, useBlade, haft } : null; };
@@ -478,6 +486,11 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
         return gesture(play(act.punch_jab ? 'punch_jab' : 'strike_straight_r_1', { upper: true, rate: 1.2 }), notify);
       }
       if (!fight) return gesture(play('slash', { from: 0.3, to: 1.9, rate: 1.5, upper: true }), notify);
+      if (fight.kind === 'knife') {
+        const stroke = knifeStroke(blowN++ % 2 === 0);
+        takes.push(stroke);
+        return gesture(stroke, notify);
+      }
       const name = fight.blows[blowN++ % fight.blows.length];
       const take = play(name, { rate: 1.08, upper: lastSpeed > 0.6 });
       if (take && fight.haft && fitBlade) {
@@ -578,10 +591,10 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       if (aimIdle && mounts) aimIdle.weight = Math.min(aimIdle.weight, mounts.stance());
       // Keep the recorded knife or pole guard on the arms as the legs run.
       // The generic running blade pose trails behind the right thigh.
-      const crossKnife = mounts?.crossKnife;
+      const knife = fight?.kind === 'knife';
       const poleGuard = fight?.kind === 'pole' && fightUp;
       if (fightUp) {
-        const moving = (poleGuard || crossKnife) && !pose && !climb && !prone && !takes.some(t => t.swing && !t.out);
+        const moving = (poleGuard || knife) && !pose && !climb && !prone && !takes.some(t => t.swing && !t.knife && !t.out);
         const target = moving ? 8 * THREE.MathUtils.smoothstep(speed, .15, 1) * (mounts?.stance() ?? 1) : 0;
         fightUp.weight += (target - fightUp.weight) * Math.min(1, dt * 12);
       }
@@ -681,7 +694,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       if (!fitted && long && !pose && !climb && !busy && !drawing) sideCarry();      // (at your side; shoulderGun brings it up from there)
       if (!fitted && stored.r && !pose && !climb && ranged && !long && !busy) squareHand();
       // carried: moving, or in the air, with nothing else being done with it (a blow, a reload, the gun up to the eye)
-      { const kind = poleGuard || crossKnife ? null : carryKind(), mv = flying || kind === 'great' || kind === 'haft' ? 1 : Math.max(0, Math.min(1, (speed - 0.3) / 0.6)),      /* (a hammer or a great blade is held in both hands standing too) */ want = kind && !pose && !climb && !busy && !acting && !prone ? mv * (ranged ? 1 - Math.min(1, gunUp * 1.5) : 1) : 0;
+      { const kind = poleGuard || knife ? null : carryKind(), mv = flying || kind === 'great' || kind === 'haft' ? 1 : Math.max(0, Math.min(1, (speed - 0.3) / 0.6)),      /* (a hammer or a great blade is held in both hands standing too) */ want = kind && !pose && !climb && !busy && !acting && !prone ? mv * (ranged ? 1 - Math.min(1, gunUp * 1.5) : 1) : 0;
         carryK += (want - carryK) * Math.min(1, dt * 8); runK += ((flying || speed > 2.6 ? 1 : 0) - runK) * Math.min(1, dt * 5); airK += ((flying && !grounded ? 1 : 0) - airK) * Math.min(1, dt * 6); if (kind && !fitted && !fitBlade) carry(kind, carryK, runK); }
 
       // A prone rifle still needs the stored grip and the bore above ground.
@@ -739,15 +752,23 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       // Body contact and recoil must finish before constraining the weapon.
       if (fallingBlade?.(dt)) fallingBlade = null;
       if (fitBlade && !pose && !climb) fitBlade(takes, speed);
-      else if (fight?.kind === 'knife' && !pose && !climb) fitKnifeWrist(by);
-      else if (crossKnife && !fightUp && !acting && !busy && !pose && !climb && !prone)
-        knifeGuard(root, by, freeHands[0]);
+      else if (knife && !pose && !climb) {
+        // A flinch moves both shoulders. Keep the hands relative to them
+        // instead of dropping the guard the instant the torso recoils.
+        if (prone || takes.some(t => !t.knife && !t.out && !/^hit_[ab]$/.test(t.id))) fitKnifeWrist(by);
+        else {
+          root.getWorldQuaternion(basis);
+          inverseBasis.copy(basis).invert();
+          knifePose(root, by, freeHands, takes, posture, grounded ? speed : Infinity);
+        }
+      }
       if (fitted && !fallen) fitGun(held.children[0], stored, ARMS[heldId], dt, speed, prone ? 1 : gunUp, gunPitch, kick, riflePhase, shotAge, sightFit, presentation);
       mounts?.update(dt, !pose && !climb && !busy && !fallen, !long && gunUp < 0.06);
       if (!pose && !climb) fitGuards();
       if (plume) flashAt(plume, held.children[0], shotAge, ARMS[heldId], 1+.17*Math.sin(shotIndex*8.4));
       for (const take of takes) {
         if (!take.touch || take.out || dt <= 0 || take.t < take.startCheck || take.k < 0.45) continue;
+        if (take.knife && take.t > take.impact + .092) { take.touch = null; continue; }
         if (take.haft && take.t > take.from + .73 * (take.end - take.from)) { take.touch=null; continue; }
         if (take.id.startsWith('box_') && take.t > .5) { take.touch=null; continue; }
         const person = take.notify.model();
@@ -757,7 +778,8 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
         if (!strike) continue;
         take.touch = null;
         if (take.notify(strike)) {
-          take.contact = { pending: false, hold: take.heavy ? .02 : .06 };
+          take.contact = { pending: false, hold: take.knife || take.heavy ? .02 : .06 };
+          if (take.knife) continue; // Carry the edge through the contact.
           if (take.heavy && fitBlade) {
             take.struckAt = previous + (take.t - previous) * (strike.fraction ?? 1);
             fitBlade(takes, speed, true);

@@ -3686,7 +3686,7 @@ async function start(fresh) {
   }
   function groundStep(dt) {
     const side = groundSide();
-    const you = battleSeen ? {pos:ctrl.pos, side, alive:player.hp>0 && !airlift.player && !protectedPlayer(), tank:tankV,
+    const you = battleSeen ? {pos:ctrl.pos, side, weapon:player.weapon, alive:player.hp>0 && !airlift.player && !protectedPlayer(), tank:tankV,
       low:Math.max(crouchK,proneK*1.6), speed:ctrl.speed, yaw:cam.yaw} : null;
     if (battleSeen) fieldMotion.capture(infantry.men);
     stepGround(dt, infantry, armor, battle ? delta => battleTick(delta,side,battleSeen) : null, you);

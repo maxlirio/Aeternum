@@ -1256,6 +1256,29 @@ suites.streetorders = async () => {
   check(!P.by && !r.assignment && !m.hp,'lost building releases reservations');
 };
 
+suites.knifereach = async () => {
+  const {Infantry}=await import('../js/sim/infantry.js');
+  const {KNIFE_IMPACT}=await import('../js/sim/performance.js');
+  for (const dodge of [false, true]) {
+    const I=new Infantry({ground:()=>0});
+    I.setup({x:0,z:0,dir:0,a:{name:'A'},b:{name:'B'}});
+    const A=I.muster(), O=A.O;
+    A.ready=true; I.cover=[]; I.props=[];
+    const m=I.men[10], e=I.men[30];
+    I.men=[m,e];
+    Object.assign(m,{pos:I.at(O.a-2.5,O.s),wait:0,weapon:'knife',cool:0,facing:0});
+    Object.assign(e,{pos:O.pos.slice(),wait:100,weapon:'rifle'});
+    for(let i=0;i<150 && !m.pending;i++) I.step(1/30,null);
+    check(m.pending?.other===e,'a knife fighter can close with a rifleman');
+    if(!m.pending)continue;
+    check(Math.abs(m.pending.at-I.t-KNIFE_IMPACT)<.001,'the knife impact matches the swipe');
+    if(dodge)e.pos=I.at(O.a+.45,O.s);
+    const hp=e.hp;
+    for(let i=0;i<10;i++)I.step(1/30,null);
+    check(dodge ? e.hp===hp : e.hp<hp,'a swipe only connects if the opponent is still in reach');
+  }
+};
+
 suites.fieldassault = async () => {
   const {Infantry}=await import('../js/sim/infantry.js');
   const {ARMS}=await import('../js/gen/weapons.js');

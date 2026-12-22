@@ -27,6 +27,8 @@ export function performanceAt(name, elapsed, previous = elapsed, impact) {
 // The head crosses the target just after mid-swing. Field combat also
 // needs this timing when the actor is too far away to pose its skeleton.
 export const HAFT_IMPACT = .57;
+export const KNIFE_IMPACT = .29;
+export const isKnife = weapon => weapon?.form === 'blade' && !weapon.two && weapon.reach < 1.75;
 export function haftDuration(weapon) {
   if (weapon.form === 'maul') return weapon.adv === 'k_sledge' ? 1.13 : 1.205;
   if (weapon.form === 'axe') return weapon.two ? 1.08 : .71;
@@ -41,7 +43,7 @@ export function advanceAction(take, dt) {
     const until = Math.max(0, beat.time - take.t) / take.rate;
     if (beat.notify()) {
       if (take.heavy) take.struckAt = beat.time;
-      beat.hold = Math.max(0, (take.heavy ? .02 : .06) - (dt - until));
+      beat.hold = Math.max(0, (take.heavy || take.knife ? .02 : .06) - (dt - until));
       return until;
     }
   }
