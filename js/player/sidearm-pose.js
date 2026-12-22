@@ -92,9 +92,30 @@ export function sidearmHands(by) {
     const meta = by[name + '_metacarpal_l'];
     return meta ? v.applyQuaternion(meta.userData.q0).add(meta.position) : v;
   }
-  let index, local, fingers, straight, last, contact, pressed, pads;
+  let index, local, fingers, straight, last, contact, pressed, pads, middle;
   function fitTrigger(gun, wrist, grip) {
     straight = shape(by, 'r', wrist, indexed);
+    // A few pistol sockets were authored with two extended fingers.
+    // Keep the index free and wrap the next finger below the guard.
+    const base = wrist.clone();
+    if (by.middle_metacarpal_r) base.multiply(by.middle_metacarpal_r.userData.q0);
+    let along = 0;
+    for (const joint of [by.middle_02_r, by.middle_03_r]) {
+      const curl = grip.fingers[joint.parent.name];
+      if (!curl) break;
+      base.multiply(new Q().fromArray(curl));
+      along += joint.position.clone().applyQuaternion(base).z;
+    }
+    middle =
+      along > 0.062
+        ? shape(by, 'r', wrist, {
+            middle: [
+              [32, -5, 31],
+              [29, -1, -6],
+              [7, 0, -21],
+            ],
+          })
+        : [];
     contact = pressed = null;
     const trigger = gun.getObjectByName('trigger');
     if (trigger?.geometry) {
@@ -148,6 +169,7 @@ export function sidearmHands(by) {
         fitTrigger(gun, frame.clone().invert().multiply(q), grip);
         last = gun.userData.ready ? gun : null;
       }
+      for (const [joint, rotation] of middle) joint.quaternion.copy(rotation);
       for (const [joint, delta] of pads) joint.quaternion.premultiply(delta);
       for (const [n, [joint, rest]] of straight.entries()) {
         if (contact) joint.quaternion.slerpQuaternions(contact[n][1], pressed[n][1], gun.userData.squeeze ?? 0);

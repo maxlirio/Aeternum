@@ -1,15 +1,15 @@
 // Against a running local game server, with Chrome, Playwright and
 // three-mesh-bvh@0.8.3 available to Node (development dependencies only).
-// node tools/weapon-contact.mjs http://127.0.0.1:8517 [soldier|warden|lancer|player] [poses|movement|ladder|blades|hafts|carry|compact] [soldier-id]
-// Checks the posed skin against the rendered weapon. The hands intentionally
-// touch the grips and are excluded. No game state or save file is loaded.
+// node tools/weapon-contact.mjs http://127.0.0.1:8517 [soldier|warden|lancer|player] [poses|movement|ladder|blades|hafts|carry|compact|holsters] [soldier-id]
+// Holsters checks hand contact with the worn hardware and the rifle handoff.
+// Other modes exclude hands touching grips. No game state or save file is loaded.
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const modulePath = join(dirname(require.resolve('three-mesh-bvh')), 'index.module.js');
 const [url = 'http://127.0.0.1:8517', suit = 'soldier', mode = 'poses', soldierId = null] = process.argv.slice(2);
-if (!['soldier', 'warden', 'lancer', 'player'].includes(suit) || !['poses', 'movement', 'ladder', 'blades', 'hafts', 'carry', 'compact'].includes(mode))
+if (!['soldier', 'warden', 'lancer', 'player'].includes(suit) || !['poses', 'movement', 'ladder', 'blades', 'hafts', 'carry', 'compact', 'holsters'].includes(mode))
   throw Error('Invalid suit or test');
 const browser = await chromium.launch({ channel: 'chrome' });
 try {
@@ -50,6 +50,8 @@ try {
           g = o.geometry;
         const group = (i) => {
           const name = o.skeleton.bones[idx.getX(i)].name;
+          if (mode === 'holsters')
+            return /^(hand|index|middle|ring|pinky|thumb).*_[lr]$/.test(name) ? 'glove' : 'hands';
           return /head|neck|jaw|eye/i.test(name) || /^Helm/.test(o.name)
             ? 'helmet'
             : /spine|pelvis|clavicle/.test(name)
@@ -113,9 +115,8 @@ try {
         }
       });
       const weapons = new Map();
-      const checkGeo = (parts = Object.keys(actorGroups), g = a.heldObject()) => {
-        root.updateMatrixWorld(true);
-        const key = g.userData.meta.adv;
+      const geometryFor = (g) => {
+        const key = g.userData.meta?.adv ?? g.uuid;
         if (!weapons.has(key)) {
           let all = [];
           g.traverseVisible((m) => {
@@ -129,7 +130,11 @@ try {
           gg.boundsTree = new MeshBVH(gg);
           weapons.set(key, gg);
         }
-        const weapon = weapons.get(key),
+        return weapons.get(key);
+      };
+      const checkGeo = (parts = Object.keys(actorGroups), g = a.heldObject()) => {
+        root.updateMatrixWorld(true);
+        const weapon = geometryFor(g),
           out = {};
         for (let k of parts)
           for (const { h, step, name } of actorGroups[k] || []) {
@@ -145,6 +150,75 @@ try {
         return out;
       };
 
+      if (mode === 'holsters') {
+        const { itemsOf } = await import('/js/game/service.js');
+        const { ARMS_BY_MODEL } = await import('/js/gen/weapons.js');
+        const gloves = actorGroups.glove;
+        if (!gloves?.length) throw Error('Missing hand geometry');
+        a.setContact({ walker: true, floor: () => 0, solid: () => false });
+        const seen = new Set(), failures = [];
+        let frames = 0, supported = 0;
+        for (const slot of ['sidearm', 'melee', 'primary']) {
+          for (const { id } of itemsOf(slot)) {
+            const key = ARMS[id].adv;
+            if (slot === 'primary' && ARMS_BY_MODEL[key].family !== 'marksman') continue;
+            if (seen.has(slot + key)) continue;
+            seen.add(slot + key);
+            const kit = { primary: 'marksman', sidearm: 'pistol', melee: 'b_vibro_knife', [slot]: id };
+            if (slot === 'melee' && id === 'pistol') kit.sidearm = 'b_vibro_knife';
+            if (slot === 'sidearm' && id === 'b_vibro_knife') kit.melee = 'pistol';
+            a.setLoadout(kit);
+            const guns = Object.values(kit).map(n => root.getObjectByName('carried_' + n));
+            const mounted = root.getObjectByName('carried_' + id);
+            for (const speed of [0, 4]) {
+              for (const stage of ['idle', 'draw', 'stow']) {
+                const next = stage === 'draw' ? id : null;
+                if (stage !== 'idle') a.setHeld(next);
+                const ready = () => guns.every(g => g.userData.ready) && (!next || a.heldObject()?.userData.ready);
+                for (let j = 0; j < 500 && !ready(); j++) await new Promise(r => setTimeout(r, 10));
+                if (!ready()) throw Error('Model failed ' + id);
+                for (let i = 0; i < (stage === 'idle' ? 30 : 146); i++) {
+                  root.position.y = 0;
+                  a.update(1 / 60, speed, true);
+                  root.updateMatrixWorld(true);
+                  frames++;
+                  for (const { step } of gloves) step();
+                  for (const gun of guns) {
+                    const [pivot, , band] = gun.parent.children;
+                    const parts = [pivot.children[0]];
+                    if (gun !== guns[0]) parts.push(band);
+                    for (const part of parts) {
+                      const target = geometryFor(part);
+                      if (gloves.some(({ h }) => h.boundsTree.bvhcast(target.boundsTree, part.matrixWorld, {
+                        intersectsTriangles: (u, v) => u.getArea() > 1e-11 && v.getArea() > 1e-11 && u.intersectsTriangle(v),
+                      }))) failures.push({ id, slot, stage, speed, i, part: part.name });
+                    }
+                  }
+                  // During the switch from the grip to the muzzle at least
+                  // one glove should remain within 4 mm of the real rifle.
+                  if (slot === 'primary' && stage === 'stow' && i >= 6 && i <= 35) {
+                    const target = geometryFor(mounted);
+                    let gap = Infinity;
+                    for (const { h } of gloves) {
+                      const nearest = h.boundsTree.closestPointToGeometry(
+                        target, mounted.matrixWorld, {}, null, 0.004, 0.1
+                      );
+                      if (nearest) gap = Math.min(gap, nearest.distance);
+                      if (gap <= 0.004) break;
+                    }
+                    if (gap <= 0.004) supported++;
+                    else failures.push({ id, stage, speed, i, gap });
+                  }
+                  if (stage !== 'idle' && a.weaponReady(next)) break;
+                }
+                if (!a.weaponReady(next)) throw Error('Stalled ' + stage + ' ' + id);
+              }
+            }
+          }
+        }
+        if (!supported) throw Error('No rifle contacts checked');
+        return { suit, mode, mounts: seen.size, frames, supported, failures };
+      }
       if (!actorGroups.helmet || !actorGroups.torso || !actorGroups.legs || !actorGroups.lowerarm_r)
         throw Error('Missing body regions');
       const poses = [

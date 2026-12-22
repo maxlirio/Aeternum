@@ -72,6 +72,11 @@ for (const slot of ['primary', 'sidearm']) {
         const geo = mesh.geometry;
         assert.ok(geo.attributes.position.array.every(Number.isFinite), id + ' positions');
         assert.ok(geo.attributes.normal.array.every(Number.isFinite), id + ' normals');
+        if (!back) {
+          assert.ok(mesh.material.map && mesh.material.bumpMap, id + ' missing leather texture');
+          assert.equal(geo.attributes.uv.count, geo.attributes.position.count, id + ' leather UVs');
+          assert.ok(geo.attributes.uv.array.every(Number.isFinite), id + ' invalid leather UVs');
+        }
         geo.computeBoundingBox();
         const size = geo.boundingBox.getSize(new Vector3());
         assert.ok(size.length() < 0.65, id + ' carrier dimensions ' + size.toArray());

@@ -42,7 +42,76 @@ export function barrelHold(by, model, supportHand) {
   return { hand, offset, seat, wide, keys, reverse: new Q(1, 0, 0, 0), reach, pivot, catchRotation };
 }
 
-export function marksmanDraw(by, hands, slot, source, t) {
+// The support hand has to carry the full weight while the right hand
+// moves from the trigger to the muzzle. Cache the glove indices by suit.
+const pads = new WeakMap();
+function supportContact(root, gun, barrel, frame, origin) {
+  const suit = root.userData.outfit?.on || root;
+  let sample = pads.get(root);
+  if (sample?.suit !== suit) {
+    const meshes = [];
+    root.traverseVisible((mesh) => {
+      if (!mesh.isSkinnedMesh) return;
+      const skin = mesh.geometry.attributes.skinIndex;
+      const digits = mesh.skeleton.bones.map((b) => /^(index|middle|ring|pinky)_0[123]_l$/.test(b.name));
+      const ids = [];
+      for (let i = 0; i < skin.count; i++) if (digits[skin.getX(i)]) ids.push(i);
+      if (ids.length) meshes.push({ mesh, ids });
+    });
+    sample = { suit, meshes };
+    pads.set(root, sample);
+  }
+  if (!barrel.rails) {
+    gun.updateWorldMatrix(true, true);
+    const inverse = gun.matrixWorld.clone().invert();
+    barrel.rails = [];
+    gun.traverse((part) => {
+      if (!part.isMesh || !/^(handguard|rail_bottom|rail_teeth_bottom)$/.test(part.name)) return;
+      if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
+      const box = part.geometry.boundingBox
+        .clone()
+        .applyMatrix4(new Matrix4().multiplyMatrices(inverse, part.matrixWorld));
+      // The support fingers roll over a 12 mm radius on the top of the
+      // handguard. Its bounding box alone can report contact in midair.
+      barrel.rails.push({ box, radius: part.name === 'handguard' ? 0.012 : 0 });
+    });
+  }
+  const inv = frame.clone().invert(),
+    p = new V(),
+    shift = new V();
+  let closest = Infinity;
+  for (const { mesh, ids } of sample.meshes) {
+    for (const i of ids) {
+      mesh.getVertexPosition(i, p).applyMatrix4(mesh.matrixWorld).sub(origin).applyQuaternion(inv);
+      for (const {
+        box: { min, max },
+        radius,
+      } of barrel.rails) {
+        if (p.z < min.z || p.z > max.z) continue;
+        const r = p.y > max.y - radius ? radius : 0;
+        let x = MathUtils.clamp(p.x, min.x + r, max.x - r) - p.x;
+        let y = MathUtils.clamp(p.y, min.y, max.y - r) - p.y;
+        if (r) {
+          // Allow for the rounded lip while leaving space for the glove.
+          const scale = Math.max(0, 1 - (r + 0.002) / (Math.hypot(x, y) || 1e-9));
+          x *= scale;
+          y *= scale;
+        }
+        const d = x * x + y * y;
+        if (d < closest) {
+          closest = d;
+          shift.set(x, y, 0);
+        }
+      }
+    }
+  }
+  // The glove compresses slightly at the bevel on the underside.
+  if (closest > 0 && Number.isFinite(closest)) shift.setLength(Math.min(0.046, Math.sqrt(closest) + 0.0026));
+  else shift.set(0, 0, 0);
+  return shift.applyQuaternion(frame);
+}
+
+export function marksmanDraw(root, by, hands, slot, source, t, stowing) {
   // Match the greatsword's reach in real time. The extra time in the
   // rifle draw is for the handoff, after the stock has cleared the head.
   const swordTime = t * 1.29;
@@ -98,9 +167,10 @@ export function marksmanDraw(by, hands, slot, source, t) {
   // from below, catch the side of the fore-end, then roll underneath.
   const other = pos(by.upperarm_l);
   const brace = ease(t, 0.1, 0.45);
-  const wait = other.clone().add(rel(0.12 - 0.096 * brace, -0.49 + 0.31 * brace, 0.15 + 0.15 * brace));
+  const wait = other.clone().add(rel(0.195 - 0.171 * brace, -0.44 + 0.26 * brace, 0.205 + 0.095 * brace));
   const meet = ease(t, 0.53, 0.679);
-  const roll = ease(t, 0.72, 0.925);
+  // Keep the support palm seated as the firing hand leaves the grip.
+  const roll = MathUtils.lerp(ease(t, 0.72, 0.925), 1, stowing * ease(t, 0.8, 0.892));
   const wrist = new V(0.051, -0.029, barrel.reach).lerp(toWrist, roll);
   // Approach outside the bipod, then trace the bottom edge of the
   // handguard with the fingers before closing the final cradle.
@@ -110,8 +180,17 @@ export function marksmanDraw(by, hands, slot, source, t) {
   wrist.y += (barrel.wide ? 0.018 : 0.026) * ease(t, 0.828, 0.864) * (1 - ease(t, 0.866, 0.901));
   wrist.x += 0.035 * ease(t, 0.723, 0.78) * (1 - ease(t, 0.796, 0.833));
   if (barrel.wide) wrist.x -= 0.005 * ease(t, 0.87, 0.896) * (1 - ease(t, 0.927, 0.95));
+  const planted = stowing * ease(t, 0.852, 0.902) * (1 - ease(t, 0.927, 0.948));
+  if (planted > 0) {
+    const seated = toWrist.clone();
+    seated.y += (barrel.wide ? 0.016 : 0.018) * (1 - move);
+    wrist.lerp(seated, planted);
+  }
   const target = wait.lerp(wrist.applyQuaternion(frame).add(gunOrigin), meet);
-  const pole = other.clone().add(rel(0.29 - 0.29 * meet, -0.39, -0.08)).lerp(finalEl, move);
+  const pole = other
+    .clone()
+    .add(rel(0.29 - 0.29 * meet, -0.39, -0.08))
+    .lerp(finalEl, move);
   solveLimb(by.upperarm_l, el, l, target, pole);
   const fore = pos(l).sub(pos(el)).normalize();
   const neutral = other.clone().sub(pos(el)).projectOnPlane(fore).normalize();
@@ -125,22 +204,36 @@ export function marksmanDraw(by, hands, slot, source, t) {
 
   // A straight wrist can still be upside down. Bound forearm roll
   // separately from flexion, including when stowing mid-stride.
-  const thumb = hand.thumbAxis(arrival, fore);
-  const twist = Math.atan2(fore.dot(neutral.clone().cross(thumb)), neutral.dot(thumb));
-  const excess = twist - MathUtils.clamp(twist, -FOREARM_ROLL, FOREARM_ROLL);
-  const knuckleAxis = hand.forward.clone().applyQuaternion(arrival);
-  if (excess) arrival.premultiply(new Q().setFromAxisAngle(knuckleAxis, -excess));
-  const angle = knuckleAxis.angleTo(fore);
-  const limit = 0.38 + 0.12 * ease(t, 0.86, 0.93);
-  if (angle > limit)
-    arrival.premultiply(new Q().slerp(new Q().setFromUnitVectors(knuckleAxis, fore), 1 - limit / angle));
-  orientWrist(el, l, fore, arrival, move);
+  function seatWrist(axis, reference, limit) {
+    const thumb = hand.thumbAxis(arrival, axis);
+    const twist = Math.atan2(axis.dot(reference.clone().cross(thumb)), reference.dot(thumb));
+    const excess = twist - MathUtils.clamp(twist, -FOREARM_ROLL, FOREARM_ROLL);
+    const knuckleAxis = hand.forward.clone().applyQuaternion(arrival);
+    if (excess) arrival.premultiply(new Q().setFromAxisAngle(knuckleAxis, -excess));
+    const angle = knuckleAxis.angleTo(axis);
+    if (angle > limit)
+      arrival.premultiply(new Q().slerp(new Q().setFromUnitVectors(knuckleAxis, axis), 1 - limit / angle));
+    orientWrist(el, l, axis, arrival, move);
+  }
+  seatWrist(fore, neutral, 0.38 + 0.12 * ease(t, 0.86, 0.93));
   // Move the forearm around the rifle. Keep the thumb opposed in the
   // palm frame throughout, including on the way back to the carrier.
   if (t < 0.63) hand.pose('rest', 'reachRail', ease(t, 0.35, 0.61));
   else if (!roll) hand.pose('reachRail', 'catchRail', ease(t, 0.63, 0.71));
   else hand.pose('catchRail', barrel.wide ? 'cradleWide' : 'cradle', roll);
+  const thumbGrip = stowing * ease(t, 0.704, 0.776) * (1 - ease(t, 0.844, 0.867));
+  if (thumbGrip > 0) hand.tuckThumb(thumbGrip);
   l.updateMatrixWorld(true);
+
+  const bearing = stowing * ease(t, 0.724, 0.756) * (1 - ease(t, 0.921, 0.949));
+  if (bearing > 0) {
+    const shift = supportContact(root, gun, barrel, frame, gunOrigin);
+    if (shift.lengthSq() > 0) {
+      solveLimb(by.upperarm_l, el, l, pos(l).addScaledVector(shift, bearing), pole);
+      const axis = pos(l).sub(pos(el)).normalize();
+      seatWrist(axis, other.clone().sub(pos(el)).projectOnPlane(axis).normalize(), 0.5);
+    }
+  }
 
   // The receiving hand is in place before the right hand opens.
   // Clear the brake, return beneath the receiver and seat the wrist.

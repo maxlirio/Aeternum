@@ -8,6 +8,10 @@ import {
   Mesh,
   MeshStandardMaterial,
   DoubleSide,
+  DataTexture,
+  RepeatWrapping,
+  LinearMipmapLinearFilter,
+  LinearFilter,
 } from 'three';
 import { carrierPattern } from './carrier-fit.js';
 
@@ -17,11 +21,38 @@ const polymer = 0x202933,
   lip = 0x47535c,
   trim = 0x657480,
   web = 0x1a2026,
-  seam = 0x3b444a,
   steel = 0x9ca7aa,
   inside = 0x10151b,
   latch = 0xbc874d;
 const mat = new MeshStandardMaterial({ vertexColors: true, metalness: 0.23, roughness: 0.61, side: DoubleSide });
+// A small repeatable grain shared by every cut of leather. No per-suit
+// texture allocations or calls to the world's random number generator.
+function leatherMaterial() {
+  const size = 128,
+    data = new Uint8Array(size * size * 4);
+  let seed = 417;
+  for (let i = 0; i < data.length; i += 4) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    data[i] = data[i + 1] = data[i + 2] = 168 + (seed >>> 26);
+    data[i + 3] = 255;
+  }
+  const map = new DataTexture(data, size, size);
+  map.wrapS = map.wrapT = RepeatWrapping;
+  map.magFilter = LinearFilter;
+  map.minFilter = LinearMipmapLinearFilter;
+  map.generateMipmaps = true;
+  map.needsUpdate = true;
+  return new MeshStandardMaterial({
+    vertexColors: true,
+    map,
+    bumpMap: map,
+    bumpScale: 0.00055,
+    roughness: 0.72,
+    metalness: 0.025,
+    side: DoubleSide,
+  });
+}
+const leather = leatherMaterial();
 const forms = new Map();
 
 // Measure the loaded parts after stock sizing and rolling broad tools flat.
@@ -136,9 +167,10 @@ function loop(h, z, pad) {
 }
 
 // Batch the liner, rolled edges, webbing and fasteners into a single draw.
-function workshop() {
+function workshop(material = mat) {
   const xyz = [],
     colors = [],
+    uv = [],
     idx = [],
     c = new Color();
   function path(points, color) {
@@ -146,6 +178,7 @@ function workshop() {
     const start = xyz.length / 3;
     for (const p of points) {
       xyz.push(...p);
+      if (material === leather) uv.push((p[0] + p[1] * 0.67) * 18, (p[2] + p[1] * 0.34) * 18);
       colors.push(c.r, c.g, c.b);
     }
     return { start, n: points.length };
@@ -198,8 +231,8 @@ function workshop() {
         color
       );
     const base = circle(-0.001, r, inside),
-      rim = circle(0.0012, r, trim),
-      top = circle(0.0019, r * 0.73, steel),
+      rim = circle(0.0012, r, material === leather ? 0x956032 : trim),
+      top = circle(0.0019, r * 0.73, material === leather ? 0xe1ac66 : steel),
       hex = circle(0.002, r * 0.37, inside);
     join(base, rim);
     join(rim, top);
@@ -210,87 +243,134 @@ function workshop() {
     const g = new BufferGeometry();
     g.setAttribute('position', new Float32BufferAttribute(xyz, 3));
     g.setAttribute('color', new Float32BufferAttribute(colors, 3));
+    if (uv.length) g.setAttribute('uv', new Float32BufferAttribute(uv, 2));
     g.setIndex(idx);
     g.computeVertexNormals();
-    const mesh = new Mesh(g, mat);
+    const mesh = new Mesh(g, material);
     mesh.castShadow = mesh.receiveShadow = true;
     return mesh;
   }
   return { path, join, cap, block, stud, finish };
 }
 
-function sheath(shop, form, side, knife) {
-  const { path, join, cap, block, stud } = shop;
-  const rings = form.rings,
+// A folded strip with burnished edges and contrasting saddle stitches.
+// The profile wraps the entire measured cross-section, including the
+// sight line, so the empty loops still have an open path for the slide.
+const hide = 0x653a27,
+  grain = 0x49251c,
+  edge = 0x955738,
+  lining = 0x341d18,
+  thread = 0xd4a265;
+function strapLoop(shop, h, z, width, pad, offset = 0) {
+  const { path, join } = shop;
+  const half = width * 0.5;
+  const ring = (dz, thickness) => loop(h, z + dz, pad + thickness).map(([x, y, d]) => [x + offset, y, d]);
+  const start = path(ring(-half, 0), lining);
+  let prev = start;
+  for (const [dz, thick, color] of [
+    [-half, 0.0026, lining],
+    [-half + 0.001, 0.0037, edge],
+    [-half + 0.002, 0.004, grain],
+    [-half + 0.004, 0.004, hide],
+    [half - 0.004, 0.004, hide],
+    [half - 0.002, 0.004, grain],
+    [half - 0.001, 0.0037, edge],
+    [half, 0.0026, lining],
+    [half, 0, lining],
+  ]) {
+    const next = path(ring(dz, thick), color);
+    join(prev, next);
+    prev = next;
+  }
+  join(prev, start);
+  // Split at every corner so stitches never cut across the leather.
+  const rim = ring(0, 0.00425);
+  for (let i = 0; i < rim.length; i++) {
+    const [x, y] = rim[i],
+      [u, v] = rim[(i + 1) % rim.length];
+    const n = Math.round(Math.hypot(u - x, v - y) / 0.0055);
+    for (let j = 0; j < n; j++) {
+      const a = (j + 0.16) / n,
+        b = (j + 0.84) / n;
+      for (const side of [-1, 1]) {
+        const at = z + side * (half - 0.003);
+        const stitch = (t, dz) => [x + (u - x) * t, y + (v - y) * t, at + dz];
+        shop.cap(path([stitch(a, -0.00045), stitch(b, -0.0003), stitch(b, 0.00045), stitch(a, 0.0003)], thread));
+      }
+    }
+  }
+}
+
+// A thin tongue behind the weapon ties the two loops to the thigh
+// strap. Taper both ends and round the edges instead of a rigid plate.
+function tongue(shop, x, y, from, to, width) {
+  const { path, join, cap } = shop;
+  let prev;
+  for (const [z, f] of [
+    [from, 0.55],
+    [from + 0.004, 0.88],
+    [from + 0.009, 1],
+    [to - 0.009, 1],
+    [to - 0.004, 0.88],
+    [to, 0.55],
+  ]) {
+    const r = (width * f) / 2;
+    const points = [
+      [-0.002, -r + 0.001],
+      [0, -r],
+      [0.002, -r + 0.001],
+      [0.002, r - 0.001],
+      [0, r],
+      [-0.002, r - 0.001],
+    ];
+    const next = path(
+      points.map(([dx, dy]) => [x + dx, y + dy, z]),
+      grain
+    );
+    if (prev) join(prev, next);
+    else cap(next, true);
+    prev = next;
+  }
+  cap(prev);
+}
+
+function loops(shop, form, side, blade) {
+  const { rings } = form,
     first = rings[0],
     last = rings.at(-1);
-  const length = last.z - first.z;
-  // Rake the mouth back from the sights. Keep the trigger side covered.
-  const rake = knife ? 0 : Math.min(length * 0.23, 0.035);
-  const cut = (y, z) =>
-    rake * Math.max(0, Math.min(1, (y - 0.046) / 0.052)) * Math.max(0, 1 - (z - first.z) / length);
-  let prev;
-  function section({ z, h }, pad, color, shift = 0) {
-    const points = loop(h, z + shift, pad);
-    for (const p of points) p[2] += cut(p[1], z);
-    const edge = path(points, color);
-    if (prev) join(prev, edge);
-    prev = edge;
-    return edge;
+  const start = blade ? first.z + 0.008 : Math.min(last.z - 0.047, Math.max(0.098, first.z + 0.033));
+  const end = last.z - 0.003;
+  const width = Math.min(0.026, (end - start) * 0.36);
+  const face = side === 1 ? 0 : 12;
+  const at = (z) => rings.findLast((r) => r.z <= z) || first;
+  if (blade) {
+    // A continuous flexible liner protects the cutting edge and point.
+    let prev;
+    for (const { h, z } of rings) {
+      const next = shop.path(loop(h, z, 0.0028), lining);
+      if (prev) shop.join(prev, next);
+      prev = next;
+    }
+    shop.cap(prev);
   }
-  const tip = section(last, 0.002, inside, -0.001);
-  for (let i = rings.length - 2; i >= 0; i--) section(rings[i], 0.002, inside);
-  section(first, 0.003, trim, -0.002);
-  section(first, 0.006, lip, -0.002);
-  section(first, 0.007, lip);
-  section(first, 0.007, polymer, 0.005);
-  section(first, 0.005, polymer, 0.007);
-  for (let i = 1; i < rings.length; i++) section(rings[i], 0.005, polymer);
-  section(last, 0.0045, lip, 0.002);
-  const bottom = section(last, 0.0025, inside, 0.003);
-  if (knife) {
-    cap(bottom);
-    cap(tip, true);
-  } else join(bottom, tip);
-  // Low thumb release and recessed rivets on the outside of the shell.
-  const middle = (first.h[6] - first.h[18]) * 0.5;
-  const surface = first.h[side === 1 ? 0 : 12];
-  const release = first.z + cut(middle, first.z);
-  const width = Math.min(0.026, (first.h[6] + first.h[18]) * 0.42);
-  block(lip, side * (surface + 0.005), middle, release + 0.012, 0.005, width, 0.027);
-  block(latch, side * (surface + 0.008), middle, release + 0.004, 0.002, width * 0.62, 0.004);
-  stud(side * (surface + 0.008), middle, release + 0.018, side);
-  // Moulded stiffening flute follows the changing outside face.
-  let lastStrip;
-  const ix = side === 1 ? 0 : 12;
-  for (const { h, z } of rings.slice(2, -1)) {
-    const y = (h[6] - h[18]) * 0.5,
-      r = Math.min(0.013, (h[6] + h[18]) * 0.15);
-    const ring = path(
-      [
-        [-r, -0.003],
-        [-r, 0.0003],
-        [-r * 0.7, 0.0018],
-        [r * 0.7, 0.0018],
-        [r, 0.0003],
-        [r, -0.003],
-      ].map(([dy, dx]) => [side * (h[ix] + 0.005 + dx), y + dy, z + cut(y + dy, z)]),
-      web
-    );
-    if (lastStrip) join(lastStrip, ring);
-    else cap(ring, true);
-    lastStrip = ring;
-  }
-  if (lastStrip) cap(lastStrip);
-  for (const j of [0.41, 0.77]) {
-    const { h, z } = rings[Math.floor((rings.length - 1) * j)];
-    stud(
-      side * (h[side === 1 ? 0 : 12] + 0.0066),
-      (h[6] - h[18]) * 0.5,
-      z + cut((h[6] - h[18]) * 0.5, z),
-      side,
-      0.0035
-    );
+  const back = at(start).h;
+  const mid = (back[6] - back[18]) * 0.5;
+  const x = -side * (back[12 - face] + 0.006);
+  const pivot = form.recipe[2];
+  tongue(shop, x, mid, Math.min(start, pivot - 0.012), end, Math.min(0.035, back[6] + back[18]));
+  // Fold the inboard leather around the pivot that joins it to the thigh.
+  shop.block(lining, x - side * 0.002, (mid + 0.012) * 0.5, pivot, 0.005, Math.abs(mid - 0.012) + 0.014, 0.016);
+  shop.block(lining, x - side * 0.015, 0.012, pivot, 0.03, 0.014, 0.012);
+  for (const z of [start, end - width]) {
+    const { h } = at(z);
+    const pad = blade ? 0.003 : 0.0017;
+    strapLoop(shop, h, z + width * 0.5, width, pad);
+    const centre = (h[6] - h[18]) * 0.5;
+    // Two brass snaps on the exposed overlap.
+    for (const dy of [-1, 1]) {
+      const y = centre + dy * Math.min(0.009, (h[6] + h[18]) * 0.18);
+      shop.stud(side * (h[face] + pad + 0.004), y, z + width * 0.5, side, 0.0034);
+    }
   }
 }
 
@@ -336,39 +416,51 @@ export function fitThigh(root, bone, carrier, form, side) {
   return { h, depth: extent + pad + 0.012 };
 }
 
-function hanger(shop, form, side, standOff, bandShape) {
-  const { path, join, block, stud } = shop;
-  const z = form.recipe[2],
-    offset = -side * standOff;
-  const band = (dz, thick, color) =>
-    path(
-      loop(bandShape, z + dz, thick + 0.001 - dz * 0.12).map(([x, y, d]) => [x + offset, y, d]),
+// A small brass buckle at the front quarter of the thigh. Set its
+// tangent from the same two corners as the strap, even over a pocket.
+function buckle(shop, h, z, offset, side) {
+  const rim = loop(h, z, 0.005);
+  const face = side === 1 ? 3 : 9;
+  const [nx, ny] = angles[face];
+  const x = (rim[face - 1][0] + rim[face][0]) * 0.5 + offset;
+  const y = (rim[face - 1][1] + rim[face][1]) * 0.5;
+  const at = (u, v, r) => [x - u * ny + r * nx, y + u * nx + r * ny, z + v];
+  const frame = (w, d, depth, color) => {
+    const a = w - 0.003,
+      b = d - 0.003;
+    return shop.path(
+      [
+        [-a, -d],
+        [a, -d],
+        [w, -b],
+        [w, b],
+        [a, d],
+        [-a, d],
+        [-w, b],
+        [-w, -b],
+      ].map(([u, v]) => at(u, v, depth)),
       color
     );
-  let p = band(-0.014, 0, web);
-  const start = p;
-  for (const [dz, t, c] of [
-    [-0.014, 0.003, seam],
-    [-0.012, 0.004, seam],
-    [-0.01, 0.004, web],
-    [0.01, 0.004, web],
-    [0.012, 0.004, seam],
-    [0.014, 0.003, seam],
-    [0.014, 0, web],
-  ]) {
-    const q = band(dz, t, c);
-    join(p, q);
-    p = q;
-  }
-  join(p, start);
-  const pad = form.rings[0].h[side === 1 ? 12 : 0];
-  const ny = (form.rings[0].h[6] - form.rings[0].h[18]) * 0.5;
-  const clip = -side * (pad + 0.009);
-  block(web, clip, ny * 0.55, z * 0.53, 0.009, 0.045, z + 0.066);
-  block(lip, clip, ny * 0.34, z, 0.015, 0.055, 0.03);
-  block(trim, clip, ny * 0.34, z, 0.016, 0.032, 0.019);
-  block(polymer, clip, ny * 0.75, z * 0.78, 0.012, Math.abs(ny) * 0.65 + 0.024, 0.055);
-  stud(clip + side * 0.008, ny * 0.34, z, side, 0.005);
+  };
+  const outer = frame(0.016, 0.021, -0.003, lining);
+  const top = frame(0.016, 0.021, 0.002, latch);
+  const inner = frame(0.012, 0.017, 0.002, 0xf4c783);
+  shop.join(outer, top);
+  shop.join(top, inner);
+  shop.join(inner, frame(0.012, 0.017, -0.003, grain));
+  const bar = (u) =>
+    shop.path([at(u, -0.0015, 0), at(u, 0.0015, 0), at(u, 0.0015, 0.003), at(u, -0.0015, 0.003)], latch);
+  shop.join(bar(-0.014), bar(0.014));
+}
+
+function hanger(shop, form, side, standOff, bandShape) {
+  const z = form.recipe[2];
+  strapLoop(shop, bandShape, z, 0.032, 0.001, -side * standOff);
+  buckle(shop, bandShape, z, -side * standOff, side);
+  const face = side === 1 ? 0 : 12;
+  const x = side * (bandShape[face] + 0.006 - standOff);
+  tongue(shop, x, 0.012, z - 0.033, z + 0.033, 0.032);
+  for (const dz of [-0.022, 0.022]) shop.stud(x + side * 0.002, 0.012, z + dz, side);
 }
 
 function backClips(shop, form, depth) {
@@ -400,23 +492,17 @@ function backClips(shop, form, depth) {
 }
 
 export function makeCarrier(form, back, side, depth, knife, bandShape) {
-  const shop = workshop();
+  const shop = workshop(back ? mat : leather);
   let strap;
   if (back) backClips(shop, form, depth);
   else {
-    const belt = workshop();
+    const belt = workshop(leather);
     hanger(belt, form, side, depth, bandShape);
     strap = belt.finish();
-    strap.name = 'Thigh hanger';
-    sheath(shop, form, side, knife);
-    // Sliding pin on the inboard face runs into the hanger. It stays
-    // seated as the shell tilts out to release the handle.
-    const z = form.recipe[2];
-    const h = form.rings.find((r) => r.z >= z).h;
-    const x = -side * (h[side === 1 ? 12 : 0] + 0.004);
-    shop.block(trim, x - side * 0.023, (h[6] - h[18]) * 0.25, z, 0.048, 0.021, 0.014);
+    strap.name = 'Leather thigh strap';
+    loops(shop, form, side, knife);
   }
   const shell = shop.finish();
-  shell.name = back ? 'Back catches' : knife ? 'Blade sheath' : 'Moulded holster';
+  shell.name = back ? 'Back catches' : knife ? 'Leather blade sheath' : 'Leather retention straps';
   return { shell, strap };
 }

@@ -11,6 +11,7 @@ const thumbs = {
   fist: [[18, 58, 80], [-36, 52, 76], [-93, 31, 24]],
   cup: [[21, -38, 90], [-14, 3, 99], [-24, 49, 84]],
   carton: [[18, -51, 84], [-9, -3, 99], [-21, 12, 97]],
+  support: [[42, 76, 49], [11, 79, 57], [-22, 86, 46]],
   reachRail: [[70, 47, 54], [49, 43, 76], [22, 44, 86]],
   catchRail: [[70, 34, 64], [48, 25, 84], [20, 21, 94]],
   cradle: [[35, 63, 70], [-3, 64, 77], [-21, 61, 76]],
@@ -91,6 +92,10 @@ export function handPose(wrist) {
     thumbAxis(rotation, axis) {
       const from = forward.clone().applyQuaternion(rotation);
       return across.clone().applyQuaternion(rotation).applyQuaternion(new Quaternion().setFromUnitVectors(from, axis));
+    },
+    tuckThumb(weight) {
+      const target = shape('support')[4];
+      digits[4].forEach((joint, i) => joint.quaternion.slerp(target[i], weight));
     },
     // Blend both the reach and the curl through the handoff. In
     // particular the thumb web must not snap open as the fingers leave.

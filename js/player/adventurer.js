@@ -739,7 +739,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       if (fitBlade && !pose && !climb) fitBlade(takes, speed);
       else if (fight?.kind === 'knife' && !pose && !climb) fitKnifeWrist(by);
       if (fitted && !fallen) fitGun(held.children[0], stored, ARMS[heldId], dt, speed, prone ? 1 : gunUp, gunPitch, kick, riflePhase, shotAge, sightFit, presentation);
-      mounts?.update(dt);
+      mounts?.update(dt, !pose && !climb && !busy && !fallen, !long && gunUp < 0.06);
       if (!pose && !climb) fitGuards();
       if (plume) flashAt(plume, held.children[0], shotAge, ARMS[heldId], 1+.17*Math.sin(shotIndex*8.4));
       for (const take of takes) {
