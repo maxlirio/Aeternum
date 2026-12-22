@@ -1,5 +1,5 @@
 import {streetOrders,followPost} from './street-orders.js';
-import { HAFT_IMPACT, haftDuration, isKnife, KNIFE_IMPACT } from './performance.js';
+import { HAFT_IMPACT, haftDuration, isKnife, KNIFE_IMPACT, pointMove } from './performance.js';
 import {ARMS} from '../gen/weapons.js';
 
 // Two sections advance into a defended objective. One of each family per section.
@@ -144,10 +144,10 @@ function separate(I,alive,player){
       const n=bodies[j];if(!n.hp||n.walk||n.post)continue;
       const dx=m.pos[0]-n.pos[0],dz=m.pos[2]-n.pos[2];
       if(Math.abs(dx)>1.38||Math.abs(dz)>1.38||Math.abs(m.pos[1]-n.pos[1])>1)continue;
-      // Leave room for long barrels unless a knife fighter closes in.
+      // Leave room for long barrels unless a blade fighter closes in.
       // Otherwise separation keeps pushing the attacker out of reach.
       const a=ARMS[m.weapon], b=ARMS[n.weapon];
-      const ranged=(a.ranged || (n!==player && b?.ranged)) && !isKnife(a) && !isKnife(b);
+      const ranged=(a.ranged || (n!==player && b?.ranged)) && a.form !== 'blade' && b?.form !== 'blade';
       const d=Math.hypot(dx,dz),gap=(m.side===n.side?.95:ranged?1.35:.98)-d;
       if(gap<=0)continue;
       const scale=gap*(n===player?1:.5),x=d?dx/d*scale:scale,z=d?dz/d*scale:0;
@@ -318,7 +318,7 @@ function act(I,m,dt,all){
     // The render rig can supply an impact mark. It never decides the hit tick.
     if(q.at<=I.t){
       const v=q.other;
-      const reach=isKnife(w) ? 1.14 : w.reach;
+      const reach=q.range ?? (isKnife(w) ? 1.14 : w.reach);
       if(v.hp && Math.hypot(I.near(p,v.pos),v.pos[1]-p[1])<=reach && Math.abs(delta(turn(p,v.pos),m.facing))<.83 && visible(I,m,v))
         damage(I,m,v,w.dmg*.86,false,q.strike);
       m.pending=null;
@@ -355,8 +355,11 @@ function act(I,m,dt,all){
     }
     // Bring the striking face into reach before committing to the swing.
     const swing = haftDuration(w);
-    const reach = isKnife(w) ? .97 : swing ? (w.two ? (w.form === 'maul' ? 1.33 : 1.46) : 1.04)
-      : Math.min(w.reach*.87,w.form==='lance'?1.95:w.two?1.46:1.18);
+    const sequence = m.attackIndex ?? 0;
+    const move = pointMove(w, sequence);
+    const reach = move ? (move.finish ? 1.57 : move.sweep ? 1.41 : w.form === 'lance' ? 1.30 : w.two ? 1.16 : 1.04)
+      : isKnife(w) ? .97 : swing ? (w.two ? (w.form === 'maul' ? 1.33 : 1.46) : 1.04)
+      : Math.min(w.reach*.87,w.two?1.46:1.18);
     if(e&&d<reach+.08&&visible(I,m,e)){
       if(m.cool>.28 && m.cool<.82){
         const yaw=bearing+Math.PI+m.turnBias*.67;
@@ -366,7 +369,9 @@ function act(I,m,dt,all){
       if(m.cool<=0 && m.speed<.58 && Math.abs(delta(bearing,m.facing))<.25){
         m.stab=I.t;I.events.push({type:'swing',p:m.pos,weapon:m.weapon});
         m.cool=Math.max(w.every,1.35);
-        m.pending={at:I.t+(isKnife(w) ? KNIFE_IMPACT : swing ? swing * HAFT_IMPACT : .39),other:e};
+        m.attackIndex = sequence + 1;
+        const impact = move ? move.impact + .055 : isKnife(w) ? KNIFE_IMPACT : swing ? swing * HAFT_IMPACT : .39;
+        m.pending = {at:I.t+impact, other:e, sequence, range:move ? reach + .20 : undefined};
       }
       return;
     }

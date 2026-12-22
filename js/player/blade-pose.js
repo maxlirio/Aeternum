@@ -60,6 +60,7 @@ export function bladePose(root, by, prop, stored) {
   const seating = new Q().fromArray(stored.r.q).normalize().multiply(arms[0].roll.clone().invert());
   const front = new V(), side = new V(), normal = new V(), axis = new V(), edge = new V();
   const shoulder = new V(), hilt = new V(), target = new V(), delta = new V(), pole = new V();
+  const thrust = new Q(), point = new V(), tangent = new V(), across = new V();
   const frame = new Q(), q = new Q(), basis = new THREE.Matrix4();
   const radii = [['pelvis', .235], ['spine_01', .235], ['spine_03', .245], ['head', .205],
     ['thigh_r', .17], ['thigh_l', .17]].map(([name, radius]) => ({ bone: by[name], radius, p: new V() }));
@@ -78,7 +79,27 @@ export function bladePose(root, by, prop, stored) {
     let plane = two ? .44 * (1 - run) : -.38, angle = two ? 1.04 + .11 * run : 1.26;
     let x = two ? -.055 + .065 * run : -.20, y = -.26 + (two ? .01 : -.045) * run;
     let z = two ? .445 - .135 * run : .38;
+    let weight = 0;
     for (const t of takes) {
+      if (t.id === 'sword_point' && t.k > 0) {
+        weight = t.ready * t.k;
+        const hx = (two ? -.01 : .025) - (two ? .18 : .075) * t.gather;
+        const hy = (two ? -.35 : -.29) + .048 * t.drive;
+        const hz = .29 + (two ? .035 : .068) * t.drive - (two ? .112 : .070) * t.gather;
+        hilt.copy(shoulder).addScaledVector(side, hx).addScaledVector(UP, hy).addScaledVector(front, hz);
+        delta.copy(t.aim).applyQuaternion(root.getWorldQuaternion(q)).add(root.getWorldPosition(target)).sub(hilt);
+        point.copy(delta).normalize();
+        // Roll the hilt between the palms without flipping the crossguard
+        // as the point crosses the horizontal.
+        tangent.copy(UP).negate().projectOnPlane(point).normalize();
+        tangent.applyAxisAngle(point, two ? -.1 : 1.25);
+        across.crossVectors(point, tangent);
+        thrust.setFromRotationMatrix(basis.makeBasis(tangent, across, point));
+        x += (hx - x) * weight;
+        y += (hy - y) * weight;
+        z += (hz - z) * weight;
+        continue;
+      }
       const cut = t.swing && cuts[t.id];
       if (!cut || t.k <= 0) continue;
       // A landed cut checks on the target. As the recorded torso finishes
@@ -99,6 +120,10 @@ export function bladePose(root, by, prop, stored) {
     axis.copy(normal).multiplyScalar(Math.sin(angle)).addScaledVector(front, Math.cos(angle));
     edge.copy(front).multiplyScalar(Math.sin(angle)).addScaledVector(normal, -Math.cos(angle));
     frame.setFromRotationMatrix(basis.makeBasis(edge, target.crossVectors(axis, edge), axis));
+    if (weight) {
+      frame.slerp(thrust, weight);
+      axis.set(0, 0, 1).applyQuaternion(frame);
+    }
     hilt.copy(shoulder).addScaledVector(side, x).addScaledVector(UP, y).addScaledVector(front, z);
 
     for (const a of arms) {
@@ -133,11 +158,20 @@ export function bladePose(root, by, prop, stored) {
     }
     for (const a of arms) {
       target.copy(hilt).add(a.arm);
-      pole.copy(a.shoulder).addScaledVector(side, .61 * a.sign).addScaledVector(UP, -.84).addScaledVector(front, -.32);
-      solveLimb(a.upper, a.lower, a.hand, target, pole);
+      pole.copy(a.shoulder).addScaledVector(side, (.61 + .42 * weight) * a.sign).addScaledVector(UP, -.84 + .75 * weight).addScaledVector(front, -.32 + (two ? -.13 : .24) * weight);
       const desired = q.copy(frame).multiply(a.rotation);
+      if (weight) {
+        delta.copy(by[a.sign < 0 ? 'middle_01_r' : 'middle_01_l'].position).normalize().applyQuaternion(desired);
+        pole.addScaledVector(delta, -.60 * weight);
+      }
+      solveLimb(a.upper, a.lower, a.hand, target, pole);
+
       const fore = a.hand.getWorldPosition(target).sub(a.lower.getWorldPosition(delta)).normalize();
-      if (!two) limitBend(by, fore, desired);
+      if (!two) {
+        if (weight) thrust.copy(desired);
+        limitBend(by, fore, desired);
+        if (weight) desired.slerp(thrust, weight);
+      }
       orientWrist(a.lower, a.hand, fore, desired);
     }
     if (!two) {

@@ -153,7 +153,7 @@ function blendedVertex(o) {
     return v;
   };
 }
-function cast(o, ray, hits) {
+function cast(o, ray, hits, through) {
   const g = o.geometry,
     sk = o.skeleton,
     P = g.attributes.position;
@@ -189,14 +189,68 @@ function cast(o, ray, hits) {
         b.fromBufferAttribute(P, v);
         c.fromBufferAttribute(P, w);
       }
-      if (!r.intersectTriangle(a, b, c, true, pt)) continue;
+      const enters = r.intersectTriangle(a, b, c, true, pt);
+      if (!enters && !(through && r.intersectTriangle(c, b, a, true, pt))) continue;
       const distance = pt.applyMatrix4(basis).distanceTo(ray.ray.origin);
+      if (!enters) {
+        if (distance > through.distance) {
+          through.distance = distance;
+          through.hit = { point: pt.clone(), face: { a: u, b: v, c: w }, object: o };
+        }
+        continue;
+      }
       if (distance < ray.near || distance >= best) continue;
       best = distance;
       result = { distance, point: pt.clone(), face: { a: u, b: v, c: w }, object: o };
     }
   }
   if (result) hits.push(result);
+}
+
+// Trace once at full extension. Keep the furthest back face even if the
+// point stops short of it: the lining of a coat is not an exit wound.
+// No material changes until the combat rules accept the hit.
+export function stabContact(actor, prop) {
+  if (!actor?.visible) return false;
+  const { tip, grip, adv } = prop.userData.meta;
+  const start = prop.localToWorld(new V(0, 0, grip[2] + .095));
+  const end = prop.localToWorld(new V(...tip));
+  const direction = end.clone().sub(start);
+  const length = direction.length();
+  const ray = new T.Raycaster(start, direction.normalize(), 0, length);
+  const hits = [], back = { distance: 0 };
+  actor.updateMatrixWorld(true);
+  actor.traverseVisible(o => { if (o.isSkinnedMesh) cast(o, ray, hits, back); });
+  const front = hits.sort((a, b) => a.distance - b.distance)[0];
+  if (!front) return false;
+  const tangent = new V(1, 0, 0).applyQuaternion(prop.getWorldQuaternion(new Q()));
+  const mark = panelMark(front, direction, adv, 'puncture', tangent);
+  const zone = zoneOf(front.object.userData.name || front.object.name)?.key;
+  const wound = { p: front.point.toArray(), d: direction.toArray(), mark,
+    armour: ['plates', 'helm', 'feet', 'pack'].includes(zone) };
+  if (back.distance > front.distance + .04 && back.distance <= length) {
+    wound.exit = panelMark(back.hit, direction.clone().negate(), adv, 'puncture', tangent);
+  }
+  return { a: start.toArray(), b: end.toArray(), wound };
+}
+
+// Keep a bounded history on the victim identity across detail changes.
+// The same pool of character meshes can serve many different people.
+const wounds = new WeakMap();
+export function leaveWound(actor, victim, wound) {
+  if (!actor || !victim || !wound) return;
+  let marks = wounds.get(victim);
+  if (!marks) wounds.set(victim, marks = []);
+  for (const mark of [wound.mark, wound.exit]) {
+    if (!mark?.panel) continue;
+    if (marks.length >= 16) marks.shift();
+    marks.push(mark);
+    attachDamage(actor, mark);
+  }
+}
+
+export function restoreWounds(actor, victim) {
+  for (const mark of wounds.get(victim) || []) attachDamage(actor, mark);
 }
 
 // Intersect the posed, visible surface. A hit on an aim-assist volume alone
@@ -254,7 +308,7 @@ function panelMark({ object: o, point, face }, d, id, storedKind, storedTangent)
     n = tri.getNormal(new V());
   if (n.dot(d) > 0) n.negate();
   const weights = tri.getBarycoord(point, new V());
-  if (!weights) return result;
+  if (!weights) return;
   const w = weights.toArray(),
     j = [face.a, face.b, face.c][w.indexOf(Math.max(...w))];
   const bone = o.skeleton.bones[o.geometry.attributes.skinIndex.getX(j)];

@@ -105,9 +105,10 @@ export function haftPose(root, by, prop, stored, form) {
   const end = prop.userData.meta.tip[2] - base;
   const seated = new Q().fromArray(stored.r.q).normalize();
   const origin = new V().fromArray(stored.r.p);
-  let extension = 0,
+  let attack = 0, extension = 0,
     raised = 0;
-  const driveWrist = new V();
+  const driveWrist = new V(), aim = new V();
+  let lock = false;
   function locate(a) {
     grip.copy(center).addScaledVector(axis, a.slide);
     dir.subVectors(grip, a.shoulder);
@@ -122,7 +123,7 @@ export function haftPose(root, by, prop, stored, form) {
       // Follow the recorded elbow plane. Keep the driving elbow out and
       // behind the rear grip when the two hands converge in the clip.
       pole.copy(a.elbow).sub(a.shoulder);
-      if (a === right) pole.addScaledVector(axis, -0.205 * extension).addScaledVector(side, -0.13 * extension);
+      if (a === right) pole.lerp(w.copy(side).multiplyScalar(-.34).addScaledVector(up, -.055).addScaledVector(axis, -.145), Math.sqrt(attack));
     } else {
       const drive = a === right ? extension : raised + 0.32 * (1 - raised);
       pole
@@ -136,7 +137,7 @@ export function haftPose(root, by, prop, stored, form) {
     const error = (d - mid) * dir.dot(axis) - h * pole.dot(axis) - a.palm.z * a.fore;
     const gradient = h * tangent.dot(axis);
     const turn = clamp((error * gradient) / (gradient * gradient + 0.03), -0.66, 0.66);
-    if (!lance || a !== right) pole.applyAxisAngle(dir, lance ? 0.55 * turn : turn);
+    pole.applyAxisAngle(dir, turn * (!lance ? 1 : a === right ? .66 * attack : .55));
     a.pole.copy(a.shoulder).add(pole);
     radial
       .copy(dir)
@@ -145,7 +146,7 @@ export function haftPose(root, by, prop, stored, form) {
     if (lance && a === right) {
       // The forearm projection alone loses its roll near full reach.
       // Keep the palm on the recorded side of the shaft through that turn.
-      radial.lerp(w.subVectors(center, driveWrist).setLength(length), 0.4);
+      radial.lerp(w.subVectors(center, driveWrist).setLength(length), 0.4 * (1 - Math.sqrt(attack)));
     }
     // Match the projected forearm to the wrist-to-knuckle direction in shaft space.
     radial.applyQuaternion(q.copy(frame).invert());
@@ -181,27 +182,39 @@ export function haftPose(root, by, prop, stored, form) {
       const width = axis.length();
       if (width < 0.001) axis.copy(front);
       else axis.divideScalar(width);
-      cross.crossVectors(up, axis);
-      if (cross.lengthSq() < 1e-6) cross.crossVectors(front, axis);
-      cross.normalize();
-      edge.crossVectors(axis, cross);
-      frame.setFromRotationMatrix(basis.makeBasis(cross, edge, axis));
-
-      // The thrust clip closes the hands to 20 cm. Leave room for both
-      // forearms. Shift the rear grip toward the butt during wind-up,
-      // then lock it there as the shaft runs through the guiding hand.
+      // The rear hand is the fixed driving grip. The front hand can
+      // slide along the shaft, but can never push it out of the fist.
       right.hand.getWorldPosition(driveWrist);
-      const closed = 0.2, spacing = 0.51;
-      arms[1].slide = clamp(width, closed, 0.59);
-      right.slide = Math.min(0, arms[1].slide - spacing);
-      extension = smooth(-right.slide, 0, 0.26);
-      let feed = 0;
+      right.slide = 0;
+      arms[1].slide = clamp(width, .39, .59);
+      lock = false;
+      attack = 0;
       for (const t of takes) {
-        if (t.id !== 'kv_pole_thrust' || !t.swing) continue;
-        const phase = (t.t - t.from) / (t.end - t.from);
-        feed = Math.max(feed, (spacing - closed) * t.k * smooth(phase, 0.02, 0.24) * (1 - smooth(phase, 0.55, 0.93)));
+        if (!t.pointWork || !t.k) continue;
+        const f = t.ready * t.k;
+        const swing = t.sweep;
+        const x = -.39 + (swing ? .04 + .065 * swing * (t.arc - .5) : .096 * t.drive);
+        const y = -.23 + (swing ? swing * (.10 - .15 * t.arc) : -.04 * t.load);
+        // Draw the butt back before crossing the target on the reverse
+        // wind-up. Clear it again before rolling back into guard.
+        const z = swing ? .22 - (swing < 0 ? .41 * (1 - t.drive) : 0) : -.172 + .441 * t.drive;
+        grip.lerpVectors(by.upperarm_r.getWorldPosition(tmp), by.upperarm_l.getWorldPosition(w), .5);
+        grip.addScaledVector(side, x).addScaledVector(up, y).addScaledVector(front, z);
+        aim.copy(t.aim).applyQuaternion(root.getWorldQuaternion(q)).add(root.getWorldPosition(tmp));
+        dir.subVectors(aim, grip).normalize();
+        lock = !swing && f > .99;
+        if (swing) {
+          dir.applyAxisAngle(up, swing > 0 ? .73 - 1.18 * t.arc : -.50 + .93 * t.arc);
+          dir.addScaledVector(up, swing * (.21 - .335 * t.arc)).normalize();
+        }
+        center.lerp(grip, f);
+        if (swing < 0) center.addScaledVector(front, -.15 * Math.sin(Math.PI * f));
+        axis.lerp(dir, f).normalize();
+        arms[1].slide = MathUtils.lerp(arms[1].slide, .40 - .17 * t.drive, f);
+        attack = Math.min(1, attack + f);
       }
-      return resolve(-Infinity, feed);
+      poleFrame();
+      return resolve(-Infinity, 0);
     }
     const run = smooth(speed, 0.5, 4);
     let x = two ? 0.135 : -0.29,
@@ -276,6 +289,13 @@ export function haftPose(root, by, prop, stored, form) {
     for (const a of arms) a.slide = a === right ? spread : 0;
     resolve(minForward, right.z - base - spread);
   };
+  function poleFrame() {
+    cross.crossVectors(up, axis);
+    if (cross.lengthSq() < 1e-6) cross.crossVectors(front, axis);
+    cross.normalize();
+    edge.crossVectors(axis, cross);
+    frame.setFromRotationMatrix(basis.makeBasis(cross, edge, axis));
+  }
   function resolve(minForward, shift) {
     for (const a of arms) {
       a.upper.getWorldPosition(a.shoulder);
@@ -320,6 +340,10 @@ export function haftPose(root, by, prop, stored, form) {
         }
       }
       if (!moved) break;
+      if (lock) {
+        axis.subVectors(aim, center).normalize();
+        poleFrame();
+      }
     }
     for (const a of arms) {
       locate(a);

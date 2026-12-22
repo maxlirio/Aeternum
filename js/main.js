@@ -25,7 +25,7 @@ import { streetLighting } from './render/street-lighting.js';
 //   world/ persistent changes            sim/   time, scheduler, processes
 //   render/ three.js views of gen data   player/ motion, camera, collision
 import * as THREE from 'three';
-import {surfaceImpact,attachDamage,clearDamage} from './render/impact-wear.js';
+import {surfaceImpact,attachDamage,clearDamage,leaveWound} from './render/impact-wear.js';
 import {shopFloor} from './render/shop-floor.js';
 import {wearArmour} from './game/service.js';
 import { worldOptics } from './render/optics.js';
@@ -2565,11 +2565,15 @@ async function start(fresh) {
         if (infantryView.field?.slots.has(victim.id)) touch.model=()=>infantryView.field?.slots.get(victim.id)?.actor;
         sound.swing(null,id);avatar.melee?.(id,touch);return;
       }
-      const contact = target && (() => {
+      const contact = target && (strike => {
         const current = agents.find(agent => agent.id === target.id);
         if (!current || ctrl.mode !== 'walk' || flight || ride || dying || ctrl.stun > 0 || paused ||
           bodies.some(b => b.id === current.id) || Math.hypot(...current.pos.map((v, i) => v - ctrl.pos[i])) > W.reach + 0.4 ||
           !clearShot(ctrl.pos, current.pos)) return false;
+        if (strike?.wound) {
+          leaveWound(crowd.cast.assigned.get(current.id)?.actor, current.person, strike.wound);
+          fx.splatter(fromRender(...strike.wound.p), strike.wound.d);
+        }
         strikeResident(current, id, clock.now());
         impactFeedback(current.pos, 0.98,false,id);
         return true;
@@ -3081,10 +3085,11 @@ async function start(fresh) {
     const actor=target.player?avatar.object:infantryView.field?.slots.get(target.id)?.actor;
     if(!actor||Math.hypot(ctrl.pos[0]-target.pos[0],ctrl.pos[2]-target.pos[2])>64)return;
     const a=trace.a||toRender(...trace.from),b=trace.b||toRender(...trace.to);
-    const hit=surfaceImpact(actor,a,b,id);
+    const hit=trace.wound || surfaceImpact(actor,a,b,id);
     if(!hit)return;
     const p=fromRender(...hit.p);
-    if(hit.mark){
+    if(trace.wound)leaveWound(actor,target,hit);
+    if(hit.mark && (!trace.wound || hit.armour)){
       fx.sparks(p,5,2.6);
       if(target.player){
         const K=kitOf(store.meta),previous=SHIELD;

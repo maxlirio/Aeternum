@@ -45,6 +45,20 @@ void plateWear(inout vec3 paint,inout float rough,inout float metal,inout float 
       strip=max(strip,(1.-smoothstep(.1,.75,scratch))*smoothstep(.3,.62,chatter)*w);
       cut=-.00052*strip;
       shadow=.42*strip*(1.-smoothstep(.2,1.15,y));
+    }else if(hit.w>2.5){
+      // A split along the blade edge, a dark centre and a broken wet
+      // margin. All three use the struck triangle's rest coordinates.
+      float r=length(mm*vec2(.70,1.08))+edge*9.;
+      float slit=length(vec2(mm.x*.42,mm.y+.07*mm.x+2.*edge));
+      float hole=1.-smoothstep(6.,10.,slit);
+      float wet=(1.-smoothstep(14.,38.,r))*(.58+.42*chatter);
+      wet=max(wet,step(.81,speck)*(1.-smoothstep(24.,53.,r)));
+      paint=mix(paint,vec3(.24,.006,.009)*(.56+.62*chatter),wet);
+      paint=mix(paint,vec3(.018,.001,.002),hole);
+      rough=mix(rough,.26+.15*speck,max(wet,hole));
+      metal*=1.-max(wet,hole);
+      displacement-=.005*hole;
+      continue;
     }else{
       // The geometry carries the broad deformation. Paint breaks only on
       // the impact face and along a few small stress folds, never a full ring.
@@ -73,7 +87,7 @@ export function plateFinish(panel) {
   const make = (m) => {
     const copy = m.clone();
     const previous = copy.onBeforeCompile.bind(copy);
-    copy.customProgramCacheKey = () => 'aeternum-plate-2-' + m.customProgramCacheKey();
+    copy.customProgramCacheKey = () => 'aeternum-plate-3-' + m.customProgramCacheKey();
     copy.onBeforeCompile = (shader, renderer) => {
       previous(shader, renderer);
       shader.uniforms.impacts = hits;
@@ -113,7 +127,7 @@ export function plateFinish(panel) {
       const i = 3 * cursor;
       cursor = (cursor + 1) % 32;
       count.value = Math.min(32, count.value + 1);
-      hits.value[i].set(...record.center, record.kind === 'dent' ? 2 : record.kind === 'graze' ? 1 : 0);
+      hits.value[i].set(...record.center, record.kind === 'puncture' ? 3 : record.kind === 'dent' ? 2 : record.kind === 'graze' ? 1 : 0);
       hits.value[i + 1].set(...record.axis, 0);
       const axis = new Vector3(...record.axis);
       const tangent =

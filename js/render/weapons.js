@@ -176,6 +176,12 @@ function advObject(A, W) {
     g.userData.meta.strikeFace = {
       x: 0, y: 0, z: (start + end) / 2, span: (end - start) / 2, radius: .014,
     };
+  } else if (A.form === 'lance') {
+    // The muzzle marker can sit short of the physical point. Only the
+    // outer shaft and head should catch an opponent on a crosswise blow.
+    const end = W.hi?.[2] ?? g.userData.meta.tip[2], start = grip[2] + .50;
+    g.userData.meta.tip = [0, 0, end];
+    g.userData.meta.strikeFace = { x: 0, y: 0, z: (start + end) / 2, span: (end - start) / 2, radius: .023 };
   } else if (A.form === 'axe' || A.form === 'maul') {
     const tip = g.userData.meta.tip[2];
     g.userData.meta.strikeFace = A.form === 'axe'

@@ -1,3 +1,4 @@
+import {clearDamage, restoreWounds} from './impact-wear.js';
 import {scopeOffset} from './scope-detail.js';
 import {workingPose} from './routine-pose.js';
 import * as THREE from 'three';
@@ -86,6 +87,7 @@ function makeCitizen(group,outfit,clips,gender,actor,spawn) {
   group.add(actor);
   return { actor, outfit, gender, spawn, feet:['foot_l','foot_r','pelvis'].map(name=>actor.getObjectByName(name)), show(agent, dt, look, terrain) {
     if (owner !== agent.id || pattern !== agent.badge?.pattern) {
+      clearDamage(actor);
       pattern=agent.badge?.pattern;
       owner = agent.id;
       settled = false;
@@ -104,6 +106,7 @@ function makeCitizen(group,outfit,clips,gender,actor,spawn) {
       for (const mark of markings) mark.set(trim.r,trim.g,trim.b,pattern||0);
       if (badge) { color.set(badge.suit); legs.set(badge.pad); }
       for (const [material,base,pants] of clothing) material.color.copy(base).lerp(pants?legs:color,badge?.97:fit?.82:.66);
+      restoreWounds(actor, agent.person);
     }
     const down = grounded(agent), dead = agent.activity === 'dead';
     if (dead && settled) {

@@ -29,6 +29,20 @@ export function performanceAt(name, elapsed, previous = elapsed, impact) {
 export const HAFT_IMPACT = .57;
 export const KNIFE_IMPACT = .29;
 export const isKnife = weapon => weapon?.form === 'blade' && !weapon.two && weapon.reach < 1.75;
+// Combat and the visible rig use the same attack order and contact clock.
+const poleMoves = [
+  { id: 'pole_jab', impact: .305, to: .74 },
+  { id: 'pole_sweep', sweep: 1, impact: .36, to: .86 },
+  { id: 'pole_return', sweep: -1, impact: .35, to: .84 },
+  { id: 'pole_finish', finish: true, impact: .455, to: 1.04 },
+];
+const swordPoint = { id: 'sword_point', impact: .325, to: .78 };
+export function pointMove(weapon, index) {
+  if (weapon.form === 'lance') return poleMoves[index % poleMoves.length];
+  if (weapon.form === 'blade' && !isKnife(weapon) && index % 4 === 1) return swordPoint;
+  return null;
+}
+
 export function haftDuration(weapon) {
   if (weapon.form === 'maul') return weapon.adv === 'k_sledge' ? 1.13 : 1.205;
   if (weapon.form === 'axe') return weapon.two ? 1.08 : .71;
@@ -43,7 +57,7 @@ export function advanceAction(take, dt) {
     const until = Math.max(0, beat.time - take.t) / take.rate;
     if (beat.notify()) {
       if (take.heavy) take.struckAt = beat.time;
-      beat.hold = Math.max(0, (take.heavy || take.knife ? .02 : .06) - (dt - until));
+      beat.hold = Math.max(0, (take.heavy || take.knife || take.pointWork ? .02 : .06) - (dt - until));
       return until;
     }
   }

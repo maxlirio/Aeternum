@@ -140,7 +140,7 @@ export function wearArmour(K,mark){
   const id=K.loadout.armour;
   const state=(K.condition??={})[id]??={hp:100,marks:[]};
   if(state.hp===0)return state;
-  state.hp=Math.max(0,state.hp-({dent:19,graze:3,chip:8}[mark.kind]||0));
+  state.hp=Math.max(0,state.hp-({dent:19,graze:3,chip:8,puncture:12}[mark.kind]||0));
   state.marks.push(mark);if(state.marks.length>32)state.marks.shift();
   return state;
 }

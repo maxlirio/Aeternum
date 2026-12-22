@@ -277,7 +277,7 @@ try {
       }
       a.setHeld(null, true);
     }
-    // Each palm wraps the same shaft, even while the grip slides along it.
+    // Only the guide hand can slide. The rear palm drives the same point on the shaft.
     // Check the stored grip frame against the actual model, with a sidearm
     // and knife equipped so holster clearance also runs during recovery.
     const { gripOf } = await import('/js/render/weapons.js');
@@ -295,15 +295,17 @@ try {
         for (let i = 0; i < 500 && !shaft.userData.ready; i++) await new Promise((r) => setTimeout(r, 10));
         if (!shaft.userData.ready) throw Error('Model failed ' + id);
         for (const speed of [0, 4]) {
-          for (let i = -40; i < 105; i++) {
-            if (i === 0 && !actor.melee(id)) throw Error('No thrust for ' + id);
+          for (let i = -40; i < 4 * 72; i++) {
+            if (i >= 0 && i % 72 === 0 && !actor.melee(id, null, i / 72)) throw Error('No stroke for ' + id);
             actor.update(1 / 60, speed, true);
             if (i < -5) continue;
             const axis = new V(0, 0, 1).applyQuaternion(shaft.getWorldQuaternion(new Q()));
             const origin = shaft.getWorldPosition(new V());
             for (const { side, socket, q, offset } of grips) {
               const line = new V(0, 0, side === 'r' ? 1 : -1).applyQuaternion(socket.getWorldQuaternion(new Q()).multiply(q));
-              const gap = socket.localToWorld(offset.clone()).sub(origin).cross(axis).length();
+              const delta = socket.localToWorld(offset.clone()).sub(origin);
+              if (side === 'r' && Math.abs(delta.dot(axis)) > .002) throw Error(id + ' slipped through rear hand at ' + i);
+              const gap = delta.cross(axis).length();
               const wrist = position('hand_' + side);
               const bend = degrees(position('middle_01_' + side).sub(wrist).angleTo(wrist.sub(position('lowerarm_' + side))));
               if (!(line.dot(axis) > 0.999 && gap < 0.002 && bend <= 55))

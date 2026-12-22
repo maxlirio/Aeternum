@@ -1,4 +1,4 @@
-import {clearDamage} from './impact-wear.js';
+import {clearDamage,restoreWounds} from './impact-wear.js';
 import {fastRopePose,ladderPose,ladderTop,ladderOver} from '../player/moves.js';
 import * as THREE from 'three';
 import {copyRig as clone} from './sparring.js';
@@ -91,6 +91,7 @@ export class FieldSection{
             node.boundingSphere.radius+=1.8;
           }
         });
+        restoreWounds(a.object, m);
         a.object.visible=false;
         this.group.add(a.object);
         const feet=['foot_l','foot_r','pelvis'].map(name=>a.object.getObjectByName(name)).filter(Boolean);
@@ -209,8 +210,8 @@ export class FieldSection{
               return true;
             };
             contact.model=()=>m.pending===swing?other:null;
-            a.melee(weapon,contact);
-          }else if(I.t-m.stab<.15)a.melee(weapon);
+            a.melee(weapon,contact,swing.sequence);
+          }else if(I.t-m.stab<.15)a.melee(weapon,null,swing?.sequence);
         }
       }
       a.setProne(!!(m.hp && m.prone));

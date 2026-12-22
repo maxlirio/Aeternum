@@ -8,15 +8,17 @@ import { handPose, fitThumbs, softenGrip } from './hand-pose.js';
 import { muzzlePlume, flashAt } from '../render/muzzle.js';
 import { recoilMotion } from '../game/weapon-feel.js';
 import {fallRate, soldierMotion} from './soldier-motion.js';
+import { startStroke, driveStroke } from './point-work.js';
 import { haftPose } from './haft-pose.js';
 import { bladePose, dropBlade, fitKnifeWrist } from './blade-pose.js';
 import { knifePose, knifeStroke } from './knife-pose.js';
 import { elbowGuards } from './elbow-guard.js';
 import { weaponCarry } from './weapon-carry.js';
 import {firearmPose} from './firearm-pose.js';
-import { advanceAction, HAFT_IMPACT, haftDuration, isKnife } from '../sim/performance.js';
+import { advanceAction, pointMove, HAFT_IMPACT, haftDuration, isKnife } from '../sim/performance.js';
 import { copyRig } from '../render/sparring.js';
 import { boxingStrikes } from '../render/boxing.js';
+import { stabContact } from '../render/impact-wear.js';
 import { poseContact } from './pose-contact.js';
 import { bootContact } from './grounding.js';
 import * as THREE from 'three';
@@ -151,15 +153,16 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     take.swing = true;
     take.end = take.to;
     const boxing = take.id.startsWith('box_');
-    const time = take.knife ? take.impact : boxing ? .36 : fitBlade
+    const time = take.knife || take.pointWork ? take.impact : boxing ? .36 : fitBlade
       ? take.from + (take.haft ? HAFT_IMPACT : .5) * (take.to - take.from)
       : accent(take);
     if (!take.haft) take.rate = Math.max(take.rate, Math.min(2.2, (time - take.from) / 0.45));
     if (notify?.model) {
-      take.touch = boxing ? poseContact(null,[take.id === 'box_jab' ? by.hand_l : by.hand_r])
-        : poseContact(held.children[0], take.knife ? [by.hand_r] : [by.hand_r, by.hand_l]);
+      const prop = held.children[0];
+      take.touch = take.pierce ? actor => stabContact(actor, prop) : boxing ? poseContact(null,[take.id === 'box_jab' ? by.hand_l : by.hand_r])
+        : poseContact(prop, take.knife ? [by.hand_r] : [by.hand_r, by.hand_l]);
       take.notify = notify;
-      take.startCheck = take.knife ? time - .098 : take.from + (take.haft ? (take.to - take.from) * .33 : (time - take.from) * .49);
+      take.startCheck = take.pointWork ? time - (take.sweep ? .093 : .015) : take.knife ? time - .098 : take.from + (take.haft ? (take.to - take.from) * .33 : (time - take.from) * .49);
     } else if (notify) take.contact = { time, notify, pending: true, hold: 0 };
     return true;
   }
@@ -168,9 +171,9 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     for (const T of takes) { if (!T.out) { T.t += advanceAction(T, dt) * T.rate; if (T.t >= T.to) { if (T.loop) T.t = T.t - T.to + (T.from || 0); else if (T.hold) T.t = T.to - 1e-3; else { T.t = T.to - 1e-3; T.out = true; T.done?.(); } } }
       if (T.swing && !T.out) {
         const elapsed = (T.t - T.from) / T.rate, remaining = (T.to - T.t) / T.rate;
-        T.k = THREE.MathUtils.smoothstep(elapsed, 0, 0.14) * THREE.MathUtils.smoothstep(remaining, 0, T.haft ? (T.end-T.from)/T.rate*.32 : .23);
+        T.k = THREE.MathUtils.smoothstep(elapsed, 0, 0.14) * THREE.MathUtils.smoothstep(remaining, 0, T.haft ? (T.end-T.from)/T.rate*.32 : T.pointWork ? .10 : .23);
       } else T.k = Math.max(0, Math.min(1, T.k + (T.out ? -1 : 1) * dt * (T.fast ? 16 : T.hold && !T.loop ? 4 : 7)));
-      if (!T.A) continue; // Procedural knife strokes have no mixer action.
+      if (!T.A) continue; // Procedural strokes have no mixer action.
       T.A.time = T.t; T.A.weight = T.k * T.w * (T.upper ? 4 : 1); }
     for (let i = takes.length - 1; i >= 0; i--) {
       const take = takes[i];
@@ -484,7 +487,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     crouch(k) { crouchK = motion ? motion.bend(k) : k; },
     punch() { side ^= 1; if (side && clip('hook')) { play('hook', { from: 0.45, to: 1.75, rate: 1.7, upper: true }); return; } const a = act.punch_jab || act.strike_straight_r_1; if (!a) return; oneShot = a; a.reset(); a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = false; a.weight = 1; a.timeScale = 1.2; a.play(); },
     // a blow with what's in your hand: fists, a blade (an inward slash), a long gun (the bayonet, or the muzzle, driven in)
-    melee(id, notify) {
+    melee(id, notify, sequence) {
       const W = WEAPONS[id];
       if (W?.ranged && W.two) return play('bayonet', { from: 0.55, to: 2.5, rate: 1.6, still: true });
       for (const take of takes) if (take.swing) take.out = true;
@@ -500,7 +503,16 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
         takes.push(stroke);
         return gesture(stroke, notify);
       }
-      const name = fight.blows[blowN++ % fight.blows.length];
+      const index = sequence ?? blowN++;
+      const move = pointMove(W, index);
+      if (move && (fitPole || fitBlade)) {
+        const stroke = startStroke(move, W, root, notify);
+        takes.push(stroke);
+        return gesture(stroke, notify);
+      }
+      // Keep all three original cuts, with a thrust inserted after the first.
+      const cut = fight.useBlade ? index - Math.floor((index + 2) / 4) : index;
+      const name = fight.blows[cut % fight.blows.length];
       const take = play(name, { rate: 1.08, upper: lastSpeed > 0.6 });
       if (take && fight.haft && fitBlade) {
         take.haft = true;
@@ -538,9 +550,9 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     // killed: the way the shot (or whatever it was) took you; held there
     die(kind = 'dying', terrain = contactQ, elapsed = 0) {
       hammerAge = Infinity;
-      if (fitBlade && held.children[0]) {
+      if ((fitBlade || fitPole) && held.children[0]) {
         fallingBlade = dropBlade(root, held.children[0], terrain);
-        fitBlade = fight = stored.r = stored.l = null;
+        fitBlade = fitPole = fight = stored.r = stored.l = null;
       }
       for (const T of takes) T.out = true;
       const fall = play(kind, { hold: true, rate: fallRate(kind) });
@@ -603,7 +615,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       const knife = fight?.kind === 'knife';
       const poleGuard = fight?.kind === 'pole' && fightUp;
       if (fightUp) {
-        const moving = (poleGuard || knife) && !pose && !climb && !prone && !takes.some(t => t.swing && !t.knife && !t.out);
+        const moving = (poleGuard || knife) && !pose && !climb && !prone && !takes.some(t => t.swing && !t.knife && !t.pointWork && !t.out);
         const target = moving ? 8 * THREE.MathUtils.smoothstep(speed, .15, 1) * (mounts?.stance() ?? 1) : 0;
         fightUp.weight += (target - fightUp.weight) * Math.min(1, dt * 12);
       }
@@ -760,6 +772,13 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       }
       // Body contact and recoil must finish before constraining the weapon.
       if (fallingBlade?.(dt)) fallingBlade = null;
+      if ((fitPole || fitBlade) && !pose && !climb && !fallen) {
+        for (const t of takes) if (t.pointWork && t.k > 0) {
+          root.getWorldQuaternion(basis);
+          inverseBasis.copy(basis).invert();
+          driveStroke(root, by, t, posture, grounded ? speed : Infinity);
+        }
+      }
       if (fitPole && !pose && !climb && !fallen) fitPole(takes);
       else if (fitBlade && !pose && !climb) fitBlade(takes, speed);
       else if (knife && !pose && !climb) {
@@ -773,11 +792,12 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
         }
       }
       if (fitted && !fallen) fitGun(held.children[0], stored, ARMS[heldId], dt, speed, prone ? 1 : gunUp, gunPitch, kick, riflePhase, shotAge, sightFit, presentation);
-      mounts?.update(dt, !pose && !climb && !busy && !fallen, !long && !fitPole && gunUp < 0.06);
+      mounts?.update(dt, !pose && !climb && !busy && !fallen, !long && !fitPole && !(fitBlade && fight?.useBlade && fight.two) && gunUp < 0.06);
       if (!pose && !climb) fitGuards();
       if (plume) flashAt(plume, held.children[0], shotAge, ARMS[heldId], 1+.17*Math.sin(shotIndex*8.4));
       for (const take of takes) {
         if (!take.touch || take.out || dt <= 0 || take.t < take.startCheck || take.k < 0.45) continue;
+        if (take.pointWork && take.t > take.impact + .106) { take.touch = null; continue; }
         if (take.knife && take.t > take.impact + .092) { take.touch = null; continue; }
         if (take.haft && take.t > take.from + .73 * (take.end - take.from)) { take.touch=null; continue; }
         if (take.id.startsWith('box_') && take.t > .5) { take.touch=null; continue; }
@@ -785,10 +805,16 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
         const previous = take.lastSample ?? take.t;
         take.lastSample = take.t;
         const strike = take.touch(person);
+        if (take.pierce) take.touch = null; // One surface trace per thrust, including a miss.
         if (!strike) continue;
         take.touch = null;
         if (take.notify(strike)) {
           take.contact = { pending: false, hold: take.knife || take.heavy ? .02 : .06 };
+          if (take.pointWork) {
+            if (take.sweep) take.struckAt = take.t;
+            take.contact.hold = take.sweep ? .047 : .024;
+            continue;
+          }
           if (take.knife) continue; // Carry the edge through the contact.
           if (take.heavy && fitBlade) {
             take.struckAt = previous + (take.t - previous) * (strike.fraction ?? 1);
