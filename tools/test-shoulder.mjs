@@ -15,6 +15,7 @@ try {
   const data = await page.evaluate(async () => {
     const { Vector3: V, Quaternion: Q, Matrix4 } = await import('three');
     const { loadAdventurer } = await import('/js/player/adventurer.js');
+    const { FOREARM_ROLL } = await import('/js/player/grasp.js');
     const { lookOf } = await import('/js/game/outfits.js');
     const { itemsOf } = await import('/js/game/service.js');
     const { ARMS, ARMS_BY_MODEL: M } = await import('/js/gen/weapons.js');
@@ -43,6 +44,22 @@ try {
       }
     });
     if (!points.length) throw Error('No skinned glove');
+    // Finger curl and wrist flexion are unchanged by an axial half-turn.
+    // Measure the actual knuckles relative to the inside of the elbow
+    // after removing wrist bend. Sleeve bones also carry armour offsets.
+    function checkRoll(s, frame) {
+      const elbow = P('lowerarm_l');
+      const wrist = P('hand_l');
+      const fore = wrist.clone().sub(elbow).normalize();
+      const neutral = P('upperarm_l').sub(elbow).projectOnPlane(fore).normalize();
+      const forward = P('middle_01_l').sub(wrist).normalize();
+      const across = P('index_01_l').sub(P('pinky_01_l')).projectOnPlane(forward).normalize();
+      across.applyQuaternion(new Q().setFromUnitVectors(forward, fore));
+      const roll = across.angleTo(neutral);
+      if (!(roll <= FOREARM_ROLL + 1e-5))
+        throw Error(s.id + ' support hand rolled ' + degrees(roll) + ' degrees at ' + frame);
+      s.roll = Math.max(s.roll, degrees(roll));
+    }
     // Unsigned joint angles can pass even with a thumb bent backwards.
     // Use the actual palm, including its roll, as the reference for all links.
     function checkCurl(id, frame) {
@@ -67,6 +84,8 @@ try {
     }
     let guardFrames = 0;
     function checkSupport(gun, s) {
+      // No renderer runs here to propagate the new pose to the skinned meshes.
+      root.updateMatrixWorld(true);
       const guard = gun.getObjectByName('handguard');
       if (!guard) throw Error('No handguard');
       guardFrames++;
@@ -98,6 +117,7 @@ try {
           id,
           slot,
           bend: 0,
+          roll: 0,
           step: 0,
           turn: 0,
           rise: 0,
@@ -142,6 +162,7 @@ try {
               previous[j].copy(joint.quaternion);
             });
             if (sniper) {
+              checkRoll(s, (next ? 'draw ' : 'stow ') + i);
               checkSupport(gun, s);
               checkCurl(id, i);
             }
@@ -210,6 +231,23 @@ try {
           if (s.lift < 145) throw Error(id + ' failed to lift clear of the clips ' + s.lift);
           if ((sniper || !ARMS[id].ranged) && s.over < 150) throw Error(id + ' went around the waist ' + s.over);
         }
+        if (sniper) {
+          // Exercise the handoff between strides and both directions of
+          // the transition, including the first frame back under aim IK.
+          a.setHeld(id);
+          const moving = a.heldObject();
+          for (let j = 0; j < 500 && !moving.userData.ready; j++) await new Promise((r) => setTimeout(r, 10));
+          if (!moving.userData.ready) throw Error('Model failed ' + id);
+          for (let i = 0; i < 580; i++) {
+            if (i === 242 && !a.weaponReady(id)) throw Error('Stalled moving draw ' + id);
+            if (i === 340) a.setHeld(null);
+            const aim = Math.max(0, Math.min(1, (i - 242) / 16, (332 - i) / 16));
+            a.aimGun(aim, aim * 0.55 * Math.sin(i / 12));
+            a.update(1 / 120, 4, true);
+            checkRoll(s, 'moving ' + i);
+          }
+          if (!a.weaponReady(null)) throw Error('Stalled moving stow ' + id);
+        }
         results.push(s);
       }
     }
@@ -242,7 +280,7 @@ try {
     return results;
   });
   console.log(data.length, 'mounts');
-  for (const key of ['arm', 'finger', 'inside', 'slip', 'step', 'turn', 'grip', 'bend']) {
+  for (const key of ['arm', 'finger', 'inside', 'slip', 'step', 'turn', 'grip', 'bend', 'roll']) {
     const rows = data.filter((r) => Number.isFinite(r[key])).sort((a, b) => b[key] - a[key]);
     console.log(
       key,

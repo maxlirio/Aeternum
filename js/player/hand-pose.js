@@ -11,8 +11,8 @@ const thumbs = {
   fist: [[18, 58, 80], [-36, 52, 76], [-93, 31, 24]],
   cup: [[21, -38, 90], [-14, 3, 99], [-24, 49, 84]],
   carton: [[18, -51, 84], [-9, -3, 99], [-21, 12, 97]],
-  reachRail: [[33, 9, 94], [14, 12, 98], [2, 16, 99]],
-  catchRail: [[21, 1, 98], [5, 12, 99], [-9, 26, 96]],
+  reachRail: [[70, 47, 54], [49, 43, 76], [22, 44, 86]],
+  catchRail: [[70, 34, 64], [48, 25, 84], [20, 21, 94]],
   cradle: [[35, 63, 70], [-3, 64, 77], [-21, 61, 76]],
   cradleWide: [[26, 46, 85], [-18, 54, 82], [-31, 52, 79]],
 };
@@ -20,7 +20,7 @@ const thumbs = {
 // finger. The index passes under the rail, the outer fingers cup its side.
 const railCurl = {
   reachRail: [[9, 34, 46], [12, 37, 50], [15, 39, 52], [18, 42, 56]],
-  catchRail: [[39, 82, 119], [41, 84, 118], [29, 63, 94], [10, 36, 58]],
+  catchRail: [[9, 34, 55], [11, 44, 69], [18, 54, 76], [22, 59, 80]],
   cradle: [[1, 45, 85], [23, 72, 111], [52, 82, 111], [56, 83, 108]],
   cradleWide: [[0, 43, 78], [25, 68, 100], [49, 76, 103], [51, 73, 98]],
 };
@@ -79,10 +79,19 @@ export function handPose(wrist) {
     poses.set(name, result);
     return result;
   }
+  const orientation = (direction, up) => frame(direction, up).multiply(inverse);
   const bones = digits.flat();
   const target = bones.map(() => new Quaternion());
   return {
     bones,
+    forward,
+    orientation,
+    // Compare the thumb edge of this glove to the elbow plane after
+    // taking out wrist bend. This also works with metacarpal parents.
+    thumbAxis(rotation, axis) {
+      const from = forward.clone().applyQuaternion(rotation);
+      return across.clone().applyQuaternion(rotation).applyQuaternion(new Quaternion().setFromUnitVectors(from, axis));
+    },
     // Blend both the reach and the curl through the handoff. In
     // particular the thumb web must not snap open as the fingers leave.
     cup(hold, curl) {
@@ -128,8 +137,7 @@ export function handPose(wrist) {
     orient(direction, up) {
       wrist.quaternion
         .copy(wrist.parent.getWorldQuaternion(new Quaternion()).invert())
-        .multiply(frame(direction, up))
-        .multiply(inverse);
+        .multiply(orientation(direction, up));
     },
     pose(name, toward, amount = 0) {
       const start = shape(name),

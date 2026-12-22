@@ -30,11 +30,13 @@ export const SUPPORT = {
   l_halden_gl_short: upright(-84.0, 200.0),
   l_tern_rocket_short: upright(-44.0, 160.0),
   l_voss_micro_pod: upright(-97.0, 160.0),
+  // Give the support sleeve clearance past the magazine as the
+  // elbow tucks under the barrel. The bullpup has its magazine aft.
   m_caldera_bullpup: [26.5, -46.8, 129.0],
-  m_caldera_longbow: [27.4, -45.0, 146.0],
-  m_ilmari_arctic: [27.4, -46.0, 149.0],
-  m_tern_sentinel: [36.0, -40.9, 142.0],
-  m_voss_anti_materiel: [27.4, -46.0, 163.0],
+  m_caldera_longbow: [27.4, -45.0, 222.0],
+  m_ilmari_arctic: [27.4, -46.0, 219.0],
+  m_tern_sentinel: [36.0, -40.9, 192.0],
+  m_voss_anti_materiel: [27.4, -46.0, 228.0],
   rf_brakk_trench: [37.1, -41.0, 145.0],
   rf_halden_battle: [29.7, -48.0, 146.0],
   rf_ilmari_marksline: [28.8, -55.4, 146.0],

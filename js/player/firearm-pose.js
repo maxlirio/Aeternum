@@ -237,6 +237,7 @@ export function firearmPose(by, root, motion = null, supportHand = null) {
     arms.forEach(({ top, elbow, hand }, i) => {
       const { q, offset, length } = targets[i];
       const wrist = anchor.clone().add(offset);
+      const cradle = i && model.family === 'marksman' && supportHand;
       if (i && !pistol && SUPPORT[model.id]) {
         const grip = new V().fromArray(SUPPORT[model.id]).multiplyScalar(0.001);
         grip.z -= pump;
@@ -251,7 +252,9 @@ export function firearmPose(by, root, motion = null, supportHand = null) {
           const far = wrist.clone().sub(pivot).normalize();
           const arc = near.angleTo(far);
           const deficit = wrist.distanceTo(shoulder[i]) - length * 0.916;
-          const extend = 0.41 * Math.tanh(Math.max(0, deficit) / 0.083);
+          const extend = cradle
+            ? 0.64 * Math.tanh(Math.max(0, deficit) / 0.085)
+            : 0.41 * Math.tanh(Math.max(0, deficit) / 0.083);
           const delta = new Q().setFromUnitVectors(near, far);
           const turn = new Q().slerp(delta, Math.min(1, extend / Math.max(0.001, arc)));
           set(clav, turn.multiply(rotation(clav)));
@@ -264,8 +267,17 @@ export function firearmPose(by, root, motion = null, supportHand = null) {
         const delta = wrist.clone().sub(shoulder[i]);
         const limit = length * 0.964,
           slack = length * 0.029;
-        if (delta.length() > limit)
-          wrist.copy(shoulder[i]).add(delta.setLength(limit + slack * Math.tanh((delta.length() - limit) / slack)));
+        if (delta.length() > limit) {
+          const allowed = limit + slack * Math.tanh((delta.length() - limit) / slack);
+          if (cradle) {
+            // Slide along the rail first, so the reach limit does not
+            // push the fingers sideways into the handguard.
+            const along = delta.dot(bore);
+            const span = Math.sqrt(Math.max(0, allowed * allowed - delta.lengthSq() + along * along));
+            delta.addScaledVector(bore, -MathUtils.clamp(along - span, 0, 0.04));
+          }
+          wrist.copy(shoulder[i]).add(delta.clampLength(0, allowed));
+        }
       }
       const hint = shoulder[i]
         .clone()
@@ -284,7 +296,16 @@ export function firearmPose(by, root, motion = null, supportHand = null) {
         }
       }
       const pole = poles[i].lerp(hint, pistol ? 0.77 : i ? 0.61 : 0.7);
-      solveLimb(top, elbow, hand, wrist, bendGuide(history[i], shoulder[i], wrist, pole, base, dt));
+      let guide;
+      if (cradle) {
+        // Bring the elbow under the long fore-end so the forearm can
+        // support the cradle without twisting the palm upside down.
+        const reach = wrist.clone().sub(shoulder[i]).normalize();
+        guide = supportHand.thumbAxis(q, reach).negate().applyAxisAngle(reach, 1.21).add(shoulder[i]);
+      } else {
+        guide = bendGuide(history[i], shoulder[i], wrist, pole, base, dt);
+      }
+      solveLimb(top, elbow, hand, wrist, guide);
       if (i && single) q.slerp(rotation(elbow).multiply(hand.userData.q0),single);
       set(hand, q);
       if (pistol) {
@@ -294,7 +315,7 @@ export function firearmPose(by, root, motion = null, supportHand = null) {
         hands.close(i, gun, grips.r, frame, q, engage, 1 - single);
         hand.updateMatrixWorld(true);
       }
-      if (i && model.family === 'marksman' && supportHand) {
+      if (cradle) {
         supportHand.pose(model.id === 'm_tern_sentinel' ? 'cradleWide' : 'cradle');
         hand.updateMatrixWorld(true);
         return;

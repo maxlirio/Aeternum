@@ -15,7 +15,7 @@ const R = (b) => b.getWorldQuaternion(new Q());
 const ease = (x, a, b) => MathUtils.smootherstep(x, a, b);
 const turn = (x, y, z) => new Q().setFromEuler(new Euler(x, y, z, 'YXZ'));
 
-function mount(root, by, planet, id, index, sling) {
+function mount(root, by, planet, id, index, sling, supportHand) {
   const back = index === 0,
     left = index === 2;
   const arm = ARMS[id],
@@ -27,7 +27,7 @@ function mount(root, by, planet, id, index, sling) {
   const side = left ? 1 : -1;
   let hardware,
     depth = 0.13;
-  const barrel = back ? barrelHold(by, model) : null;
+  const barrel = back ? barrelHold(by, model, supportHand) : null;
   const grip = barrel?.seat ?? new V(...model.grip);
   const [mouth, , strapHeight] = carrierPattern(model, back);
   const roll = carrierRoll(arm, model, back);
@@ -418,7 +418,7 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
         if ((rack[i]?.id ?? null) === id) continue;
         if (action && action.slot === rack[i]) instant(null);
         rack[i]?.dispose();
-        rack[i] = id ? mount(root, by, planet, id, i, sling) : null;
+        rack[i] = id ? mount(root, by, planet, id, i, sling, hands[1]) : null;
       }
     },
     request(id) {
