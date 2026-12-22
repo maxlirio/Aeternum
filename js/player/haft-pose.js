@@ -27,6 +27,7 @@ function arm(by, s, g) {
     palm,
     z,
     shoulder: new V(),
+    elbow: new V(),
     target: new V(),
     pole: new V(),
     reach: 0,
@@ -37,13 +38,45 @@ function arm(by, s, g) {
   };
 }
 
-export function haftPose(root, by, prop, stored, axe) {
+// Leave space for the shaft under the glove pads. Ease the middle
+// knuckle only in its own curl plane, without changing finger splay.
+function poleGrip(by, side, grip) {
+  const fingers = { ...grip.fingers };
+  for (const digit of ['index', 'middle', 'ring', 'thumb']) {
+    const joint = digit + '_02_' + side,
+      tip = digit + '_03_' + side;
+    if (!by[joint] || !by[tip] || !fingers[joint]) continue;
+    const rotation = new Q().fromArray(fingers[joint]).normalize();
+    const from = by[tip].position.clone().normalize().applyQuaternion(rotation);
+    const to = by[joint].position.clone().normalize();
+    const open = new Q().setFromUnitVectors(from, to);
+    fingers[joint] = rotation.premultiply(new Q().slerp(open, digit === 'thumb' ? 0.08 : 0.105)).toArray();
+  }
+  return { ...grip, fingers };
+}
+
+export function haftPose(root, by, prop, stored, form) {
+  const axe = form === 'axe',
+    lance = form === 'lance';
   const two = prop.userData.meta.two;
-  if (!stored.r || !by.socket_hand_r || (two && (!stored.l || !by.socket_hand_l))) return null;
-  const heavy = two && heavySwing(by, axe);
+  if (!stored.r || !by.socket_hand_r || (two && (!stored.l || !by.socket_hand_l)) || (lance && !two)) return null;
+  if (lance) {
+    stored.r = poleGrip(by, 'r', stored.r);
+    stored.l = poleGrip(by, 'l', stored.l);
+  }
+  const heavy = two && !lance && heavySwing(by, axe);
   const right = arm(by, 'r', stored.r);
   const arms = two ? [right, arm(by, 'l', stored.l)] : [right];
-  const base = two ? arms[1].z : right.z;
+  const base = two && !lance ? arms[1].z : right.z;
+  if (lance) {
+    // Oppose the thumbs. Turn the whole forward grip end for end in
+    // shaft space, preserving the stored finger curl and palm offset.
+    const reverse = new Q().setFromAxisAngle(up, Math.PI);
+    const guide = arms[1];
+    guide.rotation.premultiply(reverse);
+    guide.offset.applyQuaternion(reverse);
+    guide.palm.applyQuaternion(reverse);
+  }
   const front = new V(),
     side = new V(),
     rise = new V(),
@@ -74,6 +107,7 @@ export function haftPose(root, by, prop, stored, axe) {
   const origin = new V().fromArray(stored.r.p);
   let extension = 0,
     raised = 0;
+  const driveWrist = new V();
   function locate(a) {
     grip.copy(center).addScaledVector(axis, a.slide);
     dir.subVectors(grip, a.shoulder);
@@ -84,25 +118,36 @@ export function haftPose(root, by, prop, stored, axe) {
     const length = a.fore + a.offset.length();
     const mid = (d * d + a.upperLength * a.upperLength - length * length) / (2 * d);
     const h = Math.sqrt(Math.max(0, a.upperLength * a.upperLength - mid * mid));
-    const drive = a === right ? extension : raised + 0.32 * (1 - raised);
-    pole
-      .copy(up)
-      .multiplyScalar(-0.99 + 0.66 * drive)
-      .addScaledVector(side, a.sign * (0.66 + 0.34 * drive))
-      .addScaledVector(front, -0.24 + 0.355 * drive);
+    if (lance) {
+      // Follow the recorded elbow plane. Keep the driving elbow out and
+      // behind the rear grip when the two hands converge in the clip.
+      pole.copy(a.elbow).sub(a.shoulder);
+      if (a === right) pole.addScaledVector(axis, -0.205 * extension).addScaledVector(side, -0.13 * extension);
+    } else {
+      const drive = a === right ? extension : raised + 0.32 * (1 - raised);
+      pole
+        .copy(up)
+        .multiplyScalar(-0.99 + 0.66 * drive)
+        .addScaledVector(side, a.sign * (0.66 + 0.34 * drive))
+        .addScaledVector(front, -0.24 + 0.355 * drive);
+    }
     pole.addScaledVector(dir, -pole.dot(dir)).normalize();
     tangent.crossVectors(dir, pole);
     const error = (d - mid) * dir.dot(axis) - h * pole.dot(axis) - a.palm.z * a.fore;
     const gradient = h * tangent.dot(axis);
     const turn = clamp((error * gradient) / (gradient * gradient + 0.03), -0.66, 0.66);
-    pole.applyAxisAngle(dir, turn);
+    if (!lance || a !== right) pole.applyAxisAngle(dir, lance ? 0.55 * turn : turn);
     a.pole.copy(a.shoulder).add(pole);
     radial
       .copy(dir)
       .multiplyScalar(d - mid)
       .addScaledVector(pole, -h);
-    // In handle coordinates, match the projected forearm to the measured
-    // wrist-to-knuckle direction. Account for the socket's lateral offset.
+    if (lance && a === right) {
+      // The forearm projection alone loses its roll near full reach.
+      // Keep the palm on the recorded side of the shaft through that turn.
+      radial.lerp(w.subVectors(center, driveWrist).setLength(length), 0.4);
+    }
+    // Match the projected forearm to the wrist-to-knuckle direction in shaft space.
     radial.applyQuaternion(q.copy(frame).invert());
     v.copy(a.palm).multiplyScalar(a.fore).sub(a.offset);
     a.roll = Math.atan2(radial.y, radial.x) - Math.atan2(v.y, v.x);
@@ -130,6 +175,34 @@ export function haftPose(root, by, prop, stored, axe) {
     front.set(0, 0, 1).applyQuaternion(root.getWorldQuaternion(q)).setY(0).normalize();
     side.crossVectors(up, front);
 
+    if (lance) {
+      by.socket_hand_r.getWorldPosition(center);
+      axis.subVectors(by.socket_hand_l.getWorldPosition(tmp), center);
+      const width = axis.length();
+      if (width < 0.001) axis.copy(front);
+      else axis.divideScalar(width);
+      cross.crossVectors(up, axis);
+      if (cross.lengthSq() < 1e-6) cross.crossVectors(front, axis);
+      cross.normalize();
+      edge.crossVectors(axis, cross);
+      frame.setFromRotationMatrix(basis.makeBasis(cross, edge, axis));
+
+      // The thrust clip closes the hands to 20 cm. Leave room for both
+      // forearms. Shift the rear grip toward the butt during wind-up,
+      // then lock it there as the shaft runs through the guiding hand.
+      right.hand.getWorldPosition(driveWrist);
+      const closed = 0.2, spacing = 0.51;
+      arms[1].slide = clamp(width, closed, 0.59);
+      right.slide = Math.min(0, arms[1].slide - spacing);
+      extension = smooth(-right.slide, 0, 0.26);
+      let feed = 0;
+      for (const t of takes) {
+        if (t.id !== 'kv_pole_thrust' || !t.swing) continue;
+        const phase = (t.t - t.from) / (t.end - t.from);
+        feed = Math.max(feed, (spacing - closed) * t.k * smooth(phase, 0.02, 0.24) * (1 - smooth(phase, 0.55, 0.93)));
+      }
+      return resolve(-Infinity, feed);
+    }
     const run = smooth(speed, 0.5, 4);
     let x = two ? 0.135 : -0.29,
       y = (two ? -0.31 : -0.38) - 0.045 * run,
@@ -200,20 +273,25 @@ export function haftPose(root, by, prop, stored, axe) {
     );
     const minForward = center.dot(front) + 0.245 + (two ? 0.027 * extension : 0);
     center.addScaledVector(side, x).addScaledVector(up, y).addScaledVector(front, z);
+    for (const a of arms) a.slide = a === right ? spread : 0;
+    resolve(minForward, right.z - base - spread);
+  };
+  function resolve(minForward, shift) {
     for (const a of arms) {
-      a.slide = a === right ? spread : 0;
       a.upper.getWorldPosition(a.shoulder);
-      a.lower.getWorldPosition(tmp);
-      a.upperLength = tmp.distanceTo(a.shoulder);
-      a.fore = tmp.distanceTo(a.hand.getWorldPosition(wrist));
+      a.lower.getWorldPosition(a.elbow);
+      a.upperLength = a.elbow.distanceTo(a.shoulder);
+      a.fore = a.elbow.distanceTo(a.hand.getWorldPosition(wrist));
       a.reach = 0.972 * (a.upperLength + a.fore);
     }
     // A forearm in line with the haft would fold the wrist back over
     // itself. Keep the near end within a bent arm's reach along the axis.
-    for (const a of arms) {
-      const dist = dir.subVectors(center, a.shoulder).dot(axis) + a.slide;
-      const max = a.upperLength + (two ? 0.106 : 0.055);
-      if (dist > max) center.addScaledVector(axis, max - dist);
+    if (!lance) {
+      for (const a of arms) {
+        const dist = dir.subVectors(center, a.shoulder).dot(axis) + a.slide;
+        const max = a.upperLength + (two ? 0.106 : 0.055);
+        if (dist > max) center.addScaledVector(axis, max - dist);
+      }
     }
     for (const part of body) part.bone.getWorldPosition(part.pos);
     for (let pass = 0; pass < 8; pass++) {
@@ -225,7 +303,7 @@ export function haftPose(root, by, prop, stored, axe) {
       }
       for (const { pos, r } of body) {
         dir.subVectors(center, pos);
-        dir.addScaledVector(axis, clamp(-dir.dot(axis), -0.095, end));
+        dir.addScaledVector(axis, clamp(-dir.dot(axis), lance ? -0.7 : -0.095, end));
         const gap = r - dir.length();
         if (gap > 0.0001) {
           center.addScaledVector(dir.normalize(), gap);
@@ -248,12 +326,12 @@ export function haftPose(root, by, prop, stored, axe) {
       fit(a);
     }
     prop.quaternion.copy(seated).multiply(q.setFromAxisAngle(along, -right.roll));
-    prop.position.copy(origin).add(v.set(0, 0, right.z - base - spread).applyQuaternion(prop.quaternion));
+    prop.position.copy(origin).add(v.set(0, 0, shift).applyQuaternion(prop.quaternion));
     if (!two) {
       by.upperarm_l.getWorldPosition(center);
       grip.copy(center).addScaledVector(front, 0.235).addScaledVector(up, -0.13).addScaledVector(side, 0.08);
       pole.copy(center).addScaledVector(side, 0.56).addScaledVector(up, -1);
       solveLimb(by.upperarm_l, by.lowerarm_l, by.hand_l, grip, pole);
     }
-  };
+  }
 }

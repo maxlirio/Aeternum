@@ -60,6 +60,14 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
   const motion = soldierId == null ? null : soldierMotion(soldierId);
   let motionTime = 0, sightLean = 0;
   const [g] = await Promise.all([pack || (url===soldierURL ? soldierCopy() : new GLTFLoader().register(suitImages).loadAsync(url)), loadMixamo().catch(e => console.warn('recorded clips', e)), gripsReady()]), root = g.scene, by = {};
+  // The bare character pack predates the two-handed thrust. Reuse just
+  // the soldier animation so the bare rig never falls back to a sword swing.
+  if (!pack && url === './assets/adventurer.glb' && !g.animations.some(a => a.name === 'kv_pole_thrust')) {
+    try {
+      const pole = await new GLTFLoader().loadAsync('./assets/anims/pole-thrust.glb');
+      g.animations.push(...pole.animations);
+    } catch (error) { console.warn('Bare rig spear animation', error); }
+  }
   if (look || root.getObjectByName('Helm')) try { await wear(root, look || {}); } catch (e) { console.warn('outfit', e); }
   else root.traverse(fitThumbs);
   for (const id of ['sprint', 'rifle_walk', 'rifle_run', 'rifle_strafe_l', 'rifle_strafe_r', 'rifle_back', 'strafe_l', 'strafe_r', 'rifle_aim', 'rifle_fire', 'rifle_draw', 'bayonet', 'slash', 'hook', 'grenade', 'hit_a', 'hit_b', 'punched', 'land_hard', 'jump_down', 'get_up', 'dazed', 'death_front', 'death_back', 'death_blast', 'dying', 'prone_fire', 'fight_a', 'fight_b', 'nade_stand', 'nade_crouch', 'jump_run', 'jump_up', 'fall']) { const c = clipFor(id); if (c && !g.animations.some(a => a.name === id)) g.animations.push(c); }      // (the recorded takes: player/mixamo.js)
@@ -234,7 +242,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     const shL = by.upperarm_l.getWorldPosition(new THREE.Vector3()), fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(root.getWorldQuaternion(new THREE.Quaternion())), left = new THREE.Vector3(fwd.z, 0, -fwd.x);
     solveLimb(by.upperarm_l, by.lowerarm_l, by.hand_l, wl, shL.clone().addScaledVector(UP, -0.8).addScaledVector(left, 0.35).addScaledVector(fwd, 0.1));
     const q0 = by.hand_l.getWorldQuaternion(new THREE.Quaternion()); setWorldQuat(by.hand_l, q0.slerp(hqW, k)); };
-  let fitBlade = null, fallingBlade = null, fight = null, blowN = 0, fightUp = null, graspTime = 0;
+  let fitBlade = null, fitPole = null, fallingBlade = null, fight = null, blowN = 0, fightUp = null, graspTime = 0;
   // the thing in the hand: as its stored grip has it; or (laid) square in the hand with its grip point there, for when it's laid along the line between the two hands
   const seatOffset = new THREE.Vector3(), neutral = new THREE.Quaternion();
   const seat = weight => {
@@ -455,7 +463,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
         return;
       }
       for (const take of takes) if (take.swing) take.out = true;
-      recoil.reset(); shotAge=Infinity; firing=0; kick=0; heldId = id; held.clear(); plume=null; graspTime = 0; fitBlade = null; fight = id && id !== 'fists' ? fightOf(id) : null; blowN = 0;
+      recoil.reset(); shotAge=Infinity; firing=0; kick=0; heldId = id; held.clear(); plume=null; graspTime = 0; fitBlade = fitPole = null; fight = id && id !== 'fists' ? fightOf(id) : null; blowN = 0;
       if (!preview && !pack?.field && W?.ranged && W.two && !(was?.ranged && was.two) && clip('rifle_draw')) play('rifle_draw', { from: 0.5, to: 3.1, rate: 1.9, upper: true });      // (and one taken up: off the back, into the hands)
       long = !!(W && W.ranged && W.two);
       const idleWas = aimIdle, stance = n => fight.still ? (act[n + ':held'] ||= mixer.clipAction(clip(n).clone())) : act[n];      // (a stance that's one held frame of a take has an action of its own: the take itself is played over it)
@@ -467,7 +475,8 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
         // a make with stored grips lies in the hand as its grip has it; one without, by its grip point in the middle of the palm
         if (adv) { stored.r = softenGrip(gripOf(adv, 'r'), 'r', by); stored.l = softenGrip(gripOf(supportPattern(adv), 'l'), 'l', by); if (stored.r) { gun.position.fromArray(stored.r.p); gun.quaternion.fromArray(stored.r.q); } else gun.position.fromArray(gun.userData.meta.grip).multiplyScalar(-1); }
         if (adv && fight?.useBlade) fitBlade = bladePose(root, by, gun, stored);
-        if (adv && fight?.haft) fitBlade = haftPose(root, by, gun, stored, W.form === 'axe');
+        if (adv && fight?.haft) fitBlade = haftPose(root, by, gun, stored, W.form);
+        if (adv && fight?.kind === 'pole') fitPole = haftPose(root, by, gun, stored, W.form);
       }
     },
     // k 0..1 how far the gun's up; pitch the camera's (+ looking down)
@@ -704,7 +713,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       else if (!fitted && ranged && !pose && !climb && gunUp > 0.02 && !busy && !drawing) shoulderGun(gunUp);
       // in a take with the whole body (flat on your front, the bayonet) the take's own hands hold a long gun: it lies from the right hand to the left
       const both = !!fight?.two && !pose && !climb;      // (a thing fought with in two hands: both on it, always)
-      const lay = both && !fight.hilt;      // (a pole lies along the line between the hands; a hilt or a haft is in the right hand, and the left comes to it)
+      const lay = both && !fight.hilt && !fitPole; // Fallback for models without two fitted grips.
       const paired = fitted ? 0 : lay ? 1 : long && !proneAim ? THREE.MathUtils.smoothstep(fullK(), 0.05, 0.95) : 0;
       seat(paired);
       // The locomotion clips have clenched hands. Open only free hands,
@@ -751,7 +760,8 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       }
       // Body contact and recoil must finish before constraining the weapon.
       if (fallingBlade?.(dt)) fallingBlade = null;
-      if (fitBlade && !pose && !climb) fitBlade(takes, speed);
+      if (fitPole && !pose && !climb && !fallen) fitPole(takes);
+      else if (fitBlade && !pose && !climb) fitBlade(takes, speed);
       else if (knife && !pose && !climb) {
         // A flinch moves both shoulders. Keep the hands relative to them
         // instead of dropping the guard the instant the torso recoils.
@@ -763,7 +773,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
         }
       }
       if (fitted && !fallen) fitGun(held.children[0], stored, ARMS[heldId], dt, speed, prone ? 1 : gunUp, gunPitch, kick, riflePhase, shotAge, sightFit, presentation);
-      mounts?.update(dt, !pose && !climb && !busy && !fallen, !long && gunUp < 0.06);
+      mounts?.update(dt, !pose && !climb && !busy && !fallen, !long && !fitPole && gunUp < 0.06);
       if (!pose && !climb) fitGuards();
       if (plume) flashAt(plume, held.children[0], shotAge, ARMS[heldId], 1+.17*Math.sin(shotIndex*8.4));
       for (const take of takes) {

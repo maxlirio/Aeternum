@@ -277,6 +277,47 @@ try {
       }
       a.setHeld(null, true);
     }
+    // Each palm wraps the same shaft, even while the grip slides along it.
+    // Check the stored grip frame against the actual model, with a sidearm
+    // and knife equipped so holster clearance also runs during recovery.
+    const { gripOf } = await import('/js/render/weapons.js');
+    async function checkPoles(actor) {
+      const bone = name => actor.object.getObjectByName(name);
+      const position = name => bone(name).getWorldPosition(new V());
+      for (const id of ['q_spear', 'spear', 'q_staff', 'q_glaive', 'q_halberd']) {
+        actor.setLoadout({ primary: id, sidearm: 'pistol', melee: 'knife' });
+        actor.setHeld(id, true);
+        const shaft = actor.heldObject();
+        const grips = ['r', 'l'].map((side) => {
+          const g = gripOf(ARMS[id].adv, side);
+          return { side, socket: bone('socket_hand_' + side), q: new Q(...g.q), offset: new V(...g.p) };
+        });
+        for (let i = 0; i < 500 && !shaft.userData.ready; i++) await new Promise((r) => setTimeout(r, 10));
+        if (!shaft.userData.ready) throw Error('Model failed ' + id);
+        for (const speed of [0, 4]) {
+          for (let i = -40; i < 105; i++) {
+            if (i === 0 && !actor.melee(id)) throw Error('No thrust for ' + id);
+            actor.update(1 / 60, speed, true);
+            if (i < -5) continue;
+            const axis = new V(0, 0, 1).applyQuaternion(shaft.getWorldQuaternion(new Q()));
+            const origin = shaft.getWorldPosition(new V());
+            for (const { side, socket, q, offset } of grips) {
+              const line = new V(0, 0, side === 'r' ? 1 : -1).applyQuaternion(socket.getWorldQuaternion(new Q()).multiply(q));
+              const gap = socket.localToWorld(offset.clone()).sub(origin).cross(axis).length();
+              const wrist = position('hand_' + side);
+              const bend = degrees(position('middle_01_' + side).sub(wrist).angleTo(wrist.sub(position('lowerarm_' + side))));
+              if (!(line.dot(axis) > 0.999 && gap < 0.002 && bend <= 55))
+                throw Error(`${id} ${side} at ${speed} m/s frame ${i}: ${degrees(line.angleTo(axis))}° off, ${gap} m gap, ${bend}° bend`);
+            }
+          }
+        }
+        actor.setHeld(null, true);
+      }
+    }
+    await checkPoles(a);
+    const bare = await loadAdventurer();
+    bare.planet = {};
+    await checkPoles(bare);
     return results;
   });
   console.log(data.length, 'mounts');
