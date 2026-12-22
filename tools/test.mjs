@@ -5,7 +5,8 @@ import { HOMEWORLD, Address } from '../js/core/address.js';
 import { Rng } from '../js/core/prng.js';
 import { makePlanet as realPlanet } from '../js/gen/planet.js';
 import { rawHeight } from '../js/gen/terrain.js';
-import { surfaceHeight } from '../js/gen/surface.js';
+import { surfaceHeight, surfaceAt as gradedSurface } from '../js/gen/surface.js';
+import { pavementAt } from '../js/gen/pavement.js';
 import { getSettlement, roadRect, rectsOverlap } from '../js/gen/settlement.js';
 import { structureOf, strike as strikeAt, settle } from '../js/gen/structure.js';
 import { RINGS } from '../js/gen/rings.js';
@@ -289,8 +290,14 @@ suites.settlements = () => {
       const road = s.roads[b.road], alongU = road.a[1] === road.b[1];
       const c = alongU ? road.a[1] : road.a[0], f = alongU ? b.O[1] : b.O[0];
       check(Math.abs(f - c) <= road.w / 2 + 5.01, `${tag}: entrance not on its road`);
-      // flat ground under every corner
-      const hs = [[b.rect[0], b.rect[1]], [b.rect[2], b.rect[3]], [b.rect[0], b.rect[3]], [b.rect[2], b.rect[1]]].map(([u, v]) => surfaceHeight(p, ...s.toWorld(u, v)));
+      // Check the actual foundation. A five-centimetre sidewalk can
+      // cover a corner, in which case walkers stand on the paving.
+      const hs = [[b.rect[0], b.rect[1]], [b.rect[2], b.rect[3]], [b.rect[0], b.rect[3]], [b.rect[2], b.rect[1]]].map(([u, v]) => {
+        const pos = s.toWorld(u, v), grade = gradedSurface(p, ...pos).h;
+        const pavement = pavementAt(s, ...s.toLocal(...pos));
+        if (pavement != null) check(surfaceHeight(p, ...pos) === pavement, `${tag}: pavement unsupported`);
+        return grade;
+      });
       check(Math.max(...hs) - Math.min(...hs) < 0.05, `${tag}: lot not flat (${(Math.max(...hs) - Math.min(...hs)).toFixed(2)} m)`);
     }
     for (const b of s.buildings) {
@@ -3471,6 +3478,63 @@ suites.geography = async () => {
     if (!p.genome.noGround) check(getSettlement(p, 0, 0), `missing starting town on ${p.name}`);
   }
   console.log(`  Ocean ${Math.round(town.water * 100)}% on chart, ${Math.round(wet / 12)}% sampled. Deepest ${Math.round(deep)} m. Max seam step ${cliff.toFixed(3)} m.`);
+};
+
+suites.relief = async () => {
+  const { seedFromHex } = await import('../js/core/hash.js');
+  const { addressOf } = await import('../js/gen/stars.js');
+  const { RELIEF_VERSION } = await import('../js/gen/relief.js');
+  const { geoAt, globeOf } = await import('../js/gen/globe.js');
+  const { surveyPoint } = await import('../js/gen/surface-map.js');
+  const { chunkData, chunkFloor } = await import('../js/gen/chunk.js');
+  const { GenCache } = await import('../js/world/gencache.js');
+  const { CHUNK, CHUNK_RES } = await import('../js/core/units.js');
+  const world = (i, j, frontier = RELIEF_VERSION) =>
+    Object.assign(realPlanet(seedFromHex('00c0ffee00b0a7e5'), addressOf(i, j)), { frontier });
+  const home = world(0,3), old = world(0,3,6), dry = world(2,3), cold = world(0,0), wet = world(0,2);
+  const at = (p,x,z) => {
+    const {lat,lon} = geoAt(p,x,z);
+    return surveyPoint(p,lat,lon);
+  };
+  check(Math.abs(rawHeight(old,-1850,-700)-268.122943) < .001 &&
+    Math.abs(getSettlement(old,0,0).cx-1118.242481) < .001, 'preserve existing geography and town location');
+  check(new GenCache(old).key('chunk',1) !== new GenCache(home).key('chunk',1), 'separate saved ground from new terrain');
+  // The same address can be visited on both versions in one session.
+  const { floraTile, grassTile } = await import('../js/gen/flora.js');
+  const { rockTile, ledgeTile } = await import('../js/gen/rocks.js');
+  for (const tile of [floraTile, grassTile, rockTile, ledgeTile]) {
+    const i = tile === grassTile ? -109 : -30, j = tile === grassTile ? 32 : 8;
+    const first = tile(old,i,j);
+    check(first !== tile(home,i,j) && first === tile(old,i,j), 'separate terrain caches for ' + tile.name);
+  }
+  check(at(home,-1850,-700).feature === 'Flooded caldera' && rawHeight(home,-1850,-700) < -10 &&
+    at(home,-2828,838).feature === 'Caldera rim' && rawHeight(home,-2828,838) > 350, 'lake enclosed by volcanic rim');
+  check(at(cold,-3750,-4160).feature === 'Drowned glacial trough' && rawHeight(cold,-3750,-4160) < -30, 'flooded glacial trough');
+  check(at(dry,280,-1646).feature === 'Mesa country' && rawHeight(dry,280,-1646) > rawHeight(dry,570,-2900)+100, 'mesa above lower bench');
+  check(at(wet,-6500,-5300).feature === 'Limestone towers' && rawHeight(wet,-6500,-5300) > rawHeight(wet,-6500,-6100)+100, 'karst basin below towers');
+  const same = world(0,3), samples = [];
+  for (let i=0;i<80;i++) samples.push(rawHeight(home, i*75-4700, i*37-1350));
+  for (let i=79;i>=0;i--) check(samples[i] === rawHeight(same,i*75-4700,i*37-1350),'independent of sample order');
+  const G = globeOf(home);
+  let step = 0;
+  for (const face of G.faces) for (const side of [-1,1]) for (const k of [-.35,0,.28]) {
+    const edge = d => rawHeight(home, face.x + side * (G.L/2+d), face.z + k*G.L);
+    step = Math.max(step,Math.abs(edge(-.02)-edge(.02)));
+  }
+  check(step < 1, 'continuous across globe joins');
+  const a = chunkData(home,0,-45,13), b = chunkData(home,0,-44,13);
+  for (let row=0;row<=CHUNK_RES;row++) {
+    const offset = row*(CHUNK_RES+1)*3;
+    const h = a.pos[offset+CHUNK_RES*3+1];
+    check(h === b.pos[offset+1], 'shared edge height');
+    check(Math.abs(h-chunkFloor(a.pos,CHUNK,row*CHUNK/CHUNK_RES)) < .0001, 'collision matches rim');
+  }
+  for (const p of [world(0,1), home, dry, cold, wet, ...Array.from({length:32},(_,i)=>
+    Object.assign(realPlanet(uni(i),HOMEWORLD),{frontier:RELIEF_VERSION}))]) {
+    const s = getSettlement(p,0,0);
+    check(s && s.h > p.seaLevel, 'dry starting location on ' + p.name);
+  }
+  console.log('  Verified caldera, glacial trough, mesa, karst basin, starting sites and tile joins.');
 };
 
 suites.streaming = async () => {

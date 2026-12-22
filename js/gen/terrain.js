@@ -5,6 +5,7 @@ import { shapeLand, setLandBase, landRill, landRough } from './land.js';
 import { globeOf, canon, seamAt, continentDrop, cornerDrop, HOME_LAND } from './globe.js';
 import { skyHeight } from './skyisles.js';
 
+import { reliefHeight, RELIEF_VERSION } from './relief.js';
 import { hasGeography, regionAt } from './geography.js';
 const region = {};
 // Bring the bed up gradually beneath perennial ice. At the outer edge this
@@ -16,7 +17,7 @@ function packSurface(h, pack, brash, floe) {
 }
 
 // The bare continental shape: sea, ranges and rolling hills, before the kinds of land work on it.
-export function baseHeight(planet, x, z, sample = null, belowIce = false) {
+export function baseHeight(planet, x, z, sample = null, belowIce = false, survey = null) {
   const N = planet.noise, T = planet.genome?.terrain || DEFAULT_T;
   // Domain warp gives the continents and ranges non-grid, flowing shapes.
   const wx = x + T.warp * N.warp.fbm(x / 6000, z / 6000, 3);
@@ -43,16 +44,20 @@ export function baseHeight(planet, x, z, sample = null, belowIce = false) {
       * smoothstep(-.31,.32,cont + .5 * fold + R.belt * .63), regional);
     hills = lerp(1,.38 + R.belt + .49 * range,regional);
   }
-  let m = N.mount.ridged(wx / T.mountScale, wz / T.mountScale, 4);                 // ranges (their finer shape is what water cut: see weathering)
-  if (T.mount === 'domed') m = 0.55 * m + 0.45 * (0.5 + 0.5 * N.mount.fbm(wx / (T.mountScale * 1.6), wz / (T.mountScale * 1.6), 3));      // rounded old hills, worn down
-  else if (T.mount === 'spire') m = m * m * (1 + T.spire * 2.2);                                                                       // knife ridges and needles
-  let mh = T.mountAmp * mountMask * m;
-  if (T.terrace > 0 && mh > 8) {                                                   // mesas: the risen ground in strata, each a flat shelf ended by a short cliff (the plains between stay smooth)
-    const k = Math.floor(mh / T.terrace), f = mh / T.terrace - k, cliff = f < 0.8 ? f * 0.12 : 0.096 + (f - 0.8) / 0.2 * 0.904;
-    mh += Math.min(1, (mh - 8) / 40) * ((k + cliff) * T.terrace - mh);
+  if (R && planet.frontier >= RELIEF_VERSION) {
+    h = reliefHeight(planet, R, x, z, wx, wz, h, mountMask, hills, regional, survey);
+  } else {
+    let m = N.mount.ridged(wx / T.mountScale, wz / T.mountScale, 4);                 // ranges (their finer shape is what water cut: see weathering)
+    if (T.mount === 'domed') m = 0.55 * m + 0.45 * (0.5 + 0.5 * N.mount.fbm(wx / (T.mountScale * 1.6), wz / (T.mountScale * 1.6), 3));      // rounded old hills, worn down
+    else if (T.mount === 'spire') m = m * m * (1 + T.spire * 2.2);                                                                       // knife ridges and needles
+    let mh = T.mountAmp * mountMask * m;
+    if (T.terrace > 0 && mh > 8) {                                                   // mesas: the risen ground in strata, each a flat shelf ended by a short cliff (the plains between stay smooth)
+      const k = Math.floor(mh / T.terrace), f = mh / T.terrace - k, cliff = f < 0.8 ? f * 0.12 : 0.096 + (f - 0.8) / 0.2 * 0.904;
+      mh += Math.min(1, (mh - 8) / 40) * ((k + cliff) * T.terrace - mh);
+    }
+    h += mh;
+    h += hills * T.hillAmp * N.hill.fbm(x / T.hillScale, z / T.hillScale, 5);              // rolling hills
   }
-  h += mh;
-  h += hills * T.hillAmp * N.hill.fbm(x / T.hillScale, z / T.hillScale, 5);              // rolling hills
   if (R && regional > 0 && !belowIce) {
     // Perennial pack has a solid freeboard. Ease up from the ocean bed,
     // preserving channels near the ragged edge instead of a vertical wall.
@@ -119,6 +124,7 @@ function fallAt(planet, x, z) {
 }
 const ROUGH = [[150, 1.1], [70, 1], [33, 0.55], [15, 0.26], [7, 0.12]];
 const OCT = [[640, 40], [320, 16], [160, 6], [80, 2.6], [40, 1], [20, 0.35]];      // (mostly the big buttresses: a lot of small deep gullies turns a mountain into a thicket of needles)
+const FINISH = [.19, .39, .67, .8, .9, 1];
 const patches = new WeakMap();
 // One patch of gullies. Straight within itself: it takes one direction, read at its centre. Its direction is the fall of the land there plus the sides of the
 // larger gullies it lies on, so finer ones run into coarser ones and the whole thing branches like drainage.
@@ -168,7 +174,9 @@ export function weathering(planet, x, z, h, step = 0) {
   let out = 0;
   for (let o = 0; o < OCT.length; o++) {
     const W = OCT[o][0], keep = step > 0 ? smoothstep(3.5 * step, 9 * step, W) : 1; if (keep <= 0) break;
-    out += OCT[o][1] * e * stripes(planet, x + W * (0.3 * m1 + 0.14 * m3), z + W * (0.3 * m2 + 0.14 * m4), o).v * keep;
+    // Don't let the old broad fluting bury shelves and valley floors.
+    const strength = planet.frontier >= RELIEF_VERSION ? FINISH[o] : 1;
+    out += strength * OCT[o][1] * e * stripes(planet, x + W * (0.3 * m1 + 0.14 * m3), z + W * (0.3 * m2 + 0.14 * m4), o).v * keep;
   }
   return out + bumps;
 }

@@ -5,6 +5,7 @@
 // Pure; reads only (planet, x, z). Height, ground paint, plants and animals all read this one thing.
 import { hashInts, hashStr, mix32 } from '../core/hash.js';
 import { smoothstep, lerp } from '../core/noise.js';
+import { RELIEF_VERSION } from './relief.js';
 import { geography, regionAt } from './geography.js';
 import { globeOf, toSphere, axisOf } from './globe.js';
 
@@ -180,8 +181,14 @@ function kindOf(planet, L, c, x, z, h0, r) {
 function cellOf(planet, L, i, j, base) {
   const k = i * 65536 + j; let c = L.cells.get(k); if (c) return c;
   const r = n => hashInts(L.seed, [i, j, n]) / 4294967296;
-  const x = (i + 0.1 + 0.8 * r(1)) * L.step, z = (j + 0.1 + 0.8 * r(2)) * L.step, h0 = base ? Math.max(9, base(planet, x, z)) : 30, cl = climateAt(planet, L, x, z, h0), kind = kindOf(planet, L, cl, x, z, h0, r);
+  const x = (i + 0.1 + 0.8 * r(1)) * L.step, z = (j + 0.1 + 0.8 * r(2)) * L.step;
+  // Exposed cliffs and loose boulders inherit the underlying formation,
+  // even where the soil on top belongs to a different biome.
+  const survey = planet.frontier >= RELIEF_VERSION ? {} : null;
+  const h0 = base ? Math.max(9, base(planet, x, z, null, false, survey)) : 30;
+  const cl = climateAt(planet, L, x, z, h0), kind = kindOf(planet, L, cl, x, z, h0, r);
   c = { i, j, x, z, kind, T: LANDS[kind], id: hashInts(L.seed, [i, j, 77]), h0, heat: cl.heat, rain: cl.rain };
+  if (survey?.rock) c.T = { ...c.T, rock: survey.rock };
   if (L.cells.size > 4000) L.cells.delete(L.cells.keys().next().value);
   L.cells.set(k, c);
   return c;
@@ -308,9 +315,52 @@ Object.assign(SHAPES, {
   },
 });
 
+// Hard seams survive in runs, with gaps where fractures cross the bed.
+// The base of neighbouring fins merges into one sloping apron. On a
+// mineral seam tilted facets replace the broader caps of sandstone.
+function outcrop(p, x, z, mineral) {
+  const N = p.noise;
+  const bend = 23 * N.warp.n(x / 163, z / 163);
+  const u = .8 * x + .6 * z, v = .8 * z - .6 * x + bend;
+  const belt = N.hill.n(u / 410, v / 236);
+  const seam = N.mount.n(u / 173, v / 59) + .44 * belt;
+  if (seam <= .06) return 0;
+  const split = Math.abs(N.detail.n((u - .32 * v) / 40, v / 88));
+  const mass = smoothstep(.06, .72, seam);
+  const head = Math.min(seam - .28, split * .67 - .07);
+  const apron = mass * (6 + 3 * belt);
+  if (mineral) {
+    const facet = Math.min(Math.max(0, head * 3.6), .86 + .33 * N.hill.n(u / 32, v / 28));
+    return apron + (13 + 7 * belt) * facet;
+  }
+  const cap = smoothstep(.02, .16, head);
+  return apron + (19 + 13 * belt) * cap + 6 * smoothstep(.18, .25, head);
+}
+
+// In new universes a biome supplies surface features, never a new datum.
+// Replacing a whole biome with its centre height buried valleys and made
+// artificial ramps where two patches met. Large formations are in relief.js.
+function mantle(p, x, z, h, c) {
+  switch (c.kind) {
+    case 'badlands': case 'canyon': case 'karst': return h;
+    case 'ice': return h + 1.6 * Math.abs(p.noise.detail.fbm(x / 70, z / 70, 2));
+    case 'marsh': case 'saltpan':
+      return lerp(h, c.h0, .72 * (1 - smoothstep(2, 21, Math.abs(h - c.h0))));
+    case 'spires': case 'crystal': return h + outcrop(p, x, z, c.kind === 'crystal');
+    case 'lava': case 'craters': case 'dunes':
+      return SHAPES[c.kind](p, x, z, h, {id: c.id, h0: h});
+    default: return SHAPES[c.kind](p, x, z, h, c);
+  }
+}
+
 // The shaped ground, given the bare continental height. Mountains and coasts keep their own shape.
 export function shapeLand(planet, x, z, h) {
   const dry = smoothstep(1.5, 26, h); if (dry <= 0) return h;
+  if (planet.frontier >= RELIEF_VERSION) {
+    let extra = 0;
+    for (const { c, w } of landAt(planet, x, z)) extra += w * (mantle(planet, x, z, h, c) - h);
+    return h + dry * extra;
+  }
   const high = 1 - smoothstep(420, 820, h);
   let out = 0;
   for (const { c, w } of landAt(planet, x, z)) out += w * SHAPES[c.kind](planet, x, z, h, c);

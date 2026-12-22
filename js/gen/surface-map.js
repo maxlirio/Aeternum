@@ -22,10 +22,14 @@ export function surveyPoint(p, lat, lon) {
   const v = direction(g, lat, lon),
     [x, z] = fromSphere(g.G, v);
   const r = regionOnSphere(p, g, ...v);
-  const height = baseHeight(p, x, z, r, true);
+  const survey = {};
+  const height = baseHeight(p, x, z, r, true, survey);
   const heat = r.heat - Math.max(0, height) / 2600;
   const ice = height < 0 ? r.pack > 0.5 : r.ice > 0.5 || height > treeLine(p, r) + 375;
-  return { height, heat, rain: r.rain, ice };
+  const result = { height, heat, rain: r.rain, ice };
+  const submerged = survey.feature === 'Drowned glacial trough' || survey.feature === 'Flooded caldera';
+  if (survey.feature && submerged === (height < 0) && !(ice && height < 0)) result.feature = survey.feature;
+  return result;
 }
 
 // A ship's chart is north-up, with longitude zero in the middle. Count

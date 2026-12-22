@@ -67,6 +67,7 @@ import { isCloudWorld, cloudOf } from './gen/skyisles.js';
 import { cultureOf } from './gen/culture.js';
 import { riverPort, routesNear } from './gen/ports.js';
 import { CIVIC_VERSION } from './gen/society.js';
+import { RELIEF_VERSION } from './gen/relief.js';
 import { riverAt } from './gen/rivers.js';
 import { makePlanet } from './gen/planet.js';
 import { getSettlement, settlementNear, townOfKey, address, regionOf } from './gen/settlement.js';
@@ -233,6 +234,10 @@ import { usablesOf, ownership, contents, take, put, buy, sell, consume, startWor
 const params = new URLSearchParams(location.search);
 const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const ui = new UI();
+// Existing disposable tours start at specific ports and rail platforms.
+// Keep those links on the terrain that originally located their towns.
+const visit = params.get('store') === 'mem' && params.get('auto') === 'new' && params.get('visit');
+const newFrontier = ['metro', 'marina', 'river', 'shipping'].includes(visit) ? CIVIC_VERSION : RELIEF_VERSION;
 // ?planet=N (and ?system=M): load another world of this universe instead of home: the developer's switch until there's a way to fly there.
 // Each world keeps its own save slot, so nothing done on one is laid over another.
 if (params.get('auto') === 'line' && !params.has('planet') && !params.has('seed')) params.set('planet', 7);      // (?auto=line: the first world of the default seed whose nation is at war on land)
@@ -279,7 +284,7 @@ function universeHex() {
 // a soldier or writes a provisional campaign to the save.
 function prepareBoard() {
   const hex = store.player ? store.meta.universe : universeHex();
-  const seed = seedFromHex(hex), frontier = store.player ? store.meta.frontier || false : CIVIC_VERSION;
+  const seed = seedFromHex(hex), frontier = store.player ? store.meta.frontier || false : newFrontier;
   let worker, surveyed = false, board, result, pending;
   const stop = () => { worker?.terminate(); worker = null; };
   const ready = new Promise(resolve => {
@@ -366,7 +371,7 @@ function newUniverse() {
   const hex = initialDeployment?.hex || universeHex();
   store.create(hex, EPOCH, Date.now());
   if (boot.blank?.kit) store.meta.kit = structuredClone(boot.blank.kit);
-  store.meta.frontier = CIVIC_VERSION;
+  store.meta.frontier = newFrontier;
   store.meta.nextCharacter = 1;
   return { fresh: true };
 }
@@ -589,12 +594,30 @@ async function start(fresh) {
   let player = store.player;
   player.credits ??= 500; player.record ??= [];        // saves from before money existed
   world.climbContact=new ClimbContact(probe,toRender,fromRender);
+  // Load the actual overlook from the first frame. Moving the player after
+  // streaming would leave only the distant landscape beneath their feet.
+  let overlookPitch;
+  if (visit && store.meta.universe === '00c0ffee00b0a7e5') {
+    const overlooks = [
+      ['caldera', 'Tholalv Minor', -2828, 838, 2.410, .29],
+      ['mesa', 'Kaegadrorv', 280, -1646, -2.613, .26],
+      ['fjord', 'Keensyar', -2466, 7620, -2.768, .25],
+    ];
+    const point = overlooks.find(([id, name]) => visit === id && name === planet.name);
+    if (point) {
+      const [, , x, z, yaw, pitch] = point;
+      player.pos = [x, surfaceHeight(planet, x, z) + .08, z];
+      player.facing = yaw;
+      overlookPitch = pitch;
+    }
+  }
   const ctrl = new Controller(world, player.pos);
   ctrl.facing = player.facing || 0;
   let avatar = createPlaceholderAvatar();
   avatar.lib = propLib; scene.add(avatar.object);
   const cam = new FollowCamera(camera, world, renderer.domElement);
   cam.yaw = ctrl.facing;
+  if (overlookPitch != null) cam.pitch = overlookPitch;
   const roomLight = new THREE.PointLight(0xffe2c0, 0, 14, 1.6); scene.add(roomLight);
   const headLamp = new THREE.PointLight(0xfff0d8, 0, 9, 1.4); scene.add(headLamp);
   // The lamp on your helmet: it comes on by itself as the light goes, and shines where you look. A real lamp on the brow (housing, lens, its
@@ -2719,7 +2742,6 @@ async function start(fresh) {
   let scrap = null, brawl = null, nextBrawl = 0, boutIndex = 0;
   const watching = new Map(), rejoining = new Map();
   // A disposable exploration shortcut. Visit the actual generated tile with normal controls.
-  const visit = params.get('store') === 'mem' && params.get('auto') === 'new' && params.get('visit');
   if(visit==='metro'){
     const line=metroFor(planet,homeS);
     if(line){

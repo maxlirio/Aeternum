@@ -18,7 +18,7 @@ const onSite = (planet, x, z) => { let on = false; sitesNear(planet, x, z, 140, 
 const kept = new WeakMap();
 export function rockTile(planet, ti, tj) { const T = rockTile0(planet, ti, tj), n = planet.beds?.length || 0; if (!n || !T.length) return T; const had = kept.get(T); if (had && had.n === n) return had.T; const out = T.filter(q => !cleared(planet, q.x, q.z)); kept.set(T, { n, T: out.length === T.length ? T : out }); return kept.get(T).T; }
 function rockTile0(planet, ti, tj) {
-  const ck = planet.seed.join(':') + '|' + ti + ',' + tj; if (cache.has(ck)) return cache.get(ck);
+  const ck = (planet.frontier || 0) + '|' + planet.seed.join(':') + '|' + ti + ',' + tj; if (cache.has(ck)) return cache.get(ck);
   const out = [], seed = planet.seed[1] ^ 0x70cc5, x0 = ti * TILE, z0 = tj * TILE, LT = gridTraits(planet, x0, z0, TILE, 2), tracks = tracksNear(planet, x0 + TILE / 2, z0 + TILE / 2, TILE);
   const put = (x, z, sp, size, r) => {
     const s = surfaceAt(planet, x, z);
@@ -59,7 +59,7 @@ function rockTile0(planet, ti, tj) {
 // A steep hillside isn't a smooth thing with rock painted on it: the rock stands out of it, in courses, along the beds it was laid down in. Slabs lying across the fall of the land, sunk into it, each with its own size. Only for looking at (a slope this steep isn't walked on, and they don't stand far out of it).
 const ledges = new Map();
 export function ledgeTile(planet, ti, tj) {
-  const ck = planet.seed.join(':') + '|' + ti + ',' + tj; if (ledges.has(ck)) return ledges.get(ck);
+  const ck = (planet.frontier || 0) + '|' + planet.seed.join(':') + '|' + ti + ',' + tj; if (ledges.has(ck)) return ledges.get(ck);
   const out = [], seed = planet.seed[1] ^ 0x1ed6e, n = 32, G = TILE / n;
   for (let b = 0; b < n; b++) for (let a = 0; a < n; a++) {
     const i = ti * n + a, j = tj * n + b, r = k => hashInts(seed, [i, j, k]) / 4294967296, x = (i + r(1)) * G, z = (j + r(2)) * G;

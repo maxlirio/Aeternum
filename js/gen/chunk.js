@@ -6,9 +6,10 @@ import { surfaceAt } from './surface.js';
 import { moisture } from './terrain.js';
 import { smoothstep } from '../core/noise.js';
 import { workedNear, workedGround } from './outposts.js';
-import { groundAt, S } from './land.js';
+import { groundAt, S, RK } from './land.js';
 import { hasGeography, regionAt, treeLine } from './geography.js';
 import { geoAt } from './globe.js';
+import { RELIEF_VERSION } from './relief.js';
 
 const WRAP = 2 ** 17;
 export function chunkData(planet, lod, i, j) {
@@ -43,6 +44,23 @@ export function chunkData(planet, lod, i, j) {
     // How hollow the ground lies. Gully floors see little sky and hold what falls into them; crests are bare and catch the light. This is most of what makes land read as land.
     const hollowN = ((H[k - 1] + H[k + 1] + H[k - m] + H[k + m]) / 4 - h) / step, hollowW = ((H[k - 3] + H[k + 3] + H[k - 3 * m] + H[k + 3 * m]) / 4 - h) / (3 * step);
     const hollow = Math.max(-1, Math.min(1, hollowN * 1.3 + hollowW * 5));
+    if (planet.frontier >= RELIEF_VERSION) {
+      // Dust collects on the benches, broken rock follows the foot of a
+      // cliff. Keep the bed colour continuous across the soil boundary.
+      const ledge = smoothstep(.18, .86, rocky) * W[12 + RK.sandstone];
+      const rubble = (1 - rocky) * smoothstep(.005, .18, hollowW) * (1 - W[S.snow]);
+      if (ledge > 0) {
+        const seam = planet.noise.hill.n(h / 41, (wx + wz) / 2300);
+        const warmth = 1 + ledge * (.12 + .27 * seam);
+        GC[3] *= warmth;
+        GC[4] *= warmth - .09 * ledge;
+        GC[5] *= warmth - .15 * ledge;
+      }
+      if (rubble > 0) {
+        c = mix3(c, [GC[3], GC[4], GC[5]], .46 * rubble);
+        lay(S.gravel, .48 * rubble);
+      }
+    }
     const zone=localClimate ? regionAt(planet,wx,wz,region) : null;
     const treeline=zone ? treeLine(planet,zone) : C.treeline;
     const frozen=zone ? Math.max(zone.ice,zone.pack*(1-smoothstep(4,24,h))) : 0;

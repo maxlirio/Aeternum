@@ -131,7 +131,7 @@ export function openHoloMap(U, here, frontier) {
         let u = .5, v = .5;
         function inspect() {
           const lat = (.5 - v) * 180, lon = (u - .5) * 360;
-          const {height, heat, rain, ice} = surveyPoint(planet, lat * Math.PI / 180, lon * Math.PI / 180);
+          const {height, heat, rain, ice, feature: landform} = surveyPoint(planet, lat * Math.PI / 180, lon * Math.PI / 180);
           const coord = (n, neg, pos) => Math.abs(n).toFixed(1) + '°' + (n < 0 ? neg : pos);
           const location = coord(lat, 'S', 'N') + '  ' + coord(lon, 'W', 'E');
           const elevation = Math.max(1, Math.round(Math.abs(height))).toLocaleString() + ' m';
@@ -139,7 +139,7 @@ export function openHoloMap(U, here, frontier) {
             (heat < .16 ? 'Cold' : heat < .4 ? 'Cool' : heat < .64 ? 'Mild' : 'Hot') +
             (rain < .25 ? ' and dry' : rain > .69 ? ' and wet' : height > 700 ? ' uplands' : ' lowlands');
           const measure = height < 0 ? 'Water depth ≈' + elevation : 'Elevation ≈' + elevation;
-          output.textContent = location + '  ·  ' + feature + '  ·  ' + measure;
+          output.textContent = location + '  ·  ' + (landform || feature) + '  ·  ' + measure;
           figure.style.setProperty('--east', u * 100 + '%');
           figure.style.setProperty('--south', v * 100 + '%');
         }

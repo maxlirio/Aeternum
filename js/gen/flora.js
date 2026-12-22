@@ -65,7 +65,7 @@ const cache = new Map();
 const kept = new WeakMap();
 export function floraTile(planet, ti, tj) { const T = floraTile0(planet, ti, tj), n = planet.beds?.length || 0; if (!n || !T.length) return T; const had = kept.get(T); if (had && had.n === n) return had.T; const out = T.filter(q => !cleared(planet, q.x, q.z)); kept.set(T, { n, T: out.length === T.length ? T : out }); return kept.get(T).T; }
 function floraTile0(planet, ti, tj) {
-  const ck = planet.seed.join(':') + '|' + ti + ',' + tj;
+  const ck = (planet.frontier || 0) + '|' + planet.seed.join(':') + '|' + ti + ',' + tj;
   if (cache.has(ck)) return cache.get(ck);
   const out = [], C = planet.climate, n = TILE / CELL, seed = planet.seed[0] ^ 0x5f10a, clear = clearings(planet, (ti + 0.5) * TILE, (tj + 0.5) * TILE), tracks = tracksNear(planet, (ti + 0.5) * TILE, (tj + 0.5) * TILE, TILE), LT = gridTraits(planet, ti * TILE, tj * TILE, TILE);
   for (let b = 0; b < n; b++) for (let a = 0; a < n; a++) {
@@ -123,7 +123,7 @@ export function floraNear(planet, x, z, R, fn) {
 export const GCELL = 0.65, GTILE = 26;
 const gcache = new Map();
 export function grassTile(planet, ti, tj) {
-  const ck = planet.seed.join(':') + '|g' + ti + ',' + tj;
+  const ck = (planet.frontier || 0) + '|' + planet.seed.join(':') + '|g' + ti + ',' + tj;
   if (gcache.has(ck)) return gcache.get(ck);
   const n = GTILE / GCELL, seed = planet.seed[1] ^ 0x6a55, out = [], LG = gridTraits(planet, ti * GTILE, tj * GTILE, GTILE, 2);
   for (let b = 0; b < n; b++) for (let a = 0; a < n; a++) {

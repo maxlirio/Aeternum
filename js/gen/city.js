@@ -16,7 +16,8 @@
 import { Rng } from '../core/prng.js';
 import { hash01, derive } from '../core/hash.js';
 import { Simplex2, clamp, smoothstep } from '../core/noise.js';
-import { rawHeight } from './terrain.js';
+import { rawHeight, baseHeight } from './terrain.js';
+import { RELIEF_VERSION } from './relief.js';
 import { placeName } from './names.js';
 import { cultureOf } from './culture.js';
 import { formsOf } from './forms.js';
@@ -48,12 +49,18 @@ export function getCity(planet) {
   const R = r1(rng.range(3600, 4400));
   let best = null;
   if (planet.genome?.noGround) { const a = rng.range(0, Math.PI * 2), d = rng.range(8600, 10500) + R * 0.35, C = planet.genome.cloud; best = { x: Math.sin(a) * d, z: Math.cos(a) * d, mean: C.deck + 700 + rng.range(0, 500), score: 0 }; }     // (a cloud world's megacity floats too: gen/skyisles.js)
-  for (let k = 0; k < 40 && !best; k++) {
+  // Earlier layouts stopped after accepting the very first candidate.
+  // Survey the natural bed before any water towns grade it. This also
+  // avoids re-entering settlement placement while choosing a city.
+  const survey = planet.frontier >= RELIEF_VERSION && !best;
+  const sample = survey ? baseHeight : rawHeight;
+  const attempts = best ? 0 : survey ? 40 : 1;
+  for (let k = 0; k < attempts; k++) {
     const a = rng.range(0, Math.PI * 2), d = rng.range(7600, 10500) + R * 0.35;
     const x = Math.sin(a) * d, z = Math.cos(a) * d;
     let sum = 0, sum2 = 0, n = 0, wet = 0;
     for (let i = -3; i <= 3; i++) for (let j = -3; j <= 3; j++) {
-      const h = rawHeight(planet, x + i * R / 3, z + j * R / 3); sum += h; sum2 += h * h; n++; if (h < planet.seaLevel + 4) wet++;
+      const h = sample(planet, x + i * R / 3, z + j * R / 3); sum += h; sum2 += h * h; n++; if (h < planet.seaLevel + 4) wet++;
     }
     const mean = sum / n, sd = Math.sqrt(Math.max(0, sum2 / n - mean * mean));
     const score = sd + wet * 25 + Math.max(0, mean - 400) * 0.1;

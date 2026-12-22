@@ -32,6 +32,10 @@ export function makeSea(planet) {
       varying vec2 vSeaXZ; varying float vCrest; float shoal; uniform mat4 uReflMat; varying vec4 vRefl;
       void wave(vec2 p, float dirA, float L, float q, float w, inout vec3 disp, inout vec3 tan, inout vec3 bit) {
         vec2 d = vec2(cos(dirA), sin(dirA)); float k = 6.28318 / L, c = sqrt(9.81 / k), a = uAmp * w * 0.55 * shoal;
+        // The water grid fans out away from the camera. Suppress waves
+        // shorter than the local mesh can sample to avoid moving stripes
+        // and false, hill-sized swells in fjords seen from above.
+        a *= 1.0 - smoothstep(L * .19, L * .48, uv.x);
         float f = k * (dot(d, p) - c * uTime);
         disp += vec3(d.x * q * a * cos(f), a * sin(f), d.y * q * a * cos(f));
         tan += vec3(-d.x * d.x * k * a * sin(f), d.x * k * a * cos(f), -d.x * d.y * k * a * sin(f));
@@ -69,7 +73,12 @@ export function makeSea(planet) {
         if (uReflOn > 0.5) {
           vec3 V = normalize(vViewPosition), Nn = normalize(normal);
           float fres = 0.02 + 0.98 * pow(1.0 - clamp(dot(Nn, V), 0.0, 1.0), 5.0);
-          vec2 ruv = vRefl.xy / vRefl.w + Nn.xy * 0.05;
+          vec3 ripple = Nn - mat3(viewMatrix) * vec3(0.,1.,0.);
+          vec2 ruv = vRefl.xy / vRefl.w + ripple.xy * 0.045;
+          // A moving camera can leave the previous mirror's field of view.
+          // Fade to skylight rather than stretching the texture border.
+          vec2 edge = abs(ruv - 0.5);
+          fres *= (1.0 - smoothstep(.46, .5, max(edge.x, edge.y))) * step(0.0, vRefl.w);
           vec3 refl = texture2D(uRefl, ruv).rgb;
           outgoingLight = mix(outgoingLight, refl, clamp(fres, 0.0, 1.0) * (1.0 - waterFoam) * 0.92);
           diffuseColor.a = max(diffuseColor.a, fres);
@@ -85,17 +94,20 @@ export function makeSea(planet) {
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(0.06, 0.6, clamp(foam, 0.0, 1.0));');
   };
   // a grid finest near the camera: vertex spacing grows with distance
-  const N = 220, R = 6000, P = [], I = [];
+  const N = 220, R = 6000, P = [], I = [], uv = [];
+  // Store the local vertex spacing in the unused first texture coordinate.
+  const spacing = i => 2 * 2.4 * R / N * Math.pow(Math.abs(i / N * 2 - 1), 1.4);
   for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) {
     const map = t => { const v = t * 2 - 1; return Math.sign(v) * Math.pow(Math.abs(v), 2.4) * R; };
     P.push(map(i / N), 0, map(j / N));
+    uv.push(Math.max(spacing(i), spacing(j)), 0);
   }
   for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { const a = j * (N + 1) + i; I.push(a, a + N + 1, a + 1, a + 1, a + N + 1, a + N + 2); }
-  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(new Array((N + 1) ** 2 * 2).fill(0), 2)); g.setIndex(I);
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(I);
   g.computeVertexNormals();
   const sea = new THREE.Mesh(g, m); sea.frustumCulled = false; sea.renderOrder = 1;
   // beyond the waves: the open sea to the horizon, calm at this distance, so from high up the water never ends at an edge
-  { const far = new THREE.Mesh(new THREE.RingGeometry(R * 0.55, 160000, 160, 1).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: new THREE.Color(...SW.mid.map(v => v * 0.8)), roughness: 0.12, metalness: 0.1, envMapIntensity: 0.9, fog: false }));      // (no fog: the near water has none either, or the two would meet in a line)
+  { const far = new THREE.Mesh(new THREE.RingGeometry(R * 0.55, 160000, 160, 1).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: new THREE.Color(...SW.mid.map(v => v * 0.8)), roughness: 0.12, metalness: 0.1, envMapIntensity: 0.9 }));
     far.position.y = -0.08; far.frustumCulled = false; far.renderOrder = 0.5; far.receiveShadow = false; sea.add(far); }
   sea.position.y = planet.seaLevel;
   // the ground under the water, around the camera (rebuilt when you've moved a third of its span)

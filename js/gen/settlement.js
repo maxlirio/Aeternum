@@ -12,6 +12,7 @@ import { hash01, derive } from '../core/hash.js';
 import { REGION } from '../core/units.js';
 import { geoAt, globeOf, wellInside } from './globe.js';
 import { rawHeight } from './terrain.js';
+import { RELIEF_VERSION } from './relief.js';
 import { bindSky, townAltitude } from './skyisles.js';
 import { CIVIC_VERSION, siteFit } from './society.js';
 import { mainLand } from './land.js';
@@ -93,12 +94,13 @@ export function settlementNear(planet, x, z) {
 }
 
 function flatness(planet, x, z, r) {
-  let sum = 0, sum2 = 0, n = 0;
+  let sum = 0, sum2 = 0, n = 0, centre = 0;
   for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) {
     const h = rawHeight(planet, x + i * r / 2, z + j * r / 2); sum += h; sum2 += h * h; n++;
+    if (!i && !j) centre = h;
   }
   const mean = sum / n;
-  return { mean, sd: Math.sqrt(Math.max(0, sum2 / n - mean * mean)) };
+  return { mean, centre, sd: Math.sqrt(Math.max(0, sum2 / n - mean * mean)) };
 }
 
 function generate(planet, rx, rz) {
@@ -117,7 +119,8 @@ function generate(planet, rx, rz) {
     if (f.mean < planet.seaLevel + 10) continue;
     // towns grow up where their world's work is: a crystal world's round its crystal fields, a fishing world's on the coast (gen/society.js)
     const fit = planet.genome ? siteFit(planet, mainLand(planet, x, z).kind, rawHeight(planet, x + 900, z) < planet.seaLevel || rawHeight(planet, x - 900, z) < planet.seaLevel || rawHeight(planet, x, z + 900) < planet.seaLevel || rawHeight(planet, x, z - 900) < planet.seaLevel) : 0;
-    const score = f.sd + Math.max(0, f.mean - 450) * 0.05 - fit * 9;
+    const grading = planet.frontier >= RELIEF_VERSION ? Math.abs(f.centre - f.mean) * .77 : 0;
+    const score = f.sd + grading + Math.max(0, f.mean - 450) * 0.05 - fit * 9;
     if (!best || score < best.score) best = { x, z, h: f.mean, score };
   }
   // all water: on a sea-going world (its people build on stilts) the town goes out over the water on piles, its deck a few metres above the swell

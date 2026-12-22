@@ -22,6 +22,16 @@ The app is buildless: plain ES modules plus three.js r165 from a CDN. No install
 hold F to force a lock · J work / civic office (job board, pay fines) · C your background · Esc menu (leave, backup, restore, world log) · F3 stats ·
 Shift+T skip one hour (developer).
 
+### Exploring terrain
+
+New universes use a landscape shaped by rock type, climate and connected valleys. Look for broken volcanic rims around lakes, hanging valleys along glacial inlets and sandstone shelves above the canyon floor. The planetary survey identifies major formations. Existing universes keep their original terrain so buildings, roads and saved positions stay in place.
+
+With the local server running, try these walks using the normal controls. Each opens a temporary universe in memory and leaves your save alone.
+
+- [Tholalv Minor · Walk the caldera rim](http://127.0.0.1:8517/?auto=new&store=mem&seed=00c0ffee00b0a7e5&visit=caldera&hour=8.3)
+- [Kaegadrorv · Look down into mesa country](http://127.0.0.1:8517/?auto=new&store=mem&seed=00c0ffee00b0a7e5&visit=mesa&hour=8.2&system=2&planet=3)
+- [Keensyar · Explore the glacial inlet](http://127.0.0.1:8517/?auto=new&store=mem&seed=00c0ffee00b0a7e5&visit=fjord&hour=15.8&planet=0)
+
 ### Outfits and weapon abilities
 
 Helmeted suits have a flexible neck seal. The torso lining and shoulder inserts move with the skeleton. Cloth, visors and plates use different surface finishes, and plates still show impact wear.
