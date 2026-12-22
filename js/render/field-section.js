@@ -9,6 +9,8 @@ import {lookOf} from '../game/outfits.js';
 import {loadAdventurer, soldierRig} from '../player/adventurer.js';
 import {ARMS} from '../gen/weapons.js';
 
+import {scopeOffset} from './scope-detail.js';
+import {soldierFall} from '../player/soldier-motion.js';
 import {fieldDetail, shareSkeletons} from './field-detail.js';
 
 // Cloned materials reference the same texture objects. Upload these during
@@ -45,6 +47,7 @@ export class FieldSection{
     this.group=new THREE.Group();
     view.group.add(this.group);
     this.toRender=view.toRender;this.contact=view.contact;this.loading=new Set();
+    this.issued=view.gunMake;
     this.live=!!eye;this.failed=new Set();this.visible=new Set();
     this.slots=new Map();
     this.group.visible=false;
@@ -55,7 +58,7 @@ export class FieldSection{
       console.warn('Field models unavailable, falling back to standard infantry',error);
       this.dispose();
       this.fallback=true;
-      assault.ready=true;
+      if(assault)assault.ready=true;
     });
   }
   async prepare(I,assault){
@@ -65,16 +68,17 @@ export class FieldSection{
     this.equip=async m=>{
       this.loading.add(m.id);
       try{
+        const weapon=m.weapon || this.issued[m.side];
         const ours=m.side==='ours', suit=ours?'warden':'lancer';
         const look={...lookOf(suit),dyes:{plates:ours?'#345972':'#933e29',top:ours?'#2f4752':'#4c3730',
           legs:ours?'#394853':'#554134',helm:ours?'#7096a2':'#b85227'}};
-        const a=await loadAdventurer(null,look,{scene:clone(source.scene),field:shared,ranged:!!ARMS[m.weapon].ranged,
+        const a=await loadAdventurer(null,look,{scene:clone(source.scene),field:shared,ranged:!!ARMS[weapon].ranged,
           prepared:!!shared.clips,animations:(shared.clips||source.animations).slice()},m.id);
         const palettes=shareSkeletons(a.object);
         if(this.disposed || I.assault!==assault || (!I.men.includes(m) && !I.inbound?.includes(m))){
           this.release({a,palettes});return;
         }
-        a.planet={};a.setHeld(m.weapon);
+        a.planet={};a.setHeld(weapon);
         a.object.traverse(node=>{
           if(!node.isMesh)return;
           node.frustumCulled=true;
@@ -90,26 +94,30 @@ export class FieldSection{
         a.object.visible=false;
         this.group.add(a.object);
         const feet=['foot_l','foot_r','pelvis'].map(name=>a.object.getObjectByName(name)).filter(Boolean);
-        this.slots.set(m.id,{a,palettes,actor:a.object,feet,elapsed:0,floor:0,plant:bootContact(a.object,true),fired:-10,stab:-10,hit:-10});
+        this.slots.set(m.id,{a,weapon,palettes,actor:a.object,feet,elapsed:0,floor:0,plant:bootContact(a.object,true),fired:-10,stab:-10,hit:-10});
         a.update(.06,0,true);
       }finally{this.loading.delete(m.id);}
     };
     // Production battles start on the shared instances. The formation
     // viewer (without an observer) still prepares every authored pose.
-    if(this.live){this.ready=assault.ready=true;return;}
+    if(this.live){this.ready=true;if(assault)assault.ready=true;return;}
     for(const m of I.men)if(m.weapon)await this.equip(m);
 
     const waiting=()=>[...this.slots.values()].some(({a})=>!a.heldObject()?.userData.ready);
     for(let j=0;j<300&&waiting();j++)await new Promise(r=>setTimeout(r,30));
     if(this.disposed || I.assault!==assault)return;
     if(waiting())throw Error('Missing infantry weapon');
-    this.ready=assault.ready=true;
+    this.ready=true;
+    if(assault)assault.ready=true;
   }
   update(I,dt,eye,drawn=I.men){
     this.visible.clear();
     if(!this.ready || this.disposed)return;
     this.group.visible=true;
-    const wanted=eye ? fieldDetail(drawn,eye,this.slots) : new Map(drawn.map(m=>[m.id,0]));
+    const score=eye?.scoped && eye.camera
+      ? (m,held)=>scopeOffset(eye.camera,this.toRender(...m.pos),held,(!m.hp && m.dead > 1.5) || m.prone,m.duck,eye.tank)
+      : null;
+    const wanted=eye ? fieldDetail(drawn,eye,this.slots,score,this.issued) : new Map(drawn.map(m=>[m.id,0]));
     for(const [id,slot] of this.slots)if(!wanted.has(id)){
       this.release(slot);this.slots.delete(id);
     }
@@ -119,7 +127,7 @@ export class FieldSection{
       for(const id of wanted.keys()){
         if(this.slots.has(id)||this.failed.has(id))continue;
         const m=drawn.find(m=>m.id===id);
-        if(!m?.weapon)continue;
+        if(!m || !(m.weapon || this.issued?.[m.side]))continue;
         this.equip(m).catch(error=>{
           this.failed.add(id);
           console.warn('Replacement soldier',error);
@@ -129,27 +137,34 @@ export class FieldSection{
     }
     for(const m of drawn){
       const s=this.slots.get(m.id);
-      if(!s || !s.a.heldObject()?.userData.ready)continue;
+      if(!s || (!s.dead && !s.a.heldObject()?.userData.ready))continue;
       this.visible.add(m.id);
       this.pose(I,m,s,dt,wanted.get(m.id),eye?.motion?.sample(m,eye.alpha) || m);
     }
     this.shadows(this.slots);
   }
   pose(I,m,s,dt,distance,draw){
-      const {a}=s,arm=ARMS[m.weapon];
+      const {a,weapon}=s,arm=ARMS[weapon];
       const first=!a.object.visible;
       a.object.visible=true;
       a.object.position.set(...this.toRender(...draw.pos));
       a.object.rotation.set(0,draw.facing,0);
       s.elapsed+=dt;
       const cadence=distance>20 ? 1/18 : distance>12 ? 1/24 : distance>8 ? 1/32 : 0;
-      if(!first && !m.climb && !s.wasClimbing && !m.pending && Boolean(s.dead)===!m.hp &&
-        m.hitTime<=s.hit && m.firedT<=s.fired && m.stab<=s.stab && (s.elapsed<cadence || (s.dead && m.dead>2.5))){
+      const quiet=(m.hitTime??-10)<=s.hit && (m.firedT??-10)<=s.fired && (m.stab??-10)<=s.stab;
+      if(!first && ((s.settled && !m.hp) || (!m.climb && !s.wasClimbing && !m.pending &&
+        Boolean(s.dead)===!m.hp && quiet && s.elapsed<cadence))){
         a.object.position.y+=s.restLift||0;
         return;
       }
+      // Regular fronts report movement without an assault stride speed.
+      // Measure actual travel between pose samples, including skipped frames.
+      const [x,,z]=draw.pos;
+      const speed=m.speed ?? (!m.moving ? 0 : first || !s.elapsed ? 3.6 :
+        Math.min(7,Math.hypot(x-s.x,z-s.z)/s.elapsed));
+      s.x=x;s.z=z;
       dt=Math.min(.1,s.elapsed);s.elapsed=0;
-      if(m.rappel){
+      if(m.hp && m.rappel){
         a.update(dt,0,false,{moving:true});
         a.climb(fastRopePose(m.pos,m.facing,m.rappel),this.toRender);
         s.wasClimbing=true;s.floor=-10000;
@@ -169,10 +184,18 @@ export class FieldSection{
         a.object.rotation.set(0,draw.facing,0);
         s.wasClimbing=false;
       }
-      if(!m.hp && !s.dead){
-        s.dead=true;
-        a.die(Math.cos(m.fall-m.facing)>0?'death_back':'death_front',this.contact);
-      } else if(m.hp){
+      if(!m.hp){
+        // The simulation keeps time while a low-detail rig is on screen.
+        // Consume only the elapsed part of the fall, even on a promotion.
+        const age=m.dead ?? 0;
+        if(!s.dead){
+          s.dead=true;
+          dt=Math.min(age,dt);
+          s.duration=a.die(soldierFall(m),this.contact,age-dt);
+        }else dt=Math.max(0,age-s.age);
+        s.age=age;
+        s.settled=age>=Math.max(s.duration,1.5);
+      } else {
         if(m.hitTime>s.hit){s.hit=m.hitTime;a.flinch(m.hitKind,Math.round(m.hitTime*1000));}
         if(m.firedT>s.fired){s.fired=m.firedT;a.fired();}
         if(m.stab>s.stab){
@@ -186,22 +209,21 @@ export class FieldSection{
               return true;
             };
             contact.model=()=>m.pending===swing?other:null;
-            a.melee(m.weapon,contact);
-          }else if(I.t-m.stab<.15)a.melee(m.weapon);
+            a.melee(weapon,contact);
+          }else if(I.t-m.stab<.15)a.melee(weapon);
         }
       }
-      a.crouch(m.hp ? m.duck*(1-THREE.MathUtils.smoothstep(m.speed,.28,1.1)) : 0);
+      a.setProne(!!(m.hp && m.prone));
+      a.crouch(m.hp ? (m.duck||0)*(1-THREE.MathUtils.smoothstep(speed,.28,1.1)) : 0);
       a.aimGun(m.hp && arm.ranged?m.aim:0,m.pitch||0);
       a.moveDir(m.stride||0);
       const y=s.floor=a.object.position.y;
-      a.update(dt,m.hp?m.speed||0:0,true);
+      a.update(dt,m.hp?speed:0,true);
       if(this.contact){
-        if(m.hp || m.dead<2){
-          s.plant(0,y,0,0,this.contact);
-          s.restLift=a.object.position.y-y;
-        }else a.object.position.y+=s.restLift||0;
+        s.plant(0,y,0,0,this.contact);
+        s.restLift=a.object.position.y-y;
       }
-      if(!m.hp && m.dead>1.5 && a.heldObject())a.heldObject().visible=false;
+      if(!m.hp && m.dead>=1.5 && a.heldObject())a.heldObject().visible=false;
   }
   dispose(){
     if(this.disposed)return;

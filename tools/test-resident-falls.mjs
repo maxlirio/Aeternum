@@ -40,7 +40,17 @@ try {
     update(residents);
     const recovering = cast.assigned.get(subjects[3].id)?.actor === originals[3];
     update([]);
-    return { motions: cast.duels.map(d => d.name), lowDetail, changed, heights, recovering, released: cast.assigned.size === 0 };
+    const scope = new T.PerspectiveCamera(5, 16/9, .1, 1000);
+    scope.position.copy(eye);
+    scope.lookAt(0, 1, 190);
+    scope.updateMatrixWorld();
+    const distant = [subjects[0], residents[5]];
+    distant.forEach((a,i) => a.pos = [i,0,190]);
+    const ordinary = update(distant).length;
+    const scoped = cast.update(distant, 1/30, eye, () => ({suit:0x406080}), scope).length;
+    const restored = cast.assigned.get(subjects[0].id).actor.getObjectByName('head').getWorldPosition(new T.Vector3()).y;
+    update([]);
+    return { motions: cast.duels.map(d => d.name), lowDetail, changed, heights, recovering, ordinary, scoped, restored, released: cast.assigned.size === 0 };
   });
   assert.deepEqual(result.motions, ['td_fight']);
   assert.equal(result.lowDetail, 0);
@@ -49,6 +59,9 @@ try {
   assert.ok(result.heights.slice(0, 3).every(y => y > 0 && y < .58), JSON.stringify(result.heights));
   assert.ok(result.heights[3] > 0 && result.heights[3] < 1, 'dazed resident should still be down');
   assert.ok(result.recovering && result.released);
+  assert.equal(result.ordinary, 1);
+  assert.equal(result.scoped, 0);
+  assert.ok(result.restored > 0 && result.restored < .58);
   console.log('Resident fall, appearance, recovery and release checks passed.', result);
 } finally {
   await browser.close();

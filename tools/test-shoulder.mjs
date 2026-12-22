@@ -43,6 +43,28 @@ try {
       }
     });
     if (!points.length) throw Error('No skinned glove');
+    // Unsigned joint angles can pass even with a thumb bent backwards.
+    // Use the actual palm, including its roll, as the reference for all links.
+    function checkCurl(id, frame) {
+      const forward = P('middle_01_l').sub(P('hand_l')).normalize();
+      const across = P('index_01_l').sub(P('pinky_01_l')).projectOnPlane(forward).normalize();
+      const pad = forward.clone().cross(across);
+      for (const digit of fingers) {
+        let previous = digit === 'thumb' ? 1 : -0.01;
+        for (let k = 1; k <= 3; k++) {
+          const bone = B(digit + '_0' + k + '_l');
+          const next = B(digit + '_0' + Math.min(3, k + 1) + '_l');
+          const link = next.position.clone().normalize().applyQuaternion(bone.getWorldQuaternion(new Q()));
+          const side = link.dot(across), out = link.dot(pad), along = link.dot(forward);
+          const curl = Math.atan2(out, along);
+          const valid = digit === 'thumb'
+            ? out > 0 && along >= 0 && side < previous
+            : Math.abs(side) < 0.14 && curl >= previous && curl - previous < 1.7;
+          if (!valid) throw Error(id + ' reversed or twisted ' + bone.name + ' at frame ' + frame);
+          previous = digit === 'thumb' ? side : curl;
+        }
+      }
+    }
     let guardFrames = 0;
     function checkSupport(gun, s) {
       const guard = gun.getObjectByName('handguard');
@@ -119,7 +141,10 @@ try {
               s[key] = Math.max(s[key], degrees(previous[j].angleTo(joint.quaternion)));
               previous[j].copy(joint.quaternion);
             });
-            if (sniper) checkSupport(gun, s);
+            if (sniper) {
+              checkSupport(gun, s);
+              checkCurl(id, i);
+            }
             if (next && ready === 1) {
               // Local X points through the outer cap, mirrored on the left.
               for (const arm of ['l', 'r']) {

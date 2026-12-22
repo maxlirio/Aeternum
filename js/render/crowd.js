@@ -60,9 +60,9 @@ export class CrowdView {
     return l;
   }
   // agents: [{ id, pos:[x,y,z] (render space), facing, pose, moving, age }]
-  update(agents, dt, eye) {
+  update(agents, dt, eye, scope) {
     this.time += dt;
-    if (eye) agents = this.cast.update(agents, dt, eye, id => this.look(id));
+    if (eye) agents = this.cast.update(agents, dt, eye, id => this.look(id), scope);
     const n = Math.min(MAX, agents.length), rig = this.rig;
     for (let i = 0; i < n; i++) {
       // a uniform; a gang's colours (gen/gangs.js) on its members: the jacket in them, dark below, the trim bright

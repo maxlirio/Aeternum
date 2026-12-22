@@ -15,8 +15,8 @@ const z = new V(0, 0, 1);
 export function barrelHold(by, model) {
   if (model.family !== 'marksman') return null;
   const grip = softenGrip(gripOf('b_greatsword', 'r'), 'r', by);
-  const side = softenGrip(gripOf('b_greatsword', 'l'), 'l', by);
-  if (!grip?.fingers || !side?.fingers) return null;
+  const side = gripOf('b_greatsword', 'l');
+  if (!grip?.fingers || !side?.q) return null;
   const inv = new Q().fromArray(grip.q).normalize().invert();
   const socket = by.socket_hand_r;
   const hand = inv.clone().multiply(socket.quaternion.clone().invert());
@@ -34,35 +34,11 @@ export function barrelHold(by, model) {
     .invert()
     .multiply(by.socket_hand_l.quaternion.clone().invert());
   const palm = by.middle_01_l.position.clone().applyQuaternion(catchRotation);
-  const catchFingers = Object.entries(side.fingers).map(([n, q]) => [by[n], new Q().fromArray(q)]);
   const turn = new Q().setFromAxisAngle(z, Math.PI - Math.atan2(palm.y, palm.x) - 0.27);
   catchRotation.premultiply(turn).premultiply(new Q().setFromAxisAngle(new V(0, 1, 0), -0.02));
-  // The Arctic's rail starts farther forward relative to the resting wrist.
-  const reach = model.id === 'm_ilmari_arctic' ? 0.083 : 0.067;
-  return { hand, offset, seat, wide, keys, reverse: new Q(1, 0, 0, 0), catchRotation, catchFingers, reach };
-}
-
-function supportFingers(by, hand, barrel, rifleInHand, t, roll) {
-  // Start with the sampled firing grip each frame. Keep a loose wrap
-  // while the hand slides, then let the fingertips close on the rail.
-  for (const [bone, q] of barrel.catchFingers) bone.quaternion.slerp(q, 1 - roll);
-  const curl = MathUtils.clamp((t - 0.634) / 0.068, 0, 1);
-  const close = MathUtils.lerp(0.12, 0.81, roll) + 0.19 * ease(t, 0.926, 1);
-  const axis = z.clone().applyQuaternion(rifleInHand);
-  hand?.approach(ease(t, 0.35, 0.61), curl * close, axis);
-
-  // Open around the bipod, keep the thumb outside the guard, then
-  // tuck it under the edge as the stock settles into the shoulder.
-  const open = ease(t, 0.54, 0.625) * (1 - ease(t, 0.65, barrel.wide ? 0.767 : 0.701));
-  const catchWeight = ease(t, 0.601, 0.665) * (1 - ease(t, 0.756, 0.821));
-  const slide = ease(t, 0.745, 0.823) * (1 - ease(t, 0.834, 0.9));
-  const thumb = by.thumb_01_l.quaternion;
-  thumb.premultiply(new Q().setFromAxisAngle(axis, -0.455 * slide - 0.385 * open - 0.3 * catchWeight));
-  if (!barrel.wide) {
-    const fold = ease(t, 0.785, 0.85) * (1 - ease(t, 0.88, 0.942));
-    const across = new V(1, 0, 0).applyQuaternion(rifleInHand);
-    thumb.premultiply(new Q().setFromAxisAngle(across, 0.59 * fold));
-  }
+  // Stay behind the bipod mount on the shorter Sentinel rail.
+  const reach = model.id === 'm_ilmari_arctic' ? 0.083 : wide ? 0.053 : 0.067;
+  return { hand, offset, seat, wide, keys, reverse: new Q(1, 0, 0, 0), catchRotation, reach };
 }
 
 export function marksmanDraw(by, hands, slot, source, t) {
@@ -121,10 +97,12 @@ export function marksmanDraw(by, hands, slot, source, t) {
   const meet = ease(t, 0.5, 0.684);
   const roll = ease(t, 0.744, 0.929);
   const wrist = toWrist.clone();
-  wrist.x = MathUtils.lerp(0.054, wrist.x, roll);
-  wrist.y = MathUtils.lerp(-0.032, wrist.y, roll);
+  wrist.x = MathUtils.lerp(barrel.wide ? 0.072 : 0.069, wrist.x, roll);
+  wrist.y = MathUtils.lerp(-0.036, wrist.y, roll);
   wrist.z += barrel.reach * (1 - roll);
   wrist.addScaledVector(new V(-0.025, -0.11, 0), ease(t, 0.51, 0.596) * (1 - ease(t, 0.605, 0.689)));
+  // Approach from outside the folded bipod before closing the web.
+  wrist.x += 0.033 * ease(t, 0.53, 0.632) * (1 - ease(t, 0.636, 0.707));
   const target = wait.lerp(wrist.applyQuaternion(frame).add(gunOrigin), meet);
   // Keep the elbow below the shoulder, even when the muzzle points down.
   const pole = other
@@ -144,8 +122,12 @@ export function marksmanDraw(by, hands, slot, source, t) {
   if (angle > limit)
     arrival.premultiply(new Q().slerp(new Q().setFromUnitVectors(knuckle, fore), 1 - limit / angle));
   orientWrist(el, l, fore, arrival, move);
-  const rifleInHand = arrival.clone().invert().multiply(frame);
-  supportFingers(by, hands[1], barrel, rifleInHand, t, roll);
+  // Move the forearm around the rifle. Keep the thumb opposed in the
+  // palm frame throughout, including on the way back to the carrier.
+  const hand = hands[1];
+  if (t < 0.63) hand?.pose('rest', 'reachRail', ease(t, 0.35, 0.61));
+  else if (!roll) hand?.pose('reachRail', 'catchRail', ease(t, 0.63, 0.71));
+  else hand?.pose('catchRail', barrel.wide ? 'cradleWide' : 'cradle', roll);
   l.updateMatrixWorld(true);
 
   // The receiving hand is in place before the right hand opens.

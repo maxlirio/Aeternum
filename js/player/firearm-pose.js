@@ -38,7 +38,7 @@ function bendGuide(memory, shoulder, wrist, hint, base, dt) {
 
 // Solve one rigid weapon and two wrist targets. Socket offsets are authored in the
 // gun's frame, which is different for each model. Never blend two independent hands.
-export function firearmPose(by, root, motion = null) {
+export function firearmPose(by, root, motion = null, supportHand = null) {
   const arms = ['r', 'l'].map((side) => ({
     top: by['upperarm_' + side],
     elbow: by['lowerarm_' + side],
@@ -293,6 +293,11 @@ export function firearmPose(by, root, motion = null) {
           : Math.max(MathUtils.smoothstep(aim, 0.58, 0.95), 1 - MathUtils.smoothstep(shotAge, 0.11, 0.25));
         hands.close(i, gun, grips.r, frame, q, engage, 1 - single);
         hand.updateMatrixWorld(true);
+      }
+      if (i && model.family === 'marksman' && supportHand) {
+        supportHand.pose(model.id === 'm_tern_sentinel' ? 'cradleWide' : 'cradle');
+        hand.updateMatrixWorld(true);
+        return;
       }
       const spread = i && !pistol && gloveSpread(model.id);
       const clearance = i && !pistol && thumbClearance[model.id];

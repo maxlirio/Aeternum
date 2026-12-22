@@ -1,3 +1,4 @@
+import {scopeOffset} from './scope-detail.js';
 import {workingPose} from './routine-pose.js';
 import * as THREE from 'three';
 import { boxing } from './boxing.js';
@@ -283,19 +284,22 @@ export class StreetCast {
       separatePair(model, slot.actor, axis.normalize(), true);
     }
   }
-  update(list, dt, eye, look) {
+  update(list, dt, eye, look, scope) {
     if (!this.duels) return list;
     const candidates = [], fallen = [];
     for (const agent of list) {
       if (!agent.person || agent.age < 18 || (agent.clip && !this.clips.has(agent.clip.id))) continue;
       const distance = Math.hypot(agent.pos[0] - eye.x, agent.pos[1] - eye.y, agent.pos[2] - eye.z);
       const existing = this.assigned.has(agent.id);
-      if (grounded(agent)) {
-        if (distance < (existing ? 32 : 26)) fallen.push([distance - (existing ? 4 : 0), agent]);
+      const down = grounded(agent);
+      const offset = scope ? scopeOffset(scope, agent.pos, existing, down && agent.clip.t > 1.5) : Infinity;
+      const priority = offset <= 1 ? -30 + offset * 20 - (existing ? 1 : 0) : distance;
+      if (down) {
+        if (offset <= 1 || distance < (existing ? 32 : 26)) fallen.push([priority - (existing ? 4 : 0), agent]);
         continue;
       }
       if ((agent.uniform && !agent.deckRole && !agent.badge) || (!agent.task && (agent.pose === 'lie' || agent.pose === 'sit' || (agent.bKey && !agent.badge)))) continue;
-      if (agent.dialogue || agent.duel || distance < (existing ? 17 : 13)) candidates.push([agent.dialogue ? -120 : agent.duel ? -100 : distance - (existing ? 2 : 0) - (agent.driver ? 3 : 0), agent]);
+      if (agent.dialogue || agent.duel || offset <= 1 || distance < (existing ? 17 : 13)) candidates.push([agent.dialogue ? -120 : agent.duel ? -100 : priority - (existing ? 2 : 0) - (agent.driver ? 3 : 0), agent]);
     }
     const chosen = candidates.sort((left, right) => left[0] - right[0]).slice(0, 6);
     // A death must not evict the living or lose its own slot to a bystander.

@@ -4905,8 +4905,8 @@ async function start(fresh) {
     }
     if(quays?.deck){
       if(!crowd.cast.loading)crowd.cast.prepare(avatar.streetClips);
-      crowd.update(quays.camera(camera,toRender),paused?0:dt,camera.position);
-    } else crowd.update(ringPeople.concat(shipFolk, deckCrew, agents.filter(a => !burntAt(a.pos[0], a.pos[2]) && !lostAt(a.pos)).map(a => ({ ...a, pos: toRender(...a.pos), badge:streetBadge(a.person), uniform: !!(a.person.job && pop.jobById.get(a.person.job)?.security), crew: pop.gangOf?.(a.person.id)?.colour || null })).concat(riders, walkers.map(w => ({ ...w, person:w.person || (w.age>=18 ? {id:w.id,age:w.age} : null), pos: toRender(...w.pos) })), (mayhem ? mayhem.crowd() : []).map(w => ({ ...w, pos: toRender(...w.pos) })))), paused ? 0 : dt, camera.position);
+      crowd.update(quays.camera(camera,toRender),paused?0:dt,camera.position,scoped() ? camera : null);
+    } else crowd.update(ringPeople.concat(shipFolk, deckCrew, agents.filter(a => !burntAt(a.pos[0], a.pos[2]) && !lostAt(a.pos)).map(a => ({ ...a, pos: toRender(...a.pos), badge:streetBadge(a.person), uniform: !!(a.person.job && pop.jobById.get(a.person.job)?.security), crew: pop.gangOf?.(a.person.id)?.colour || null })).concat(riders, walkers.map(w => ({ ...w, person:w.person || (w.age>=18 ? {id:w.id,age:w.age} : null), pos: toRender(...w.pos) })), (mayhem ? mayhem.crowd() : []).map(w => ({ ...w, pos: toRender(...w.pos) })))), paused ? 0 : dt, camera.position, scoped() ? camera : null);
     if (!flight && !ride && !paused && ctrl.mode === 'walk' && avatar.rig) crowd.cast.avoidPlayer(avatar);
     if (!paused && !dying && !flight && !ride && scrap?.pending && t - scrap.swing >= 0.17 && t - scrap.swing <= 0.75) {
       const landed = scrap.touch ? scrap.touch(avatar.object) : t - scrap.swing >= 0.42;
@@ -5021,7 +5021,7 @@ async function start(fresh) {
       if ((!infantry.assault || infantry.assault.campaign) && infantry.F && (!battle || battle.over) && !groundRun?.endAt) { const R = battleRec(infantry.F); if (R && clock.now() >= R.battle.t && R.battle.n !== battleN) { battleStart(infantry.F); if (near) ui.toast(`<b>They're coming again.</b> A new battle for the ${esc(infantry.F.b.name)} line.`, 'bad', 8000); } }      // (the lull's over: the next battle for the same ground begins)
       pumpGround();
       if (infantryView.group.visible !== near) { infantryView.group.visible = near; if (infantryView.line) infantryView.line.visible = near; if (armorView.group) armorView.group.visible = near; }
-      if (near) { if (infantryView.line) infantryView.line.visible = true; infantryView.update(infantry, dt, t, {pos:ctrl.pos, yaw:cam.yaw, scoped:scoped(), motion:fieldMotion, alpha:combatClock.alpha}); armorView.hide = tankV && (inside || scoped()) ? tankV.id : null; armorView.update(armor, dt, ctrl.pos); }
+      if (near) { if (infantryView.line) infantryView.line.visible = true; infantryView.update(infantry, dt, t, {pos:ctrl.pos, yaw:cam.yaw, scoped:scoped(), camera, tank:!!tankV, motion:fieldMotion, alpha:combatClock.alpha}); armorView.hide = tankV && (inside || scoped()) ? tankV.id : null; armorView.update(armor, dt, ctrl.pos); }
       if (tankV && (tankV.dead || !infantry.F)) { const V = tankV; leaveTank(); if (V.dead) { hurtPlayer(35, 'your tank brewing up'); chud.log(`Your ${V.T.name} is knocked out: you bail out`, 'bad'); } }
       if (infantry.F && near || armor.rounds.length || armor.events.length) armorFx(dt);
       if (infantry.F && Math.random() < dt * 14) for (const P of infantry.props) if (P.kind === 'fire' && Math.hypot(P.pos[0] - ctrl.pos[0], P.pos[2] - ctrl.pos[2]) < 900) { fx.flame(P.pos, P.size); if (Math.random() < 0.5) fx.smoke([P.pos[0], P.pos[1] + P.size, P.pos[2]], P.size * 3, [2, 1], 0.05, 0.45); }

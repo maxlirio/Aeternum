@@ -8,7 +8,7 @@ import { armParts, advParts } from './weapons.js';
 import { townSurface } from './materials.js';
 import { ARMS_BY_MODEL } from '../gen/weapons.js';
 import { recoilMotion } from '../game/weapon-feel.js';
-import {soldierMotion} from '../player/soldier-motion.js';
+import {fallRate,soldierFall,soldierMotion} from '../player/soldier-motion.js';
 import {FieldSection} from './field-section.js';
 
 const MAX = 64, SIDES = { ours: { suit: 0x4a5236, pad: 0x2a2c22, hair: 0x3a4030, accent: 0x9aa070 }, theirs: { suit: 0x5e4436, pad: 0x2e2420, hair: 0x4a3a30, accent: 0xb06a40 } };
@@ -148,11 +148,14 @@ export class InfantryView {
   update(I, dt, t, eye) {
     if (!I.F) { this.group.visible = false; if (this.line) this.line.visible = false; return; } this.group.visible = true;
     if (this.builtFor !== I.F) { this.builtFor = I.F; this.build(I); { const a = issuedBy(I.F.a?.name), b0 = issuedBy(I.F.b?.name), b = b0 === a ? ISSUED[(ISSUED.indexOf(a) + 3) % ISSUED.length] : b0; this.issue('ours', a); this.issue('theirs', b); } } this.line.visible = true; this.works(I); this.packBags(eye?.pos || I.obj[1].pos);
-    if(this.mode!==I.assault){
+    const mode=I.assault || I.F;
+    if(this.mode!==mode){
       this.field?.dispose();
-      this.mode=I.assault;
-      this.field=I.assault?new FieldSection(this,I,eye):null;
+      this.mode=mode;
+      this.field=null;
     }
+    // A regular front has issued rifles but no assault loadout.
+    if(!this.field && (I.assault || eye?.scoped))this.field=new FieldSection(this,I,eye);
     const drawn=I.inbound?.length ? I.men.concat(I.inbound) : I.men;
     this.field?.update(I,dt,eye,drawn);
     const rig = this.rig;
@@ -260,9 +263,10 @@ export function soldierPose(rig, M, dt, now = 0, modelId = null, position = M.po
     rig.torso.rotation.y += motion.look * .17;
   }
   if (lib) {
-    if (M.hp <= 0) { const k = M.fall != null ? Math.cos(M.fall - M.facing) : -1, id = M.diedBy === 'blast' || motion.fall < .2 ? 'dying' : k > 0 ? 'death_back' : 'death_front';
-      if (M.diedBy === 'blast' && take('death_blast', M.dead * 1.1)) { if (rig.gunSock) rig.gunSock.visible = false; rig.fallTilt = 0; return true; }      // (thrown by a shell or a grenade)      // (the round going his way: shot from behind)
-      if (take(id, M.dead * (id === 'dying' ? 1.3 : 1))) { if (rig.gunSock) rig.gunSock.visible = false; rig.fallTilt = 0; return true; } }
+    if (M.hp <= 0) {
+      const id = soldierFall(M, motion.fall);
+      if (take(id, M.dead * fallRate(id))) { if (rig.gunSock) rig.gunSock.visible = false; rig.fallTilt = 0; return true; }
+    }
     else if (M.climb) { applyPose(rig, { mode: 'climb', phase: now * 5.5 + motion.step * Math.PI * 2, blend: 1, k: 1, lean: 0 }); rig.fallTilt = 0; if (rig.gunSock) rig.gunSock.visible = false; return true; }      // (on a ladder: hand over hand, the rifle slung)
     else {
       rig.fallTilt = 0; let placed = false, hands = false;

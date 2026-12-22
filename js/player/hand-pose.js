@@ -11,6 +11,18 @@ const thumbs = {
   fist: [[18, 58, 80], [-36, 52, 76], [-93, 31, 24]],
   cup: [[21, -38, 90], [-14, 3, 99], [-24, 49, 84]],
   carton: [[18, -51, 84], [-9, -3, 99], [-21, 12, 97]],
+  reachRail: [[33, 9, 94], [14, 12, 98], [2, 16, 99]],
+  catchRail: [[21, 1, 98], [5, 12, 99], [-9, 26, 96]],
+  cradle: [[35, 63, 70], [-3, 64, 77], [-21, 61, 76]],
+  cradleWide: [[26, 46, 85], [-18, 54, 82], [-31, 52, 79]],
+};
+// Cumulative flexion in each finger's own plane, from index to little
+// finger. The index passes under the rail, the outer fingers cup its side.
+const railCurl = {
+  reachRail: [[9, 34, 46], [12, 37, 50], [15, 39, 52], [18, 42, 56]],
+  catchRail: [[39, 82, 119], [41, 84, 118], [29, 63, 94], [10, 36, 58]],
+  cradle: [[1, 45, 85], [23, 72, 111], [52, 82, 111], [56, 83, 108]],
+  cradleWide: [[0, 43, 78], [25, 68, 100], [49, 76, 103], [51, 73, 98]],
 };
 // Cumulative flexion from the palm, increasing gently toward the little
 // finger. Uncurl the last link too when a fist opens.
@@ -47,13 +59,13 @@ export function handPose(wrist) {
   const poses = new Map();
   function shape(name) {
     if (poses.has(name)) return poses.get(name);
-    const [base, middle, tip, stagger] = curl[name];
+    const [base, middle, tip, stagger] = curl[name] || curl.rest;
     const result = digits.map((chain, d) => {
       const parent = parents[d].clone();
       return chain.map((bone, j) => {
         const q = rest[d][j].clone();
         const link = chain[Math.min(j + 1, 2)].position.clone().normalize().applyQuaternion(q);
-        const bend = MathUtils.degToRad([base, middle, tip][j] + stagger * d);
+        const bend = MathUtils.degToRad(railCurl[name]?.[d]?.[j] ?? ([base, middle, tip][j] + stagger * d));
         const spread = name === 'speak' ? .055 : .018;
         const [x, y, z] = d === 4 ? thumbs[name === 'tap' ? 'keys' : name][j]
           : [(1.1 - d) * spread, Math.cos(bend), Math.sin(bend)];

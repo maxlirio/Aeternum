@@ -7,7 +7,7 @@ import { handPose, fitThumbs, softenGrip } from './hand-pose.js';
 // (player/limbik.js) and the hands from what they're holding (player/grasp.js, player/handhold.js).
 import { muzzlePlume, flashAt } from '../render/muzzle.js';
 import { recoilMotion } from '../game/weapon-feel.js';
-import {soldierMotion} from './soldier-motion.js';
+import {fallRate, soldierMotion} from './soldier-motion.js';
 import { haftPose } from './haft-pose.js';
 import { bladePose, dropBlade, fitKnifeWrist } from './blade-pose.js';
 import { elbowGuards } from './elbow-guard.js';
@@ -61,7 +61,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
   const [g] = await Promise.all([pack || (url===soldierURL ? soldierCopy() : new GLTFLoader().register(suitImages).loadAsync(url)), loadMixamo().catch(e => console.warn('recorded clips', e)), gripsReady()]), root = g.scene, by = {};
   if (look || root.getObjectByName('Helm')) try { await wear(root, look || {}); } catch (e) { console.warn('outfit', e); }
   else root.traverse(fitThumbs);
-  for (const id of ['sprint', 'rifle_walk', 'rifle_run', 'rifle_strafe_l', 'rifle_strafe_r', 'rifle_back', 'strafe_l', 'strafe_r', 'rifle_aim', 'rifle_fire', 'rifle_draw', 'bayonet', 'slash', 'hook', 'grenade', 'hit_a', 'hit_b', 'punched', 'land_hard', 'jump_down', 'get_up', 'dazed', 'death_front', 'death_back', 'dying', 'prone_fire', 'fight_a', 'fight_b', 'nade_stand', 'nade_crouch', 'jump_run', 'jump_up', 'fall']) { const c = clipFor(id); if (c && !g.animations.some(a => a.name === id)) g.animations.push(c); }      // (the recorded takes: player/mixamo.js)
+  for (const id of ['sprint', 'rifle_walk', 'rifle_run', 'rifle_strafe_l', 'rifle_strafe_r', 'rifle_back', 'strafe_l', 'strafe_r', 'rifle_aim', 'rifle_fire', 'rifle_draw', 'bayonet', 'slash', 'hook', 'grenade', 'hit_a', 'hit_b', 'punched', 'land_hard', 'jump_down', 'get_up', 'dazed', 'death_front', 'death_back', 'death_blast', 'dying', 'prone_fire', 'fight_a', 'fight_b', 'nade_stand', 'nade_crouch', 'jump_run', 'jump_up', 'fall']) { const c = clipFor(id); if (c && !g.animations.some(a => a.name === id)) g.animations.push(c); }      // (the recorded takes: player/mixamo.js)
   root.traverse(o => { if (o.name && !by[o.name]) by[o.name] = o; if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false; } });
   root.traverse(o => { if (o.isBone) o.userData.q0 = o.quaternion.clone(); });
   // the recorded takes joined to their stances (the character project's holder builds them from the pack's clips: a one-handed weapon's library cuts
@@ -71,7 +71,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
   if (!pack && url===soldierURL && !g.prepared) (await soldierRig()).preparedClips = g.animations.slice();
   if(pack?.field) {
     pack.field.clips??=g.animations.slice();
-    g.animations=g.animations.filter(c=>/^(idle|walk|jog|sprint|strafe_l|strafe_r|rifle_back|hit_a|hit_b|death_front|death_back)$/.test(c.name)
+    g.animations=g.animations.filter(c=>/^(idle|walk|jog|sprint|strafe_l|strafe_r|rifle_back|hit_a|hit_b|prone_fire|death_front|death_back|death_blast|dying)$/.test(c.name)
       || (pack.ranged?/^(rifle_|pistol_)/:/^(sword_|knife_|mx_stable|kv_|cut_|slash)/).test(c.name));
   }
   const skinned = []; root.traverse(o => { if (o.isSkinnedMesh) skinned.push(o); });
@@ -183,8 +183,8 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     const aim = rifleTakes.find(t => t.key === 'aim').action;
     if (aim) aim.time = motion.rest * aim.getClip().duration;
   }
-  function rifleMotion(dt,speed,pose){
-    const on=long&&!pose&&!prone;
+  function rifleMotion(dt,speed,pose,fallen){
+    const on=long&&!pose&&!prone&&!fallen;
     const stride=THREE.MathUtils.smoothstep(speed,1.5,4.2);
     // Sample the gait already playing on the legs. A separate distance
     // clock lets the support arm drift half a stride away from the foot.
@@ -365,7 +365,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     const hp = h.getWorldPosition(new THREE.Vector3()), hq = h.getWorldQuaternion(new THREE.Quaternion()).invert(), loc = b => b.getWorldPosition(new THREE.Vector3()).sub(hp).applyQuaternion(hq);
     const F = loc(m).normalize(), across = loc(i).sub(loc(pk)).normalize(), N = new THREE.Vector3().crossVectors(across, F).multiplyScalar(s === 'l' ? 1 : -1); N.addScaledVector(F, -N.dot(F)).normalize();
     handAxes[s] = { frame: new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(F, N, new THREE.Vector3().crossVectors(F, N))), palm: loc(m).multiplyScalar(0.55).addScaledVector(N, 0.025) }; } }
-  const fitGun=firearmPose(by,root,motion);
+  const fitGun=firearmPose(by,root,motion,freeHands[1]);
   // Apply the small posture changes in the actor's facing frame. The mixer
   // snapshot above the additive layer keeps these rotations from accumulating.
   const basis = new THREE.Quaternion(), inverseBasis = basis.clone(), deltaQ = basis.clone(), localTurn = new THREE.Euler();
@@ -513,14 +513,22 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     // knocked over: up off the ground over `sec` seconds
     knockedDown(sec = 3) { const I = infoOf('get_up'); if (!I) return; play('get_up', { from: 1.6, to: 6.6, rate: Math.max(1, Math.min(3.2, 5 / sec)), still: true }); },
     // killed: the way the shot (or whatever it was) took you; held there
-    die(kind = 'dying', terrain = contactQ) {
+    die(kind = 'dying', terrain = contactQ, elapsed = 0) {
       hammerAge = Infinity;
       if (fitBlade && held.children[0]) {
         fallingBlade = dropBlade(root, held.children[0], terrain);
         fitBlade = fight = stored.r = stored.l = null;
       }
       for (const T of takes) T.out = true;
-      play(kind, { hold: true, rate: kind === 'dying' ? 1.4 : 1 });
+      const fall = play(kind, { hold: true, rate: fallRate(kind) });
+      // A replacement model may first appear partway through the fall or
+      // after it ended. Seek both the clip and its blend out of standing.
+      if (fall && elapsed > 0) {
+        fall.t = Math.min(fall.to - 1e-3, elapsed * fall.rate);
+        fall.k = Math.min(1, elapsed * 4);
+        if (fallingBlade?.(elapsed)) fallingBlade = null;
+      }
+      return fall ? fall.to / fall.rate : 0;
     },
     revive() { for (const T of takes) T.out = true; },
     // a grenade lobbed; a round taken in the chest (a jolt, not the whole clip: you keep fighting)
@@ -581,7 +589,10 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       else for (const T of takes) if (T.id === 'prone_fire') T.out = true;
       stepTakes(dt);
       { const f = fullK(); if (f > 0) for (const G of gaits) G.a.weight *= 1 - f; for (const A of Object.values(dirGaits)) if (A) A.weight *= 1 - f; for (const A of [act.rifle_aim, act.rifle_fire, aimIdle]) if (A) A.weight *= 1 - f; }
-      rifleMotion(dt,speed,pose);
+      // A newly visible casualty must not retain a damped walk/aim layer
+      // or solve both arms onto a gun after the fall has taken over.
+      const fallen = takes.some(t => t.hold && !t.out && t.k >= 1 && /^(death_|dying)/.test(t.id));
+      rifleMotion(dt,speed,pose,fallen);
       // Use the level take for the stance. The high and low takes already
       // bend the entire torso and would apply the aim pitch a second time.
       if (pistolAim) pistolAim.weight = ranged && !long && !pose ? gunUp * 5 * (1-fullK()) : 0;
@@ -727,7 +738,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       if (fallingBlade?.(dt)) fallingBlade = null;
       if (fitBlade && !pose && !climb) fitBlade(takes, speed);
       else if (fight?.kind === 'knife' && !pose && !climb) fitKnifeWrist(by);
-      if (fitted) fitGun(held.children[0], stored, ARMS[heldId], dt, speed, prone ? 1 : gunUp, gunPitch, kick, riflePhase, shotAge, sightFit, presentation);
+      if (fitted && !fallen) fitGun(held.children[0], stored, ARMS[heldId], dt, speed, prone ? 1 : gunUp, gunPitch, kick, riflePhase, shotAge, sightFit, presentation);
       mounts?.update(dt);
       if (!pose && !climb) fitGuards();
       if (plume) flashAt(plume, held.children[0], shotAge, ARMS[heldId], 1+.17*Math.sin(shotIndex*8.4));

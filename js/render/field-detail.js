@@ -1,31 +1,48 @@
-// The simulation owns every soldier. Only the closest and most visible
-// soldiers need the full skinned body and individual weapon solver.
-export function fieldDetail(men, eye, slots) {
-  const selected = new Map();
-  const candidates = [];
+// Keep nearby interactions intact and spend the remaining slots on the
+// people actually under the sight, including bodies on the ground.
+export function fieldDetail(men, eye, slots, scopeScore, issued) {
+  const selected = new Map(), targets = [], nearby = [];
   const sin = Math.sin(eye.yaw), cos = Math.cos(eye.yaw);
   for (const m of men) {
-    if (!m.weapon) continue;
+    if (!m.weapon && !issued?.[m.side]) continue;
     const x = m.pos[0]-eye.pos[0], y = m.pos[1]-eye.pos[1], z = m.pos[2]-eye.pos[2];
     const distance = Math.hypot(x,y,z);
     const along = x*sin+z*cos;
-    const zoom = eye.scoped && along > 0 && Math.abs(x*cos-z*sin) < .12*along+1 && distance < 155;
     const slot = slots.get(m.id);
-    // Never evict a nearby body during a takedown or a fall.
     if (distance < 7 || (slot && distance < 12 && (m.pending || (!m.hp && m.dead < 2)))) {
       selected.set(m.id, distance);
       continue;
     }
-    if (!zoom && (distance > (slot ? 36 : 29) || (along < -5 && distance > 11))) continue;
-    const score = distance*(zoom ? .06 : 1) - (slot ? 4 : 0) + (!m.hp && m.dead>2 ? 5 : 0);
-    candidates.push({ id:m.id, score, distance:zoom ? 0 : distance });
+    if (eye.scoped) {
+      // Camera-less previews supply only a heading.
+      const offset = scopeScore ? scopeScore(m, !!slot)
+        : along > 0 ? Math.abs(x*cos-z*sin) / (.12*along+1) : Infinity;
+      if (offset <= 1) {
+        targets.push({ id:m.id, score:offset - (slot ? .06 : 0), distance });
+        continue;
+      }
+    }
+    if (distance > (slot ? 36 : 29) || (along < -5 && distance > 11)) continue;
+    const score = distance - (slot ? 4 : 0) + (!m.hp && m.dead>2 ? 5 : 0);
+    nearby.push({ id:m.id, score, distance });
   }
-  candidates.sort((a,b)=>a.score-b.score);
-  for (const c of candidates) {
-    if (selected.size >= 7) break;
-    selected.set(c.id,c.distance);
+  // Load the reticle first. Even a crowd of nearby allies must leave
+  // space for the target. Allow three extra models inside a busy sight.
+  // Full pose cadence is reserved for the three nearest the crosshair.
+  const wanted = new Map();
+  targets.sort((a,b)=>a.score-b.score || a.distance-b.distance);
+  const capacity = Math.max(3, 10-selected.size);
+  for (const t of targets) {
+    if (wanted.size >= capacity) break;
+    wanted.set(t.id, wanted.size < 3 ? 0 : Math.min(t.distance, 15));
   }
-  return selected;
+  for (const [id, distance] of selected) wanted.set(id, distance);
+  nearby.sort((a,b)=>a.score-b.score);
+  for (const c of nearby) {
+    if (wanted.size >= 7) break;
+    wanted.set(c.id,c.distance);
+  }
+  return wanted;
 }
 
 // Several pieces of a suit often bind to exactly the same list of bones.
