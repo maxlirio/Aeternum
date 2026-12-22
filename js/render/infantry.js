@@ -8,7 +8,9 @@ import { armParts, advParts } from './weapons.js';
 import { townSurface } from './materials.js';
 import { ARMS_BY_MODEL } from '../gen/weapons.js';
 import { recoilMotion } from '../game/weapon-feel.js';
-import {fallRate,soldierFall,soldierMotion} from '../player/soldier-motion.js';
+import {soldierLanding} from '../sim/landing.js';
+import {poseCrowdFall} from '../player/fall-pose.js';
+import {soldierMotion} from '../player/soldier-motion.js';
 import {FieldSection} from './field-section.js';
 
 const MAX = 64, SIDES = { ours: { suit: 0x4a5236, pad: 0x2a2c22, hair: 0x3a4030, accent: 0x9aa070 }, theirs: { suit: 0x5e4436, pad: 0x2e2420, hair: 0x4a3a30, accent: 0xb06a40 } };
@@ -264,8 +266,14 @@ export function soldierPose(rig, M, dt, now = 0, modelId = null, position = M.po
   }
   if (lib) {
     if (M.hp <= 0) {
-      const id = soldierFall(M, motion.fall);
-      if (take(id, M.dead * fallRate(id))) { if (rig.gunSock) rig.gunSock.visible = false; rig.fallTilt = 0; return true; }
+      const plan = M.landing ?? (mv.landing ??= soldierLanding(M));
+      const time = M.dead * plan.rate;
+      if (take(plan.clip, time)) {
+        poseCrowdFall(rig, plan, time);
+        if (rig.gunSock) rig.gunSock.visible = false;
+        rig.fallTilt = 0;
+        return true;
+      }
     }
     else if (M.climb) { applyPose(rig, { mode: 'climb', phase: now * 5.5 + motion.step * Math.PI * 2, blend: 1, k: 1, lean: 0 }); rig.fallTilt = 0; if (rig.gunSock) rig.gunSock.visible = false; return true; }      // (on a ladder: hand over hand, the rifle slung)
     else {

@@ -5,6 +5,7 @@ import { rideBike } from '../player/bike.js';
 // the whole crowd). Swap this module to change how people look; nothing else changes.
 import * as THREE from 'three';
 import { buildRig, applyPose } from '../player/avatar.js';
+import { poseCrowdFall } from '../player/fall-pose.js';
 import { poseCrowd } from '../player/mixamo.js';
 import { Rng } from '../core/prng.js';
 import { seedFromString } from '../core/hash.js';
@@ -79,6 +80,7 @@ export class CrowdView {
       this.bun.scale.setScalar(woman && !a.uniform ? 1 : 0);
       // a recorded take (player/mixamo.js): a fall, getting up, a blow, a fight; laid over the standing pose
       const acted = a.clip && (applyPose(rig, { mode: 'stand', phase: ph, blend: 0, k: 0 }), poseCrowd(rig, a.clip.id, a.clip.t, a.clip.w ?? 1));
+      if (acted && a.clip.landing) poseCrowdFall(rig, a.clip.landing, a.clip.t);
       if (!acted) applyPose(rig, { mode: a.moving ? 'walk' : a.pose === 'lie' ? 'lie' : a.pose === 'sit' ? 'sit' : 'stand', phase: ph, blend: a.moving ? 1 : 0, k: 0 });
       if (!acted && a.pose !== 'lie') {
         const wave = this.time * L.pace + L.phase;

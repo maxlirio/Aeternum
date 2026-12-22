@@ -52,6 +52,7 @@ import { BoardingView } from './render/boarding.js';
 import { hulkPush, hulkDecks, restPose, bedsOf } from './gen/hulk.js';
 import { gangsOf } from './gen/gangs.js';
 import { FrontBattle, frontsOf, RANKS } from './sim/front.js';
+import { landing } from './sim/landing.js';
 import { Infantry } from './sim/infantry.js';
 import { warmFieldKits } from './render/field-section.js';
 import { FieldMotion } from './render/field-detail.js';
@@ -2284,7 +2285,7 @@ async function start(fresh) {
     if (protectedPlayer()) return; dying = true; paused = true; keys.clear(); document.exitPointerLock?.();
     // how you go down (the recorded takes): shot from in front, from behind, or anything else (a blast, a crash)
     { let kind = 'dying'; if (from && !/blast|explosion|grenade|shell|crash|fall|landing|fire/i.test(by || '')) { const a = Math.atan2(from[0] - ctrl.pos[0], from[2] - ctrl.pos[2]) - ctrl.facing; kind = Math.cos(a) > 0 ? 'death_front' : 'death_back'; }
-      proned = false; crouched = false; avatar.die?.(kind); }
+      proned = false; crouched = false; avatar.die?.(kind, undefined, 0, landing(player.id + '/' + clock.now(), kind)); }
     const t = clock.now(), P = player, here = currentTown?.s || s, rec = recordOf(store.meta, store.savedPlayer.name); rec.falls = (rec.falls || 0) + 1;
     store.log({ t, type: 'player_fell', name: P.name, character: P.id, cause: by || 'wounds', settlementName: here.name });
     sound.hurt?.(false); fx.shake = 1; avatar.object.visible = true;
@@ -4761,7 +4762,12 @@ async function start(fresh) {
       r.life = 0; hurtPlayer(10, 'raider fire'); scare(ctrl.pos, t); break;
     }
     for (let i = bodies.length - 1; i >= 0; i--) if (bodies[i].until < t) bodies.splice(i, 1);
-    agents = agents.filter(a => !bodies.some(b => b.id === a.id) && !mayhem?.holds(a.id)).concat(bodies.map(b => ({ id: b.id, person: b.person, age: b.person.age, pos: b.pos.slice(), facing: b.facing, pose: 'lie', moving: false, activity: 'dead', clip: { id: DEATHS[hashStr(1, String(b.id)) % 3], t: t - (b.fellAt ??= t) } })));
+    agents = agents.filter(a => !bodies.some(b => b.id === a.id) && !mayhem?.holds(a.id)).concat(bodies.map(b => {
+      const plan = b.landing ??= landing(b.id, DEATHS[hashStr(1, String(b.id)) % DEATHS.length]);
+      return { id: b.id, person: b.person, age: b.person.age, pos: b.pos.slice(), facing: b.facing,
+        pose: 'lie', moving: false, activity: 'dead',
+        clip: { id: plan.clip, t: (t - (b.fellAt ??= t)) * plan.rate, landing: plan } };
+    }));
     trails.update(dt);
     tracer.material.opacity = Math.max(0, tracer.material.opacity - dt * 9); flash.intensity = Math.max(0, flash.intensity - dt * 400);
     if (pursuit) {

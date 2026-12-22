@@ -10,6 +10,7 @@ try {
   const result = await page.evaluate(async () => {
     const T = await import('three');
     const { loadAdventurer } = await import('/js/player/adventurer.js');
+    const { landing } = await import('/js/sim/landing.js');
     const { StreetCast } = await import('/js/render/street-cast.js');
     const actor = await loadAdventurer('./assets/soldier.glb');
     const cast = new StreetCast(new T.Group());
@@ -25,12 +26,13 @@ try {
     update(subjects);
     const originals = subjects.map(a => cast.assigned.get(a.id).actor);
     const clips = ['death_front','death_back','dying','dazed'];
+    const plans = subjects.map((a,i) => i === 3 ? undefined : landing(a.id, clips[i]));
     let lowDetail = 0, changed = 0;
     for (const t of [0, .1, .5, 1, 2, 3, 4, 5, 6, 10]) {
       subjects.forEach((agent, i) => {
         agent.activity = i === 3 ? 'hurt, on the ground' : 'dead';
         agent.pose = 'lie';
-        agent.clip = {id: clips[i], t};
+        agent.clip = {id: clips[i], t, landing: plans[i]};
       });
       lowDetail += update(residents).length;
       changed += subjects.filter((a,i) => cast.assigned.get(a.id)?.actor !== originals[i] || !originals[i].visible).length;

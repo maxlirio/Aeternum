@@ -7,7 +7,9 @@ import { handPose, fitThumbs, softenGrip } from './hand-pose.js';
 // (player/limbik.js) and the hands from what they're holding (player/grasp.js, player/handhold.js).
 import { muzzlePlume, flashAt } from '../render/muzzle.js';
 import { recoilMotion } from '../game/weapon-feel.js';
-import {fallRate, soldierMotion} from './soldier-motion.js';
+import { landing } from '../sim/landing.js';
+import { poseFall } from './fall-pose.js';
+import { soldierMotion } from './soldier-motion.js';
 import { startStroke, driveStroke } from './point-work.js';
 import { haftPose } from './haft-pose.js';
 import { bladePose, dropBlade, fitKnifeWrist } from './blade-pose.js';
@@ -546,14 +548,18 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     // knocked over: up off the ground over `sec` seconds
     knockedDown(sec = 3) { const I = infoOf('get_up'); if (!I) return; play('get_up', { from: 1.6, to: 6.6, rate: Math.max(1, Math.min(3.2, 5 / sec)), still: true }); },
     // killed: the way the shot (or whatever it was) took you; held there
-    die(kind = 'dying', terrain = contactQ, elapsed = 0) {
+    die(kind = 'dying', terrain = contactQ, elapsed = 0, plan = landing(soldierId ?? 'player', kind)) {
       hammerAge = Infinity;
       if ((fitBlade || fitPole) && held.children[0]) {
         fallingBlade = dropBlade(root, held.children[0], terrain);
         fitBlade = fitPole = fight = stored.r = stored.l = null;
       }
       for (const T of takes) T.out = true;
-      const fall = play(kind, { hold: true, rate: fallRate(kind) });
+      const fall = play(kind, { hold: true, rate: plan.rate });
+      if (fall) {
+        fall.landing = plan;
+        fall.terrain = terrain;
+      }
       // A replacement model may first appear partway through the fall or
       // after it ended. Seek both the clip and its blend out of standing.
       if (fall && elapsed > 0) {
@@ -625,7 +631,8 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       { const f = fullK(); if (f > 0) for (const G of gaits) G.a.weight *= 1 - f; for (const A of Object.values(dirGaits)) if (A) A.weight *= 1 - f; for (const A of [act.rifle_aim, act.rifle_fire, aimIdle]) if (A) A.weight *= 1 - f; }
       // A newly visible casualty must not retain a damped walk/aim layer
       // or solve both arms onto a gun after the fall has taken over.
-      const fallen = takes.some(t => t.hold && !t.out && t.k >= 1 && /^(death_|dying)/.test(t.id));
+      const fall = takes.find(t => t.landing && !t.out);
+      const fallen = !!fall && fall.k >= 1;
       rifleMotion(dt,speed,pose,fallen);
       // Use the level take for the stance. The high and low takes already
       // bend the entire torso and would apply the aim pitch a second time.
@@ -761,6 +768,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       if (airT > (jumping ? 0.04 : 0.3) && !takes.some(T => AIR.test(T.id) && !T.out)) play(clip('fall') ? 'fall' : 'jump_down', clip('fall') ? { loop: true, hold: true, still: true, flat: true } : { from: 1.4, to: 1.75, rate: 0.8, hold: true, still: true, flat: true });
       if ((grounded || climb || pose) && airT === 0 && !jumping) for (const T of takes) if (AIR.test(T.id) && T.hold) T.out = true;
       if (jumping && airT > 0.1) jumping = 1; else if (jumping === 1 && airT === 0) jumping = false;      // (a jump that never got a landing call: over once you're down)
+      if (fall) poseFall(by, fall.landing, fall.t, fall.k, fall.terrain, root.position.y);
       // a take with the whole body (a death, a fall, a flinch, getting up) or lying stunned: the clip guides, the ground and the walls stop it
       if (contactQ && !climb && pose !== 'sit' && pose !== 'swim' && (fullK() > 0.02 || pose === 'lie')) { root.updateMatrixWorld(true); contact.apply(contactQ, dt, root.getWorldPosition(_v).y); }
       else contact.reset();

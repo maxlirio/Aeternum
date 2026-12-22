@@ -7,15 +7,6 @@ function smooth(t) {
   return u * u * (3 - 2 * u);
 }
 
-// Both battlefield rigs sample the same clip at the same simulation age.
-export function soldierFall(m, variation = soldierMotion(m.id).fall) {
-  if (m.diedBy === 'blast') return 'death_blast';
-  if (variation < .2) return 'dying';
-  return Math.cos(m.fall - m.facing) > 0 ? 'death_back' : 'death_front';
-}
-
-export const fallRate = id => id === 'dying' ? 1.4 : id === 'death_blast' ? 1.1 : 1;
-
 // One profile per person. Neither the render order nor the gameplay RNG
 // determines which foot leads, how they carry the weapon or where they look.
 export function soldierMotion(id) {
@@ -30,7 +21,7 @@ export function soldierMotion(id) {
   return {
     step: rand(12), rest: rand(13), tempo: 1 + .074 * bias(14),
     recoil: 1 + brace * .085, recovery: 1 + brace * .11,
-    hitRate: 1 + .095 * bias(15), fall: rand(16),
+    hitRate: 1 + .095 * bias(15),
     hipShift: .045 * bias(19), kneeSpread: .25 + .11 * bias(20), crouchLean: .32 + .055 * bias(21),
     bend(k) { return k + bend * k * (1 - k); },
     breath: 0, lean: 0, roll: 0, look: 0, nod: 0, low: 0,

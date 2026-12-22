@@ -30,6 +30,7 @@
 //    role, one man to a role); he says he's going, and yours call which side.
 //  · where you go, the men by you go: get forward of them and they come up with you.
 // No three.js: render/infantry.js draws it.
+import { soldierLanding } from './landing.js';
 import { TownNav } from './townnav.js';
 const GUN_HP = 260, GUN_RANGE = 170;
 const R_OBJ = 16, CAP_T = 12, PER_SIDE = 16, RANGE = 130, SPAN = 220, LINE = 60, RALLY = 150, SQUAD = 4, NADE_R = 6;
@@ -472,7 +473,10 @@ export class Infantry {
     if (dir && M.hp > 0 && !M.post && !M.walk && !M.gun) { const l = Math.hypot(dir[0], dir[1]) || 1, k = how === 'hammer' ? .105 : Math.min(0.45, 0.1 + dmg / 300); let x = M.pos[0] + dir[0] / l * k, z = M.pos[2] + dir[1] / l * k; const q = this.push(x, z, this.ground(x, z), 1.7, 0.3); if (q) [x, z] = q; if (this.resolve) [x, z] = this.resolve(x, z, this.ground(x, z)); M.pos = [x, this.ground(x, z), z]; }
     if (dir) M.fall = Math.atan2(dir[0], dir[1]);
     if (M.hp <= 0) {
-      M.hp = 0; M.moving = false; M.dead = 0; if (M.climb) { M.climb = false; M.pos[1] = this.ground(M.pos[0], M.pos[2]); } if (M.gun) { if (M.gun.gun.crew === M) M.gun.gun.crew = null; M.gun = null; } if (how === 'blast') { M.diedBy = 'blast'; if (dir) M.facing = Math.atan2(-dir[0], -dir[1]); } if (M.goal?.C?.by === M.id) M.goal.C.by = null; this.events.push({ type: 'down', M, by });
+      M.hp = 0; M.dead = 0; if (M.climb) { M.climb = false; M.pos[1] = this.ground(M.pos[0], M.pos[2]); } if (M.gun) { if (M.gun.gun.crew === M) M.gun.gun.crew = null; M.gun = null; } if (how === 'blast') { M.diedBy = 'blast'; if (dir) M.facing = Math.atan2(-dir[0], -dir[1]); } if (M.goal?.C?.by === M.id) M.goal.C.by = null;
+      M.landing = soldierLanding(M, this.men);
+      M.moving = false;
+      this.events.push({ type: 'down', M, by });
       if (this.you?.alive) { const d = this.near(M.pos, this.you.pos); if (d < 25) this.int += 0.2 * (1 - d / 25); }
       const mate = this.men.find(N => N !== M && N.hp > 0 && N.side === M.side && this.near(N.pos, M.pos) < 18); if (mate) this.bark(mate, 'mandown');
       for (const N of this.men) if (N !== M && N.hp > 0 && N.side === M.side && this.near(N.pos, M.pos) < 22) N.shock += by === 'player' ? 1.5 : 1;      // (those who saw it: enough of that and they've had enough)

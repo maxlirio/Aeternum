@@ -12,6 +12,7 @@ import { residentFace } from './resident-face.js';
 import {genderOf,wardrobe,women,men} from '../gen/resident-style.js';
 import {cutFor} from '../gen/orbit.js';
 import {tailor} from './resident-wardrobe.js';
+import { poseFall } from '../player/fall-pose.js';
 import { adventurerContact } from '../player/contact.js';
 import { solveLimb } from '../player/limbik.js';
 
@@ -184,6 +185,7 @@ function makeCitizen(group,outfit,clips,gender,actor,spawn) {
     const age = agent.clip?.id === 'punched' ? Math.max(0, (agent.clip.t - 0.9) / 1.4) : 0;
     if (!frame?.boxing) recoil(spine, head, frame?.response || (age / 0.07) * Math.exp(1 - age / 0.07));
     if (down) {
+      if (dead && agent.clip.landing) poseFall(bones, agent.clip.landing, agent.clip.t, weight, terrain, agent.pos[1]);
       plant(0, agent.pos[1] + .043);
       if (terrain) {
         actor.updateMatrixWorld(true);

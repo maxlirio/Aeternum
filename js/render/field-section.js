@@ -10,7 +10,7 @@ import {loadAdventurer, soldierRig} from '../player/adventurer.js';
 import {ARMS} from '../gen/weapons.js';
 
 import {scopeOffset} from './scope-detail.js';
-import {soldierFall} from '../player/soldier-motion.js';
+import {soldierLanding} from '../sim/landing.js';
 import {fieldDetail, shareSkeletons} from './field-detail.js';
 
 // Cloned materials reference the same texture objects. Upload these during
@@ -192,7 +192,8 @@ export class FieldSection{
         if(!s.dead){
           s.dead=true;
           dt=Math.min(age,dt);
-          s.duration=a.die(soldierFall(m),this.contact,age-dt);
+          const plan=m.landing ?? soldierLanding(m);
+          s.duration=a.die(plan.clip,this.contact,age-dt,plan);
         }else dt=Math.max(0,age-s.age);
         s.age=age;
         s.settled=age>=Math.max(s.duration,1.5);
