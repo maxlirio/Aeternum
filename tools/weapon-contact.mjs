@@ -157,13 +157,16 @@ try {
         if (!gloves?.length) throw Error('Missing hand geometry');
         a.setContact({ walker: true, floor: () => 0, solid: () => false });
         const seen = new Set(), failures = [];
-        let frames = 0, supported = 0;
+        const rightSocket = root.getObjectByName('socket_hand_r');
+        const leftPalm = root.getObjectByName('middle_01_l');
+        let frames = 0, supported = 0, crossDraws = 0;
         for (const slot of ['sidearm', 'melee', 'primary']) {
           for (const { id } of itemsOf(slot)) {
             const key = ARMS[id].adv;
             if (slot === 'primary' && ARMS_BY_MODEL[key].family !== 'marksman') continue;
             if (seen.has(slot + key)) continue;
             seen.add(slot + key);
+            const crossKnife = slot === 'melee' && ARMS[id].form === 'blade';
             const kit = { primary: 'marksman', sidearm: 'pistol', melee: 'b_vibro_knife', [slot]: id };
             if (slot === 'melee' && id === 'pistol') kit.sidearm = 'b_vibro_knife';
             if (slot === 'sidearm' && id === 'b_vibro_knife') kit.melee = 'pistol';
@@ -173,6 +176,7 @@ try {
             for (const speed of [0, 4]) {
               for (const stage of ['idle', 'draw', 'stow']) {
                 const next = stage === 'draw' ? id : null;
+                let carried = 0;
                 if (stage !== 'idle') a.setHeld(next);
                 const ready = () => guns.every(g => g.userData.ready) && (!next || a.heldObject()?.userData.ready);
                 for (let j = 0; j < 500 && !ready(); j++) await new Promise(r => setTimeout(r, 10));
@@ -194,6 +198,21 @@ try {
                       }))) failures.push({ id, slot, stage, speed, i, part: part.name });
                     }
                   }
+                  // As soon as the knife leaves the leather, its handle must
+                  // stay in the right palm all the way to the fighting grip.
+                  if (crossKnife && stage !== 'idle') {
+                    const pivot = mounted.parent.children[0];
+                    const dock = pivot.localToWorld(new V(0, 0, -pivot.position.z));
+                    const knife = mounted.visible ? mounted : a.heldObject();
+                    const grip = knife.localToWorld(new V(...ARMS_BY_MODEL[key].grip));
+                    const left = leftPalm.getWorldPosition(new V()).distanceTo(grip);
+                    if (left < 0.1) failures.push({ id, stage, speed, i, left });
+                    if (dock.distanceTo(grip) > 0.002) {
+                      const gap = rightSocket.getWorldPosition(new V()).distanceTo(grip);
+                      if (gap > 0.009) failures.push({ id, stage, speed, i, rightGap: gap });
+                      carried++;
+                    }
+                  }
                   // During the switch from the grip to the muzzle at least
                   // one glove should remain within 4 mm of the real rifle.
                   if (slot === 'primary' && stage === 'stow' && i >= 6 && i <= 35) {
@@ -212,12 +231,17 @@ try {
                   if (stage !== 'idle' && a.weaponReady(next)) break;
                 }
                 if (!a.weaponReady(next)) throw Error('Stalled ' + stage + ' ' + id);
+                if (crossKnife && stage !== 'idle') {
+                  if (carried < 20) throw Error('Missing cross-draw frames ' + id);
+                  crossDraws++;
+                }
               }
             }
           }
         }
         if (!supported) throw Error('No rifle contacts checked');
-        return { suit, mode, mounts: seen.size, frames, supported, failures };
+        if (!crossDraws) throw Error('No left-side knives tested');
+        return { suit, mode, mounts: seen.size, frames, supported, crossDraws, failures };
       }
       if (!actorGroups.helmet || !actorGroups.torso || !actorGroups.legs || !actorGroups.lowerarm_r)
         throw Error('Missing body regions');

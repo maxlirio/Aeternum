@@ -10,6 +10,7 @@ import { marksmanDraw, barrelHold } from './marksman-draw.js';
 import { shoulderDraw, windUp } from './shoulder-draw.js';
 import { looseHand } from './holster-clearance.js';
 import { solveLimb } from './limbik.js';
+import { crossDraw, alignSheath } from './knife-draw.js';
 
 const P = (b) => b.getWorldPosition(new V());
 const R = (b) => b.getWorldQuaternion(new Q());
@@ -21,6 +22,9 @@ function mount(root, by, planet, id, index, sling, supportHand) {
     left = index === 2;
   const arm = ARMS[id],
     model = ARMS_BY_MODEL[arm.adv];
+  const cross = left && arm.form === 'blade';
+  // Hang the knife high on the left thigh, with the pommel in front of the hip.
+  const along = cross ? -0.053 : 0.055;
   const bone = back ? by.spine_03 : left ? by.thigh_l : by.thigh_r;
   const carrier = new Group(),
     gun = armObject(planet, id);
@@ -32,6 +36,7 @@ function mount(root, by, planet, id, index, sling, supportHand) {
   const grip = barrel?.seat ?? new V(...model.grip);
   const [mouth, , strapHeight] = carrierPattern(model, back);
   const roll = carrierRoll(arm, model, back);
+  if (cross) pivot.position.set(0, 0.058, strapHeight);
   carrier.name = 'mount_' + index;
   gun.name = 'carried_' + id;
   bone.add(carrier);
@@ -63,10 +68,10 @@ function mount(root, by, planet, id, index, sling, supportHand) {
   }
   function build() {
     const form = carrierForm(gun, model, roll, back);
-    const band = back ? null : fitThigh(root, bone, carrier, form, side);
+    const band = back ? null : fitThigh(root, bone, carrier, form, side, along);
     depth = back ? -carrier.position.z : band.depth;
     disposeHardware();
-    hardware = makeCarrier(form, back, side, depth, arm.form === 'blade', band?.h);
+    hardware = makeCarrier(form, back, side, depth, arm.form === 'blade', band?.h, pivot.position.y);
     if (hardware.strap) {
       const bounds = form.rings[0].h;
       clearance = {
@@ -100,6 +105,7 @@ function mount(root, by, planet, id, index, sling, supportHand) {
 
     const z = knee.position.clone().normalize();
     const x = P(by.thigh_l).sub(P(by.thigh_r)).applyQuaternion(R(bone).invert()).projectOnPlane(z).normalize();
+    if (cross) x.applyAxisAngle(z, 0.16);
     const y = z.clone().cross(x);
     carrier.quaternion.setFromRotationMatrix(new Matrix4().makeBasis(x, y, z));
     const suit = root.userData.outfit?.on || root;
@@ -110,13 +116,15 @@ function mount(root, by, planet, id, index, sling, supportHand) {
     carrier.position
       .copy(x)
       .multiplyScalar(side * depth)
-      .addScaledVector(z, 0.055)
+      .addScaledVector(z, along)
       .addScaledVector(y, 0.012);
+    if (cross) alignSheath(root, carrier, pivot, gun, grip, roll);
   }
   return {
     id,
     back,
     barrel,
+    cross,
     ranged: !!arm.ranged,
     two: !!arm.two,
     pole: arm.form === 'lance',
@@ -197,6 +205,7 @@ function transfer(root, by, hands, slot, source, t, stowing, clearTool) {
   const { back, left, grip, carrier, gun } = slot;
   const base = R(root);
   const rel = (x, y, z) => new V(x, y, z).applyQuaternion(base);
+  if (slot.cross) return crossDraw(root, by, hands, slot, source, t, clearTool);
   if (back && !slot.barrel) windUp(by, t, slot.ranged);
   const shoulder = P(by.upperarm_r),
     other = P(by.upperarm_l);
@@ -349,11 +358,6 @@ function transfer(root, by, hands, slot, source, t, stowing, clearTool) {
       .multiply(palm.invert())
       .multiply(R(by.hand_l));
     const leftOffset = forward.multiplyScalar(-0.078).add(rel(0.029, 0.002, 0));
-    if (slot.blade) {
-      // Slide to the pommel and offer the clear part of the handle.
-      const pass = ease(t, 0.48, 0.634);
-      leftOffset.addScaledVector(new V(0, 0, -1).applyQuaternion(rotation), 0.047 * pass);
-    }
     support.lerp(graspAt(by, 'l', at, leftOffset, contact, leftPole, 1), hold);
     support.addScaledVector(axis, 0.126 * 4 * grasp * (1 - grasp));
     normal.slerp(contact, hold);
@@ -362,7 +366,7 @@ function transfer(root, by, hands, slot, source, t, stowing, clearTool) {
   // Close around the left-side item, then release it finger by finger
   // once the right hand has arrived.
   const close = left ? ease(t, 0.135, 0.26) * (1 - ease(t, 0.565, 0.682)) : 0;
-  if (t < 0.86) hands[1]?.cup(hold, close * (slot.blade ? 0.51 : 0.36));
+  if (t < 0.86) hands[1]?.cup(hold, close * 0.36);
   else hands[1]?.approach(0, (t - 0.86) / 0.14);
 }
 
@@ -396,6 +400,10 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
   const find = (id) => rack.find((slot) => slot && slot.id === id);
   function reset(slot) {
     if (!slot) return;
+    if (slot.cross) {
+      alignSheath(root, slot.carrier, slot.pivot, slot.gun, slot.grip, slot.roll);
+      return;
+    }
     slot.pivot.position.x = 0;
     slot.pivot.quaternion.identity();
     slot.gun.position.copy(slot.grip).applyQuaternion(slot.roll).negate();
@@ -467,6 +475,9 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
       if (!action) return 1;
       return ease(action.drawing ? action.age : action.duration - action.age, 0, 0.21);
     },
+    get crossKnife() {
+      return rack[2]?.cross && active === rack[2].id;
+    },
     handling() {
       return action ? (action.drawing ? 'Drawing ' : 'Stowing ') + ARMS[active].name : '';
     },
@@ -513,6 +524,9 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
       if (slot.back) {
         swingR(rack[1], 1 - ease(t, 0.04, 0.14));
         swingL(rack[2], 1 - ease(t, 0.25, 0.42));
+      } else if (slot.cross) {
+        swingR(rack[1], 1 - ease(t, 0.01, 0.16));
+        swingL(rack[2], 1);
       } else {
         swingR(rack[1], 1 - ease(t, slot.left ? 0.44 : 0.113, slot.left ? 0.61 : 0.19));
         swingL(rack[2], slot.left ? 1 - ease(t, 0.105, 0.169) + ease(t, 0.61, 0.718) : 1);

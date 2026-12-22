@@ -377,7 +377,7 @@ function loops(shop, form, side, blade) {
 // Fit a band to the worn trousers and cargo pockets at the selected
 // height. Cache the thigh samples, never reskin the outfit on each frame.
 const legVertices = new WeakMap();
-export function fitThigh(root, bone, carrier, form, side) {
+export function fitThigh(root, bone, carrier, form, side, along = 0.055) {
   const suit = root.userData.outfit?.on || root;
   let old = legVertices.get(bone);
   if (!old || old.suit !== suit) {
@@ -406,7 +406,7 @@ export function fitThigh(root, bone, carrier, form, side) {
   for (const v of old.vertices) {
     p.copy(v).applyQuaternion(q);
     p.y -= 0.012;
-    p.z -= 0.055;
+    p.z -= along;
     if (p.z < -0.028 || p.z > form.rings.at(-1).z + 0.02 || Math.abs(p.x) > 0.15 || Math.abs(p.y) > 0.15) continue;
     if (p.y > -0.058 && p.y < 0.126) extent = Math.max(extent, p.x * side);
     if (Math.abs(p.z - z) > 0.028) continue;
@@ -453,13 +453,18 @@ function buckle(shop, h, z, offset, side) {
   shop.join(bar(-0.014), bar(0.014));
 }
 
-function hanger(shop, form, side, standOff, bandShape) {
+function hanger(shop, form, side, standOff, bandShape, hinge) {
   const z = form.recipe[2];
   strapLoop(shop, bandShape, z, 0.032, 0.001, -side * standOff);
   buckle(shop, bandShape, z, -side * standOff, side);
   const face = side === 1 ? 0 : 12;
   const x = side * (bandShape[face] + 0.006 - standOff);
   tongue(shop, x, 0.012, z - 0.033, z + 0.033, 0.032);
+  if (hinge) {
+    // Extend the saddle along the front of the band to the cross-draw pin.
+    shop.block(grain, x + 0.002, 0.5 * (hinge + 0.012), z, 0.008, hinge + 0.008, 0.027);
+    shop.stud(x + 0.006, hinge, z, side, 0.006);
+  }
   for (const dz of [-0.022, 0.022]) shop.stud(x + side * 0.002, 0.012, z + dz, side);
 }
 
@@ -491,13 +496,13 @@ function backClips(shop, form, depth) {
   }
 }
 
-export function makeCarrier(form, back, side, depth, knife, bandShape) {
+export function makeCarrier(form, back, side, depth, knife, bandShape, hinge = 0) {
   const shop = workshop(back ? mat : leather);
   let strap;
   if (back) backClips(shop, form, depth);
   else {
     const belt = workshop(leather);
-    hanger(belt, form, side, depth, bandShape);
+    hanger(belt, form, side, depth, bandShape, hinge);
     strap = belt.finish();
     strap.name = 'Leather thigh strap';
     loops(shop, form, side, knife);

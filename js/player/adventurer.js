@@ -10,6 +10,7 @@ import { recoilMotion } from '../game/weapon-feel.js';
 import {fallRate, soldierMotion} from './soldier-motion.js';
 import { haftPose } from './haft-pose.js';
 import { bladePose, dropBlade, fitKnifeWrist } from './blade-pose.js';
+import { knifeGuard } from './knife-draw.js';
 import { elbowGuards } from './elbow-guard.js';
 import { weaponCarry } from './weapon-carry.js';
 import {firearmPose} from './firearm-pose.js';
@@ -575,11 +576,12 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       { const up = long && gunUp > 0.3, want = up ? act.rifle_aim || aimIdle : aimIdle; for (const A of [act.rifle_aim, act.rifle_fire, aimIdle]) if (A && A !== want) A.weight += (0 - A.weight) * Math.min(1, dt * 6);
         if (want && !pose) { want.play(); want.weight += ((speed < 0.3 ? 1 : 0) * (up ? 1 : 1 - gunUp) - want.weight) * Math.min(1, dt * 6); } }
       if (aimIdle && mounts) aimIdle.weight = Math.min(aimIdle.weight, mounts.stance());
-      // A long pole must stay across both palms while the legs run. Use
-      // the upper-body guard from the thrust, preserving the stride below.
+      // Keep the recorded knife or pole guard on the arms as the legs run.
+      // The generic running blade pose trails behind the right thigh.
+      const crossKnife = mounts?.crossKnife;
       const poleGuard = fight?.kind === 'pole' && fightUp;
       if (fightUp) {
-        const moving = poleGuard && !pose && !climb && !prone && !takes.some(t => t.swing && !t.out);
+        const moving = (poleGuard || crossKnife) && !pose && !climb && !prone && !takes.some(t => t.swing && !t.out);
         const target = moving ? 8 * THREE.MathUtils.smoothstep(speed, .15, 1) * (mounts?.stance() ?? 1) : 0;
         fightUp.weight += (target - fightUp.weight) * Math.min(1, dt * 12);
       }
@@ -679,7 +681,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       if (!fitted && long && !pose && !climb && !busy && !drawing) sideCarry();      // (at your side; shoulderGun brings it up from there)
       if (!fitted && stored.r && !pose && !climb && ranged && !long && !busy) squareHand();
       // carried: moving, or in the air, with nothing else being done with it (a blow, a reload, the gun up to the eye)
-      { const kind = poleGuard ? null : carryKind(), mv = flying || kind === 'great' || kind === 'haft' ? 1 : Math.max(0, Math.min(1, (speed - 0.3) / 0.6)),      /* (a hammer or a great blade is held in both hands standing too) */ want = kind && !pose && !climb && !busy && !acting && !prone ? mv * (ranged ? 1 - Math.min(1, gunUp * 1.5) : 1) : 0;
+      { const kind = poleGuard || crossKnife ? null : carryKind(), mv = flying || kind === 'great' || kind === 'haft' ? 1 : Math.max(0, Math.min(1, (speed - 0.3) / 0.6)),      /* (a hammer or a great blade is held in both hands standing too) */ want = kind && !pose && !climb && !busy && !acting && !prone ? mv * (ranged ? 1 - Math.min(1, gunUp * 1.5) : 1) : 0;
         carryK += (want - carryK) * Math.min(1, dt * 8); runK += ((flying || speed > 2.6 ? 1 : 0) - runK) * Math.min(1, dt * 5); airK += ((flying && !grounded ? 1 : 0) - airK) * Math.min(1, dt * 6); if (kind && !fitted && !fitBlade) carry(kind, carryK, runK); }
 
       // A prone rifle still needs the stored grip and the bore above ground.
@@ -738,6 +740,8 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       if (fallingBlade?.(dt)) fallingBlade = null;
       if (fitBlade && !pose && !climb) fitBlade(takes, speed);
       else if (fight?.kind === 'knife' && !pose && !climb) fitKnifeWrist(by);
+      else if (crossKnife && !fightUp && !acting && !busy && !pose && !climb && !prone)
+        knifeGuard(root, by, freeHands[0]);
       if (fitted && !fallen) fitGun(held.children[0], stored, ARMS[heldId], dt, speed, prone ? 1 : gunUp, gunPitch, kick, riflePhase, shotAge, sightFit, presentation);
       mounts?.update(dt, !pose && !climb && !busy && !fallen, !long && gunUp < 0.06);
       if (!pose && !climb) fitGuards();
