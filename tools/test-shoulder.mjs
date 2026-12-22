@@ -69,8 +69,7 @@ try {
         for (let i = 0; i < 30; i++) a.update(1 / 60, 0, true);
         const g = B('carried_' + id);
         const sniper = m.family === 'marksman';
-        const side = sniper ? 'l' : 'r';
-        let last = P('lowerarm_' + side),
+        let last = P('lowerarm_r'),
           prev = g.getWorldQuaternion(new Q());
         const previous = watch.map((j) => j.quaternion.clone());
         const s = {
@@ -105,10 +104,10 @@ try {
           for (let i = 0; ready < 14 && i < 142; i++) {
             a.update(1 / 60, 0, true);
             if (a.weaponReady(next)) ready++;
-            const el = P('lowerarm_' + side),
-              sh = P('upperarm_' + side),
-              wr = P('hand_' + side),
-              pm = P('middle_01_' + side);
+            const el = P('lowerarm_r'),
+              sh = P('upperarm_r'),
+              wr = P('hand_r'),
+              pm = P('middle_01_r');
             const gun = g.visible ? g : source;
             const q = gun.getWorldQuaternion(new Q());
             s.step = Math.max(s.step, Math.round(last.distanceTo(el) * 1000));
@@ -142,35 +141,33 @@ try {
               // A raised elbow alone also passes on a sideways pull. Track
               // the actual handle relative to the carrier as the torso turns.
               const point = gun.localToWorld(pickup.clone());
-              if (
-                sniper &&
-                next &&
-                pm.distanceTo(point) < 0.06 &&
-                P('middle_01_r').distanceTo(gun.localToWorld(grip.clone())) < 0.06
-              )
-                s.handoff++;
+              if (sniper && next && pm.distanceTo(point) < 0.06) {
+                // The support hand catches the forward end before sliding to grip2.
+                const left = gun.worldToLocal(P('middle_01_l'));
+                if (Math.hypot(left.x, left.y) < 0.075 && left.z > m.grip2[2] && left.z < pickup.z - 0.06)
+                  s.handoff++;
+              }
               const delta = point.sub(P('mount_0'));
               const mounted = delta.length() < 0.002;
               const chest = B('spine_03').getWorldQuaternion(new Q()).invert();
               const axis = new V(0, 0, 1).applyQuaternion(q).applyQuaternion(chest);
-              // Muzzle-up rifles clear the clips laterally while still upright.
               delta.applyQuaternion(chest);
-              if (next && (!sniper || axis.y > 0.8))
-                s.lift = Math.max(s.lift, Math.round((sniper ? delta.x : delta.y) * 1000));
-              if (next && axis.z < -0.7) s.over = Math.max(s.over, Math.round((wr.y - sh.y) * 1000));
+              if (next) s.lift = Math.max(s.lift, Math.round(delta.y * 1000));
+              if (next && (sniper ? axis.z > 0.7 : axis.z < -0.7))
+                s.over = Math.max(s.over, Math.round((wr.y - sh.y) * 1000));
               if (mounted) {
                 s.rise = Math.max(s.rise, Math.round((el.y - sh.y) * 1000));
                 s.grip = Math.min(s.grip, Math.round(pm.distanceTo(P('mount_0')) * 1000));
               }
               s.bend = Math.max(s.bend, degrees(pm.sub(wr).angleTo(wr.sub(el))));
               if (sniper) {
-                const wrist = P('hand_r');
+                const wrist = P('hand_l');
                 s.bend = Math.max(
                   s.bend,
                   degrees(
-                    P('middle_01_r')
+                    P('middle_01_l')
                       .sub(wrist)
-                      .angleTo(wrist.sub(P('lowerarm_r')))
+                      .angleTo(wrist.sub(P('lowerarm_l')))
                   )
                 );
               }
@@ -185,7 +182,7 @@ try {
         if (slot === 'primary') {
           if (sniper && s.handoff < 3) throw Error(id + ' released before the other hand caught the rifle');
           if (s.lift < 145) throw Error(id + ' failed to lift clear of the clips ' + s.lift);
-          if (!ARMS[id].ranged && s.over < 150) throw Error(id + ' went around the waist ' + s.over);
+          if ((sniper || !ARMS[id].ranged) && s.over < 150) throw Error(id + ' went around the waist ' + s.over);
         }
         results.push(s);
       }

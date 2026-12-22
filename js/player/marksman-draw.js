@@ -2,240 +2,159 @@ import { Vector3 as V, Quaternion as Q, Matrix4, MathUtils } from 'three';
 import { gripOf } from '../render/weapons.js';
 import { softenGrip } from './hand-pose.js';
 import { solveLimb, orientWrist } from './limbik.js';
-import { segment } from './shoulder-draw.js';
+import { shoulderDraw, windUp } from './shoulder-draw.js';
 
 const pos = (b) => b.getWorldPosition(new V());
 const rot = (b) => b.getWorldQuaternion(new Q());
 const ease = MathUtils.smoothstep;
 const z = new V(0, 0, 1);
 
-// Use the stored left hand pose for a round shaft. A missing grip
-// library falls back to the regular shoulder draw at mount creation.
-const wrapModel = 'a_battle_axe';
-const suppressed = 'm_tern_sentinel';
-
-export function barrelSeat(model) {
-  if (model.family !== 'marksman' || !gripOf(wrapModel, 'l')?.fingers) return null;
-  return new V(...model.muzzle).addScaledVector(z, model.id === suppressed ? -0.082 : -0.056);
-}
-
-// The same cylindrical wrap used on a round haft, index toward the
-// receiver. Locate the wrist from the actual hand socket on this rig.
-function barrelHold(by, slot) {
-  const grip = softenGrip(gripOf(wrapModel, 'l'), 'l', by);
-  const socket = by.socket_hand_l;
-  const inverse = new Q().fromArray(grip.q).normalize().invert();
-  const hand = inverse.clone().multiply(socket.quaternion.clone().invert());
-  const offset = new V(...grip.p)
-    .negate()
-    .applyQuaternion(inverse)
-    .sub(socket.position.clone().applyQuaternion(hand));
+// Use the sword's right-hand socket as a cylindrical grip. The barrel
+// points opposite the blade, so only the grasp frame needs reversing.
+// Missing grip data leaves the ordinary long-gun draw available.
+export function barrelHold(by, model) {
+  if (model.family !== 'marksman') return null;
+  const grip = softenGrip(gripOf('b_greatsword', 'r'), 'r', by);
+  if (!grip?.fingers) return null;
+  const inv = new Q().fromArray(grip.q).normalize().invert();
+  const socket = by.socket_hand_r;
+  const hand = inv.clone().multiply(socket.quaternion.clone().invert());
+  const offset = new V(...grip.p).negate().applyQuaternion(inv).sub(socket.position.clone().applyQuaternion(hand));
   offset.z = 0;
-  const wide = slot.gun.userData.meta.adv === suppressed;
-  offset.x -= wide ? 0.008 : 0.001;
-  const flip = new Q(1, 0, 0, 0);
-  offset.applyQuaternion(flip);
-  hand.premultiply(flip);
-  const palm = by.middle_01_l.position.clone().applyQuaternion(hand);
-  const keys = Object.entries(grip.fingers).map(([k, v]) => [by[k], new Q().fromArray(v)]);
-  return { offset, hand, keys, wide, angle: Math.atan2(palm.y, palm.x) };
-}
-
-function receiveGrip(bone, hand, fore, goal, weight) {
-  const q = rot(bone).multiply(hand.userData.q0);
-  orientWrist(bone, hand, fore, q.slerp(goal, weight));
+  const wide = model.id === 'm_tern_sentinel';
+  const seat = new V(...model.muzzle).addScaledVector(z, wide ? -0.082 : -0.056);
+  const keys = Object.entries(grip.fingers).map(([name, q]) => [by[name], new Q().fromArray(q)]);
+  return { hand, offset, seat, wide, keys, reverse: new Q(1, 0, 0, 0) };
 }
 
 export function marksmanDraw(by, hands, slot, source, t) {
-  const { carrier, gun, grip } = slot;
+  // Match the greatsword's reach in real time. The extra time in the
+  // rifle draw is for the handoff, after the stock has cleared the head.
+  const swordTime = t * 1.29;
+  windUp(by, Math.min(swordTime, 1), false);
+  const { carrier, gun, barrel } = slot;
   const chest = rot(by.spine_03);
-  const dir = (x, y, z) => new V(x, y, z).normalize().applyQuaternion(chest);
   const rel = (x, y, z) => new V(x, y, z).applyQuaternion(chest);
-  const l = by.hand_l,
-    r = by.hand_r,
-    el = by.lowerarm_l,
-    er = by.lowerarm_r;
-  const upper = by.upperarm_l,
-    shoulder = by.upperarm_r;
-  const end = rot(source),
+  const r = by.hand_r,
+    l = by.hand_l,
+    er = by.lowerarm_r,
+    el = by.lowerarm_l;
+  const finalR = pos(r),
+    finalL = pos(l),
+    finalEr = pos(er),
+    finalEl = pos(el);
+  const upperQ = by.upperarm_r.quaternion.clone();
+  const readyR = rot(r),
+    readyL = rot(l),
+    end = rot(source),
     dock = rot(carrier);
-  const finalL = pos(l),
-    finalR = pos(r),
-    finalEl = pos(el),
-    finalEr = pos(er);
-  const readyL = rot(l),
-    readyR = rot(r);
-  // Preserve the fitted grip and wrist orientation in rifle space.
-  const aim = end.clone().invert().multiply(readyR);
-  const seat = pos(r).sub(pos(source)).applyQuaternion(end.clone().invert());
-  const round = (slot.round ??= barrelHold(by, slot));
-  const lift = ease(t, 0.04, 0.217) * (1 - ease(t, 0.38, 0.63));
-  const clav = by.clavicle_l;
-  if (clav && lift) {
-    const swing = new Q().setFromAxisAngle(dir(0, 0, 1), 0.2 * lift);
-    const before = rot(clav);
-    clav.quaternion.copy(rot(clav.parent).invert()).multiply(swing).multiply(before);
-    clav.updateMatrixWorld(true);
-  }
-  const origin = pos(upper),
-    other = pos(shoulder);
-  const a = pos(el).distanceTo(origin),
-    b = pos(l).distanceTo(pos(el));
-  const wrap = (frame, fore) => {
-    const p = fore.clone().applyQuaternion(frame.clone().invert());
-    return frame.clone().multiply(new Q().setFromAxisAngle(z, Math.atan2(p.y, p.x) - round.angle));
-  };
-  const caught = wrap(dock, dir(-0.21, -0.48, -0.86));
-  const latch = pos(carrier).add(round.offset.clone().applyQuaternion(caught));
-  solveLimb(upper, el, l, latch, origin.clone().add(dir(0.24, 1, 0.62)));
-  const u = pos(el).sub(origin).normalize(),
-    v = pos(l).sub(pos(el)).normalize();
-  const grab = 0.247,
-    release = 0.293,
-    pass = 0.58;
-  // Chest-relative upper arm and forearm directions keep both segment
-  // lengths fixed as the hand goes over the shoulder and out past the pack.
-  const entry = [
-    [0, dir(0.34, -0.91, 0.12), dir(0.02, -0.61, 0.79)],
-    [0.066, dir(0.4, -0.715, 0.57), dir(-0.14, 0.54, 0.84)],
-    [0.125, dir(0.575, 0.015, 0.81), dir(-0.24, 0.965, -0.04)],
-    [0.183, dir(0.5, 0.61, 0.61), dir(-0.32, 0.045, -0.95)],
-    [grab, u, v],
-  ];
-  const exit = [
-    [release, u, v],
-    [0.362, dir(0.55, 0.83, -0.18), dir(0.12, -0.11, -0.98)],
-    [0.432, dir(0.79, 0.6, 0.15), dir(0.78, -0.08, -0.62)],
-    [0.5, dir(0.69, 0.72, 0.025), dir(0.49, -0.29, 0.81)],
-    [0.54, dir(0.75, 0.58, 0.34), dir(0.47, -0.105, 0.88)],
-    [pass, dir(0.85, 0.41, 0.33), dir(0.497, -0.02, 0.86)],
-  ];
-  const sample = t < grab ? segment(entry, t) : segment(exit, MathUtils.clamp(t, release, pass));
-  const arm = sample(1),
-    fore = sample(2);
-  const elbow = origin.clone().addScaledVector(arm, a);
-  const wrist = elbow.clone().addScaledVector(fore, b);
-
-  // Move the stock behind the shoulder, then turn it in front of the
-  // chest. The left palm is the only pivot until the right has closed.
-  const up = dir(0.11, 0.99, -0.47),
-    forward = dir(0.94, -0.071, 0.16);
-  const vertical = new Q().setFromRotationMatrix(
-    new Matrix4().makeBasis(dir(0.99, -0.11, 0), up.clone().cross(dir(0.99, -0.11, 0)), up)
-  );
-  const side = dir(0, 1, 0).cross(forward).normalize();
-  const across = new Q().setFromRotationMatrix(new Matrix4().makeBasis(side, forward.clone().cross(side), forward));
-  const frame = dock
-    .clone()
-    .slerp(vertical, ease(t, 0.35, 0.485))
-    .slerp(across, ease(t, 0.467, pass));
-  frame.premultiply(
-    new Q().setFromAxisAngle(dir(0, 1, 0), 0.57 * ease(t, 0.455, 0.518) * (1 - ease(t, 0.538, pass)))
-  );
-  const roll = caught.clone().slerp(wrap(frame, fore), ease(t, release, 0.365));
-  const start = roll.clone().multiply(round.hand);
-  const at = t <= release ? pos(carrier) : wrist.clone().sub(round.offset.clone().applyQuaternion(roll));
-  const move = ease(t, 0.68, 0.932);
-  const right = at.sub(grip.clone().applyQuaternion(frame)).add(seat.clone().applyQuaternion(frame));
-  // A bullpup has its grip farther forward. Keep the receiver
-  // out in front during the transfer so the stock clears the cuff.
-  const compact = gun.userData.meta.adv === 'm_caldera_bullpup';
-  right
-    .lerp(finalR, move)
-    .addScaledVector(
-      compact ? rel(-0.005, -0.018, 0.025) : rel(-0.048, -0.044, round.wide ? 0.041 : 0.026),
-      ease(t, 0.625, 0.681) * (1 - ease(t, 0.72, 0.818))
-    );
+  const toWrist = finalL.clone().sub(pos(source)).applyQuaternion(end.clone().invert());
+  const u = Math.min(0.845, swordTime);
+  const { direction, pickup, mounted } = shoulderDraw(by, hands, slot, source, u);
+  // Roll the receiver around the barrel without moving the grasp point.
+  // Keep the scope upright as the stock swings over the shoulder.
+  const x = rel(0, 0, -1)
+    .lerp(rel(1, 0, -0.12), ease(u, 0.38, 0.575))
+    .lerp(rel(0.89, 0.35, -0.32), ease(u, 0.61, 0.801))
+    .projectOnPlane(direction)
+    .normalize();
+  const frame = new Q().setFromRotationMatrix(new Matrix4().makeBasis(x, direction.clone().cross(x), direction));
+  const origin = pickup.sub(barrel.seat.clone().applyQuaternion(frame));
+  // Meet the left hand farther forward on the rail. Once closed, that
+  // hand carries the rifle and slides back to its fitted support socket.
+  const move = ease(t, 0.705, 0.934);
+  toWrist.z += (barrel.wide ? 0.133 : 0.141) * (1 - move);
+  toWrist.y -= (barrel.wide ? 0.016 : 0.018) * (1 - move);
+  if (barrel.wide)
+    toWrist.x -= 0.005 * (1 - ease(t, 0.764, 0.819)) + 0.004 * ease(t, 0.8, 0.85) * (1 - ease(t, 0.92, 0.96));
+  const support = origin.clone().add(toWrist.clone().applyQuaternion(frame)).lerp(finalL, move);
   frame.slerp(end, move);
-  // Approach the presentation point from below while the stock swings
-  // around. The receiving hand closes before the left fingers open.
-  const weight = ease(t, 0.45, 0.612);
-  const receiving = exit.at(-1);
-  const catchWrist = origin.clone().addScaledVector(receiving[1], a).addScaledVector(receiving[2], b);
-  const catchPoint = catchWrist
-    .sub(round.offset.clone().applyQuaternion(wrap(across, receiving[2])))
-    .sub(grip.clone().applyQuaternion(across))
-    .add(seat.clone().applyQuaternion(across));
-  const rest = other.clone().add(rel(-0.105, -0.49, 0.139));
-  rest.addScaledVector(rel(0.038, 0.166, 0.082), ease(t, 0.04, 0.37));
-  rest
-    .lerp(t < pass ? catchPoint : right, weight)
-    .addScaledVector(rel(-0.013, -0.138, -0.05), 4 * weight * (1 - weight));
+  if (!mounted) {
+    gun.position.copy(carrier.worldToLocal(support.clone().sub(toWrist.applyQuaternion(frame))));
+    gun.quaternion.copy(dock.invert()).multiply(frame);
+  }
+  // Approach from under the handguard. Guide the elbow out while
+  // lifting and lowering it to avoid a sudden change of bend direction.
+  const brace = ease(t, 0.07, 0.36);
+  const other = pos(by.upperarm_l);
+  const wait = other.clone().add(rel(0.14 - 0.18 * brace, -0.47 + 0.295 * brace, 0.13 + 0.14 * brace));
+  const meet = ease(t, 0.52, 0.68);
+  const target = wait.lerp(support, meet).addScaledVector(rel(0.095, 0.033, 0.089), 4 * meet * (1 - meet));
+  const room = ease(t, 0.53, 0.609) * (1 - ease(t, 0.622, 0.684));
+  target.addScaledVector(new V(0.058, -0.134, 0).applyQuaternion(frame), room);
   const pole = other
     .clone()
-    .add(rel(-0.45, -0.66, 0.08))
-    .lerp(finalEr, move);
-  solveLimb(shoulder, er, r, rest, pole);
-  const line = pos(r).sub(pos(er)).normalize();
-  receiveGrip(er, r, line, (t < pass ? across : frame).clone().multiply(aim), ease(t, 0.46, 0.606));
-  hands[0]?.approach(
-    ease(t, 0.34, 0.54),
-    MathUtils.clamp((t - 0.542) / 0.071, 0, 1),
-    new V(0, -1, 0).applyQuaternion(aim.clone().invert())
+    .add(rel(0.28, -0.47, -0.06))
+    .lerp(other.clone().add(rel(0.29, 0.147, -0.06)), ease(t, 0.444, 0.68))
+    .lerp(finalEl, move);
+  pole.addScaledVector(
+    rel(0.02, 0.094, -0.015),
+    Math.sin(Math.PI * ease(t, 0.444, 0.68)) + Math.sin(Math.PI * move)
   );
-  if (t > release) {
-    const pivot = right.sub(seat.applyQuaternion(frame));
-    gun.position.copy(carrier.worldToLocal(pivot));
-    gun.quaternion.copy(dock.clone().invert()).multiply(frame);
-  }
-
-  // Peel the empty hand away before coming back under the handguard.
-  const support = ease(t, 0.702, 0.917);
-  const out = ease(t, 0.693, 0.766) * (1 - ease(t, 0.778, 0.94));
-  const dest = wrist.lerp(finalL, support);
-  // Bring the open glove radially off the tube before unwinding.
-  const hover =
-    ease(t, 0.16, 0.222) * (1 - ease(t, 0.222, grab)) + ease(t, 0.626, 0.671) * (1 - ease(t, 0.706, 0.763));
-  dest.addScaledVector(new V(-1, 0.35, 0).applyQuaternion(roll), 0.046 * hover);
-  if (compact) dest.addScaledVector(rel(0, 0, -0.048), ease(t, 0.661, 0.709) * (1 - ease(t, 0.764, 0.851)));
-  dest.addScaledVector(rel(0.076, -0.172, -0.013), out);
-  dest.addScaledVector(
-    z.clone().applyQuaternion(across),
-    0.018 * ease(t, 0.626, 0.686) * (1 - ease(t, 0.704, 0.763))
+  solveLimb(by.upperarm_l, el, l, target, pole);
+  const fore = pos(l).sub(pos(el)).normalize();
+  const arrival = frame.clone().multiply(end.clone().invert()).multiply(readyL);
+  const knuckle = by.middle_01_l.position.clone().normalize().applyQuaternion(arrival);
+  const angle = knuckle.angleTo(fore);
+  const limit = 0.12 + 0.72 * ease(t, 0.48, 0.67);
+  if (angle > limit)
+    arrival.premultiply(new Q().slerp(new Q().setFromUnitVectors(knuckle, fore), 1 - limit / angle));
+  orientWrist(el, l, fore, arrival, move);
+  const curl = MathUtils.clamp((t - 0.638) / 0.059, 0, 1);
+  // Keep a loose hold past the Sentinel's wider guard until fully seated.
+  const close = barrel.wide ? 0.81 + 0.19 * ease(t, 0.949, 1) : 1;
+  hands[1]?.approach(
+    ease(t, 0.367, 0.612),
+    curl * close,
+    z.clone().applyQuaternion(readyL.clone().invert().multiply(end))
   );
-  dest.addScaledVector(rel(0.022, -0.125, -0.039), ease(t, 0.755, 0.862) * (1 - ease(t, 0.89, 0.992)));
-  if (t > 0.61) {
-    const d = dest.clone().sub(origin);
-    const excess = Math.max(0, d.length() - (a + b) * 0.958);
-    dest.addScaledVector(d.normalize(), -excess * ease(t, 0.61, 0.658) * (1 - ease(t, 0.9, 0.984)));
-  }
-  const leftPole = elbow
-    .lerp(origin.clone().add(rel(0.28, -0.41, -0.19)), ease(t, 0.674, 0.81))
-    .lerp(finalEl, support);
-  solveLimb(upper, el, l, dest, leftPole);
-  const actual = pos(l).sub(pos(el)).normalize();
-  // Transport the palm along the reach in small arcs. A single shortest
-  // rotation flips the wrist near the top of the reach.
-  if (t < grab) {
-    let last = v;
-    for (let i = entry.length - 2; i >= 0; i--) {
-      const next = t >= entry[i][0] ? actual : entry[i][2];
-      start.premultiply(new Q().setFromUnitVectors(last, next));
-      last = next;
-      if (t >= entry[i][0]) break;
-    }
-  }
-  const desired = start.premultiply(new Q().setFromUnitVectors(fore, actual));
-  const towards = readyL
-    .clone()
-    .premultiply(new Q().setFromUnitVectors(finalL.clone().sub(finalEl).normalize(), actual));
-  desired.slerp(towards, ease(t, 0.666, 0.89));
-  orientWrist(el, l, actual, desired, ease(t, 0.869, 0.973));
-  if (t <= 0.76) {
-    const close = ease(t, 0.228, 0.287) * (1 - ease(t, 0.615, 0.666));
-    for (const [bone, q] of round.keys) bone.quaternion.copy(q);
-    const barrel = z.clone().negate().applyQuaternion(round.hand.clone().invert());
-    hands[1]?.approach(
-      ease(t, 0.083, 0.19) * (1 - ease(t, 0.68, 0.757)),
-      close * (round.wide ? 0.48 : 0.66),
-      barrel
-    );
-  } else {
-    hands[1]?.approach(
-      ease(t, 0.76, 0.856),
-      MathUtils.clamp((t - 0.904) / 0.095, 0, 1),
-      z.clone().applyQuaternion(readyL.clone().invert().multiply(end))
-    );
-  }
   l.updateMatrixWorld(true);
+
+  // The receiving hand is in place before the right hand opens.
+  // Clear the brake, return beneath the receiver and seat the wrist.
+  const release = ease(t, 0.692, 0.941);
+  if (t > 0.692) {
+    const wrist = pos(r),
+      poleR = pos(er).lerp(finalEr, release);
+    const clear = 4 * release * (1 - release);
+    const dest = wrist.lerp(finalR, release).addScaledVector(rel(-0.081, -0.139, -0.019), clear);
+    dest.addScaledVector(
+      new V(0.008, 0.055, 0.041).applyQuaternion(frame),
+      ease(t, 0.697, 0.75) * (1 - ease(t, 0.768, 0.842))
+    );
+    const before = pos(r).sub(pos(er)).normalize(),
+      start = rot(r);
+    by.upperarm_r.quaternion.slerp(upperQ, release);
+    by.upperarm_r.updateMatrixWorld(true);
+    solveLimb(by.upperarm_r, er, r, dest, poleR);
+    const axis = pos(r).sub(pos(er)).normalize();
+    start.premultiply(new Q().setFromUnitVectors(before, axis));
+    const arrive = readyR
+      .clone()
+      .premultiply(new Q().setFromUnitVectors(finalR.clone().sub(finalEr).normalize(), axis));
+    orientWrist(er, r, axis, start.slerp(arrive, ease(t, 0.7, 0.89)), ease(t, 0.865, 0.935));
+  }
+  // Pass through a relaxed open hand between the two finger poses.
+  if (t <= 0.802) {
+    for (const [bone, q] of barrel.keys) bone.quaternion.copy(q);
+    const contact = ease(u, 0.317, 0.38) * (1 - ease(t, 0.683, 0.734));
+    hands[0]?.approach(
+      ease(u, 0.113, 0.251) * (1 - ease(t, 0.74, 0.802)),
+      contact * (barrel.wide ? 0.52 : 0.69),
+      z.clone().negate().applyQuaternion(barrel.hand.clone().invert())
+    );
+    if (barrel.wide) {
+      const axis = z.clone().applyQuaternion(barrel.hand.clone().invert());
+      by.thumb_01_r.quaternion.premultiply(
+        new Q().setFromAxisAngle(axis, 0.28 * ease(u, 0.22, 0.29) * (1 - ease(t, 0.76, 0.8)) * (1 - contact))
+      );
+    }
+  } else {
+    hands[0]?.approach(
+      ease(t, 0.802, 0.883),
+      MathUtils.clamp((t - 0.88) / 0.097, 0, 1),
+      new V(0, -1, 0).applyQuaternion(readyR.clone().invert().multiply(end))
+    );
+  }
+  r.updateMatrixWorld(true);
 }
