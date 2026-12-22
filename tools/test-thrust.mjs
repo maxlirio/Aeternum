@@ -63,13 +63,33 @@ try {
         return true;
       };
       contact.model = () => body;
+      const root = fighter.object;
+      const foot = side => root.getObjectByName('foot_' + side).getWorldPosition(new Vector3());
+      const lead = id.startsWith('b_') ? 'r' : 'l';
+      const rear = lead === 'r' ? 'l' : 'r';
+      const start = foot(lead), planted = foot(rear);
+      if (id === 'q_spear') {
+        const tip = root.worldToLocal(fighter.muzzle());
+        if (Math.abs(tip.x) > .35 || tip.z < .9) throw Error('Spear lost the line in guard');
+      }
       if (!fighter.melee(id, contact, sequence)) throw Error('No attack ' + id);
-      step(80);
+      let advance = 0, drift = 0;
+      for (let i = 0; i < 80; i++) {
+        step(1);
+        advance = Math.max(advance, foot(lead).z - start.z);
+        drift = Math.max(drift, Math.abs(foot(rear).z - planted.z));
+      }
+      // On a flat surface the back foot stays planted, and the lead
+      // foot must gather again. Only the long finisher gets a full step.
+      if (drift > .02 || Math.abs(foot(lead).z - start.z) > .02 || advance < .03)
+        throw Error('Bad footing ' + [id, sequence, advance, drift]);
+      if (id === 'q_spear' && (distance > 2 ? advance < .18 : advance > .09))
+        throw Error('Spear step ignored distance ' + advance);
     }
     for (let i = 0; i < 4; i++) await strike('q_spear', i, 1.27);
     await strike('q_spear', 3, 3); // Out of reach, must not add a hit.
     await strike('q_staff', 0, 1.22);
-    await strike('b_greatsword', 1, 1.09);
+    for (let i = 0; i < 4; i++) await strike('b_greatsword', i, i === 1 ? 1.09 : 1.25);
     await strike('b_energy_sword', 1, 1.04);
     // The shorter blade should only reach the far side at close range.
     await strike('b_cutlass', 1, 1.04);
@@ -98,7 +118,10 @@ try {
     ['q_spear', 2, 'blunt', false],
     ['q_spear', 3, 'puncture', true],
     ['q_staff', 0, 'blunt', false],
+    ['b_greatsword', 0, 'blunt', false],
     ['b_greatsword', 1, 'puncture', true],
+    ['b_greatsword', 2, 'blunt', false],
+    ['b_greatsword', 3, 'blunt', false],
     ['b_energy_sword', 1, 'puncture', true],
     ['b_cutlass', 1, 'puncture', false],
     ['b_cutlass', 1, 'puncture', true],

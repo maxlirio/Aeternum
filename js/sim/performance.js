@@ -31,15 +31,20 @@ export const KNIFE_IMPACT = .29;
 export const isKnife = weapon => weapon?.form === 'blade' && !weapon.two && weapon.reach < 1.75;
 // Combat and the visible rig use the same attack order and contact clock.
 const poleMoves = [
-  { id: 'pole_jab', impact: .305, to: .74 },
-  { id: 'pole_sweep', sweep: 1, impact: .36, to: .86 },
-  { id: 'pole_return', sweep: -1, impact: .35, to: .84 },
-  { id: 'pole_finish', finish: true, impact: .455, to: 1.04 },
+  { id: 'pole_jab', impact: .243, to: .62 },
+  { id: 'pole_sweep', sweep: 1, impact: .335, to: .765 },
+  { id: 'pole_return', sweep: -1, impact: .31, to: .74 },
+  { id: 'pole_finish', finish: true, impact: .386, to: .98 },
 ];
-const swordPoint = { id: 'sword_point', impact: .325, to: .78 };
+const swordMoves = [
+  { id: 'sword_descending', cut: -1, impact: .333, to: .76 },
+  { id: 'sword_point', impact: .277, to: .696 },
+  { id: 'sword_return', cut: 1, impact: .31, to: .735 },
+  { id: 'sword_rising', cut: -1, rising: true, impact: .289, to: .68 },
+];
 export function pointMove(weapon, index) {
   if (weapon.form === 'lance') return poleMoves[index % poleMoves.length];
-  if (weapon.form === 'blade' && !isKnife(weapon) && index % 4 === 1) return swordPoint;
+  if (weapon.form === 'blade' && !isKnife(weapon)) return swordMoves[index % swordMoves.length];
   return null;
 }
 

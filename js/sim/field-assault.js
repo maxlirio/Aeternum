@@ -357,9 +357,12 @@ function act(I,m,dt,all){
     const swing = haftDuration(w);
     const sequence = m.attackIndex ?? 0;
     const move = pointMove(w, sequence);
-    const reach = move ? (move.finish ? 1.57 : move.sweep ? 1.41 : w.form === 'lance' ? 1.30 : w.two ? 1.16 : 1.04)
-      : isKnife(w) ? .97 : swing ? (w.two ? (w.form === 'maul' ? 1.33 : 1.46) : 1.04)
-      : Math.min(w.reach*.87,w.two?1.46:1.18);
+    let reach;
+    if (move && w.form === 'lance') reach = move.finish ? 1.57 : move.sweep ? 1.41 : 1.30;
+    else if (move) reach = move.cut ? (w.two ? 1.27 : 1.05) : (w.two ? 1.16 : 1.04);
+    else if (isKnife(w)) reach = .97;
+    else if (swing) reach = w.two ? (w.form === 'maul' ? 1.33 : 1.46) : 1.04;
+    else reach = Math.min(w.reach * .87, w.two ? 1.46 : 1.18);
     if(e&&d<reach+.08&&visible(I,m,e)){
       if(m.cool>.28 && m.cool<.82){
         const yaw=bearing+Math.PI+m.turnBias*.67;

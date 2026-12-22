@@ -1,6 +1,6 @@
 // Against a running local game server, with Chrome, Playwright and
 // three-mesh-bvh@0.8.3 available to Node (development dependencies only).
-// node tools/weapon-contact.mjs http://127.0.0.1:8517 [soldier|warden|lancer|player] [poses|movement|ladder|blades|knives|hafts|carry|compact|holsters] [soldier-id]
+// node tools/weapon-contact.mjs http://127.0.0.1:8517 [soldier|warden|lancer|player] [poses|movement|ladder|blades|poles|knives|hafts|carry|compact|holsters] [soldier-id]
 // Holsters checks hand contact with the worn hardware and the rifle handoff.
 // Knives checks the free hand too. No game state or save file is loaded.
 import { createRequire } from 'node:module';
@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const modulePath = join(dirname(require.resolve('three-mesh-bvh')), 'index.module.js');
 const [url = 'http://127.0.0.1:8517', suit = 'soldier', mode = 'poses', soldierId = null] = process.argv.slice(2);
-if (!['soldier', 'warden', 'lancer', 'player'].includes(suit) || !['poses', 'movement', 'ladder', 'blades', 'knives', 'hafts', 'carry', 'compact', 'holsters'].includes(mode))
+if (!['soldier', 'warden', 'lancer', 'player'].includes(suit) || !['poses', 'movement', 'ladder', 'blades', 'poles', 'knives', 'hafts', 'carry', 'compact', 'holsters'].includes(mode))
   throw Error('Invalid suit or test');
 const browser = await chromium.launch({ channel: 'chrome' });
 try {
@@ -354,6 +354,8 @@ try {
       }
       const ids = Object.keys(ARMS).filter((id) => mode === 'hafts'
         ? ['axe','maul'].includes(ARMS[id].form) && id === ARMS[id].adv
+        : mode === 'poles'
+        ? ARMS[id].form === 'lance' && id === ARMS[id].adv
         : mode === 'blades'
         ? ARMS[id].form === 'blade' && ARMS[id].reach >= 1.75 && id === ARMS[id].adv
         : ARMS[id].ranged);
@@ -375,11 +377,11 @@ try {
           frames++;
           if (Object.keys(contacts).length) failures.push({ id, state, contacts });
         };
-        if (mode === 'blades' || mode === 'hafts') {
+        if (mode === 'blades' || mode === 'hafts' || mode === 'poles') {
           const meta = gun.userData.meta;
           const marks = (meta.two ? ['r', 'l'] : ['r']).map(side => {
             const grip = gripOf(meta.adv, side), socket = root.getObjectByName('socket_hand_' + side);
-            const handle = mode==='hafts'
+            const handle = mode === 'hafts' || mode === 'poles'
               ? new V(0,0,-new V(...grip.p).applyQuaternion(new T.Quaternion(...grip.q).normalize().invert()).z)
               : new V().fromArray(side === 'r' ? meta.grip : meta.off);
             // A round handle can roll, but the corresponding points on the
@@ -402,7 +404,7 @@ try {
             }
             for (let i = 0; i < 16; i++) a.update(1 / 30, speed, true);
             for (const m of marks)m.last=null;
-            for (let cut = 0; cut < 3; cut++) {
+            for (let cut = 0; cut < (mode === 'hafts' ? 3 : 4); cut++) {
               let elapsed = 0;
               const times = [];
               const heavy = mode === 'hafts' && meta.two && speed === 0;
@@ -435,6 +437,16 @@ try {
                 for (const m of marks) {
                   const {side,socket,handle,palm}=m;
                   const local=gun.worldToLocal(socket.localToWorld(palm.clone()));
+                  if (mode === 'poles') {
+                    // Both palms must track the shaft. Only the guide
+                    // hand is allowed to travel along its axis.
+                    const slide = local.z - marks[0].handle.z;
+                    const gap = side === 'r' ? local.distanceTo(handle) : Math.hypot(local.x, local.y);
+                    maxGap = Math.max(maxGap, gap);
+                    if (!(gap < .002) || (side === 'l' && (slide < .20 || slide > .60)))
+                      failures.push({ id, state, side, gap, slide });
+                    continue;
+                  }
                   if(mode==='hafts'){
                     const P=b=>b.getWorldPosition(new V()), joint=P(m.wrist);
                     const bend=P(m.knuckle).sub(joint).angleTo(joint.sub(P(m.elbow)))*180/Math.PI;

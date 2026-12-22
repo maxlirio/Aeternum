@@ -27,11 +27,16 @@ function reach(upper, elbow, wrist, hand, target, pole, roll, bend) {
 
 // Load the rear leg, then transfer weight onto the lead foot. Solve
 // back to the terrain-corrected ankle positions, retaining boot pitch.
-export function shiftWeight(by, offset) {
+export function shiftWeight(by, offset, left = null, right = null) {
   const pos = bone => bone.getWorldPosition(new Vector3());
   const legs = ['l', 'r'].map(side => {
     const hip = by['thigh_' + side], knee = by['calf_' + side], ankle = by['foot_' + side];
-    return { hip, knee, ankle, joint: pos(knee), target: pos(ankle), rotation: ankle.getWorldQuaternion(new Quaternion()) };
+    const target = pos(ankle), joint = pos(knee), step = side === 'l' ? left : right;
+    if (step) {
+      target.add(step);
+      joint.addScaledVector(step, .55);
+    }
+    return { hip, knee, ankle, joint, target, rotation: ankle.getWorldQuaternion(new Quaternion()) };
   });
   const hips = by.pelvis;
   hips.position.copy(hips.parent.worldToLocal(pos(hips).add(offset)));

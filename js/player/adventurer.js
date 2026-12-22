@@ -162,7 +162,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       take.touch = take.pierce ? actor => stabContact(actor, prop) : boxing ? poseContact(null,[take.id === 'box_jab' ? by.hand_l : by.hand_r])
         : poseContact(prop, take.knife ? [by.hand_r] : [by.hand_r, by.hand_l]);
       take.notify = notify;
-      take.startCheck = take.pointWork ? time - (take.sweep ? .093 : .015) : take.knife ? time - .098 : take.from + (take.haft ? (take.to - take.from) * .33 : (time - take.from) * .49);
+      take.startCheck = take.pointWork ? time - (take.sweep || take.cut ? .082 : .009) : take.knife ? time - .098 : take.from + (take.haft ? (take.to - take.from) * .33 : (time - take.from) * .49);
     } else if (notify) take.contact = { time, notify, pending: true, hold: 0 };
     return true;
   }
@@ -506,13 +506,11 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       const index = sequence ?? blowN++;
       const move = pointMove(W, index);
       if (move && (fitPole || fitBlade)) {
-        const stroke = startStroke(move, W, root, notify);
+        const stroke = startStroke(move, W, root, notify, contactQ);
         takes.push(stroke);
         return gesture(stroke, notify);
       }
-      // Keep all three original cuts, with a thrust inserted after the first.
-      const cut = fight.useBlade ? index - Math.floor((index + 2) / 4) : index;
-      const name = fight.blows[cut % fight.blows.length];
+      const name = fight.blows[index % fight.blows.length];
       const take = play(name, { rate: 1.08, upper: lastSpeed > 0.6 });
       if (take && fight.haft && fitBlade) {
         take.haft = true;
@@ -766,20 +764,21 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       // a take with the whole body (a death, a fall, a flinch, getting up) or lying stunned: the clip guides, the ground and the walls stop it
       if (contactQ && !climb && pose !== 'sit' && pose !== 'swim' && (fullK() > 0.02 || pose === 'lie')) { root.updateMatrixWorld(true); contact.apply(contactQ, dt, root.getWorldPosition(_v).y); }
       else contact.reset();
+      // Step before the terrain pass so the new landing point gets the
+      // same ground and slope correction as an ordinary walking stride.
+      if ((fitPole || (fitBlade && fight?.useBlade)) && !pose && !climb && !fallen && !prone) {
+        root.getWorldQuaternion(basis);
+        inverseBasis.copy(basis).invert();
+        const stance = THREE.MathUtils.smoothstep(graspTime, 0, .20) * (1 - fullK());
+        driveStroke(root, by, takes, posture, grounded ? speed : Infinity, !!fitBlade, stance);
+      }
       if (contactQ && grounded && !climb && !pose && ((contactQ.walker && !prone && fullK() < .02) || takes.some(take => take.swing && !take.upper))) {
         groundBoots ??= bootContact(root, !!contactQ.walker);
         groundBoots(0, root.position.y, 0, 0, contactQ);
       }
       // Body contact and recoil must finish before constraining the weapon.
       if (fallingBlade?.(dt)) fallingBlade = null;
-      if ((fitPole || fitBlade) && !pose && !climb && !fallen) {
-        for (const t of takes) if (t.pointWork && t.k > 0) {
-          root.getWorldQuaternion(basis);
-          inverseBasis.copy(basis).invert();
-          driveStroke(root, by, t, posture, grounded ? speed : Infinity);
-        }
-      }
-      if (fitPole && !pose && !climb && !fallen) fitPole(takes);
+      if (fitPole && !pose && !climb && !fallen) fitPole(takes, speed);
       else if (fitBlade && !pose && !climb) fitBlade(takes, speed);
       else if (knife && !pose && !climb) {
         // A flinch moves both shoulders. Keep the hands relative to them
@@ -811,8 +810,8 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
         if (take.notify(strike)) {
           take.contact = { pending: false, hold: take.knife || take.heavy ? .02 : .06 };
           if (take.pointWork) {
-            if (take.sweep) take.struckAt = take.t;
-            take.contact.hold = take.sweep ? .047 : .024;
+            if (take.sweep || take.cut) take.struckAt = previous + (take.t - previous) * (strike.fraction ?? 1);
+            take.contact.hold = take.sweep || take.cut ? .036 : .019;
             continue;
           }
           if (take.knife) continue; // Carry the edge through the contact.

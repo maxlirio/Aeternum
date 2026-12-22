@@ -6,12 +6,7 @@ import { solveLimb, orientWrist } from './limbik.js';
 const V = THREE.Vector3, Q = THREE.Quaternion;
 const UP = new V(0, 1, 0);
 const smooth = THREE.MathUtils.smoothstep;
-const cuts = {
-  cut_a_g: { plane: -.56, lift: .32, finish: -.48 },
-  cut_b_g: { plane: .61, lift: .17, finish: -.26 },
-  cut_c_g: { plane: -.78, lift: .13, finish: -.18 },
-};
-
+const wristLimit = .772, cosLimit = Math.cos(wristLimit), sinLimit = Math.sin(wristLimit);
 function wrist(by, side, grip, center, two) {
   const socket = by['socket_hand_' + side];
   const inverse = new Q().fromArray(grip.q).normalize().invert();
@@ -25,6 +20,7 @@ function wrist(by, side, grip, center, two) {
   rotation.premultiply(roll);
   return {
     roll, upper: by['upperarm_' + side], lower: by['lowerarm_' + side], hand: by['hand_' + side],
+    palm: by['middle_01_' + side].position.clone().normalize().applyQuaternion(rotation), direction: new V(),
     sign: side === 'r' ? -1 : 1, rotation, offset, shoulder: new V(), arm: new V(), reach: 0,
   };
 }
@@ -63,7 +59,7 @@ export function bladePose(root, by, prop, stored) {
   const thrust = new Q(), point = new V(), tangent = new V(), across = new V();
   const frame = new Q(), q = new Q(), basis = new THREE.Matrix4();
   const radii = [['pelvis', .235], ['spine_01', .235], ['spine_03', .245], ['head', .205],
-    ['thigh_r', .17], ['thigh_l', .17]].map(([name, radius]) => ({ bone: by[name], radius, p: new V() }));
+    ['thigh_r', .17], ['thigh_l', .17], ['calf_r', .178], ['calf_l', .178]].map(([name, radius]) => ({ bone: by[name], radius, p: new V() }));
   const base = -prop.userData.butt - center.z, end = meta.tip[2] - center.z;
   return (takes, speed) => {
     prop.quaternion.copy(seating);
@@ -74,52 +70,57 @@ export function bladePose(root, by, prop, stored) {
     // Blend in angle space. The edge travels in the plane of the cut, so it
     // never flips at the top or takes a shortcut through the face on recovery.
     const run = smooth(speed, .5, 4);
-    // As the shoulders alternate during a run, tuck the two-handed guard
-    // closer to the chest and center it so both elbows have room to flex.
-    let plane = two ? .44 * (1 - run) : -.38, angle = two ? 1.04 + .11 * run : 1.26;
-    let x = two ? -.055 + .065 * run : -.20, y = -.26 + (two ? .01 : -.045) * run;
-    let z = two ? .445 - .135 * run : .38;
-    let weight = 0;
+    // Center the guard and give the pommel more clearance as the
+    // shoulders alternate during a run.
+    let plane = two ? .34 * (1 - run) : -.31, angle = (two ? .822 : .85) + .28 * run;
+    let x = two ? -.062 + .065 * run : -.187, y = -.339 + .035 * run;
+    let z = two ? .315 + .05 * run : .335;
+    let weight = 0, follow = 0;
     for (const t of takes) {
-      if (t.id === 'sword_point' && t.k > 0) {
-        weight = t.ready * t.k;
-        const hx = (two ? -.01 : .025) - (two ? .18 : .075) * t.gather;
-        const hy = (two ? -.35 : -.29) + .048 * t.drive;
-        const hz = .29 + (two ? .035 : .068) * t.drive - (two ? .112 : .070) * t.gather;
+      if (!t.sword || !t.k || !t.ready) continue;
+      const blend = t.ready * t.k;
+      if (t.cut) {
+        // Lead with the hilt, extend across the middle of the cut, then
+        // recover behind the edge. The rising cut starts below the hands.
+        const u = t.arc, high = t.rising ? u : 1 - u;
+        const opening = t.rising ? -.58 : 1.19;
+        // Let the return cut travel past the shoulder as the torso
+        // rotates into a run, keeping the pommel clear of the chest.
+        if (two && t.cut > 0) follow -= .24 * smooth(speed, .5, 2.5) * smooth(u, .54, .97) * blend;
+        const closing = t.rising ? .88 : -.33;
+        const recoil = t.struckAt == null ? 0 : smooth(t.t - t.struckAt, .012, .164);
+        const reach = Math.sin(Math.PI * u) * (.5 + .5 * t.drive);
+        plane += ((t.rising ? .52 : .47 * t.cut) - plane) * blend;
+        angle += (THREE.MathUtils.lerp(opening, closing, u) - angle) * blend;
+        x += (t.cut * (-.03 + .022 * u) - (two ? 0 : .115) - x) * blend;
+        y += (-.31 + .245 * high + .089 * run - y) * blend;
+        z += (.385 + .046 * reach + .01 * u + .103 * run - .128 * recoil * (1 - run) - z) * blend;
+      } else {
+        weight = blend;
+        const windup = run * (1 - t.drive);
+        const hx = two ? -.109 + .099 * t.drive + .112 * windup : -.107 + .094 * t.drive;
+        const hy = -.309 + .082 * t.drive + .041 * run;
+        const hz = .215 + (two ? .224 : .148) * t.drive + .138 * windup;
         hilt.copy(shoulder).addScaledVector(side, hx).addScaledVector(UP, hy).addScaledVector(front, hz);
-        delta.copy(t.aim).applyQuaternion(root.getWorldQuaternion(q)).add(root.getWorldPosition(target)).sub(hilt);
-        point.copy(delta).normalize();
-        // Roll the hilt between the palms without flipping the crossguard
-        // as the point crosses the horizontal.
+        point.copy(t.aim).applyQuaternion(root.getWorldQuaternion(q)).add(root.getWorldPosition(target)).sub(hilt).normalize();
         tangent.copy(UP).negate().projectOnPlane(point).normalize();
         tangent.applyAxisAngle(point, two ? -.1 : 1.25);
         across.crossVectors(point, tangent);
         thrust.setFromRotationMatrix(basis.makeBasis(tangent, across, point));
-        x += (hx - x) * weight;
-        y += (hy - y) * weight;
-        z += (hz - z) * weight;
-        continue;
+        x += (hx - x) * blend;
+        y += (hy - y) * blend;
+        z += (hz - z) * blend;
       }
-      const cut = t.swing && cuts[t.id];
-      if (!cut || t.k <= 0) continue;
-      // A landed cut checks on the target. As the recorded torso finishes
-      // turning, draw the hilt back rather than sawing through the target.
-      const phase = ((t.struckAt ?? t.t) - t.from) / (t.end - t.from);
-      const lift = smooth(phase, 0, .29);
-      const slash = smooth(phase, .30, .69);
-      const reach = Math.sin(Math.PI * slash);
-      const recoil = t.struckAt == null ? 0 : smooth(t.t - t.struckAt, 0, .16);
-      const w = t.k;
-      plane += (cut.plane - plane) * w;
-      angle += (1.18 + .56 * lift + (cut.finish - 1.74) * slash - angle) * w;
-      x += (Math.sin(cut.plane) * (.24 - .42 * slash) - (two ? 0 : .15) - x) * w;
-      y += (cut.lift * lift - .13 - (.12 + cut.lift) * slash - y) * w;
-      z += (.39 + .20 * reach + .07 * slash - .105 * recoil - z) * w;
     }
     normal.copy(UP).multiplyScalar(Math.cos(plane)).addScaledVector(side, Math.sin(plane));
     axis.copy(normal).multiplyScalar(Math.sin(angle)).addScaledVector(front, Math.cos(angle));
     edge.copy(front).multiplyScalar(Math.sin(angle)).addScaledVector(normal, -Math.cos(angle));
+    if (follow) {
+      axis.applyAxisAngle(UP, follow);
+      edge.applyAxisAngle(UP, follow);
+    }
     frame.setFromRotationMatrix(basis.makeBasis(edge, target.crossVectors(axis, edge), axis));
+    if (two) frame.multiply(q.setFromAxisAngle(point.set(0,0,1), .50 * plane));
     if (weight) {
       frame.slerp(thrust, weight);
       axis.set(0, 0, 1).applyQuaternion(frame);
@@ -129,7 +130,10 @@ export function bladePose(root, by, prop, stored) {
     for (const a of arms) {
       a.upper.getWorldPosition(a.shoulder);
       a.lower.getWorldPosition(target);
-      a.reach = .975 * (a.shoulder.distanceTo(target) + target.distanceTo(a.hand.getWorldPosition(delta)));
+      a.humerus = a.shoulder.distanceTo(target);
+      a.fore = target.distanceTo(a.hand.getWorldPosition(delta));
+      a.reach = .975 * (a.humerus + a.fore);
+      a.direction.copy(a.palm).applyQuaternion(frame);
       a.arm.copy(a.offset).applyQuaternion(frame);
     }
     for (const v of radii) v.bone.getWorldPosition(v.p);
@@ -148,6 +152,23 @@ export function bladePose(root, by, prop, stored) {
       }
       for (const a of arms) {
         delta.copy(hilt).add(a.arm).sub(a.shoulder);
+        // A straight arm can reach the point and still fold the wrist.
+        // Leave enough elbow flex for the forearm to meet the palm.
+        if (two) {
+          const angle = delta.angleTo(a.direction);
+          if (angle > wristLimit) {
+            // Closest permissible forearm to the shoulder-wrist line.
+            tangent.copy(delta).projectOnPlane(a.direction).normalize()
+              .multiplyScalar(sinLimit).addScaledVector(a.direction, cosLimit);
+            tangent.multiplyScalar(-a.fore).add(delta);
+            const excess = tangent.length() - a.humerus;
+            if (excess > 0) {
+              hilt.addScaledVector(tangent.normalize(), -excess);
+              delta.copy(hilt).add(a.arm).sub(a.shoulder);
+              error = Math.max(error, excess);
+            }
+          }
+        }
         const gap = delta.length() - a.reach;
         if (gap > 0) {
           hilt.addScaledVector(delta.normalize(), -gap);
@@ -160,17 +181,14 @@ export function bladePose(root, by, prop, stored) {
       target.copy(hilt).add(a.arm);
       pole.copy(a.shoulder).addScaledVector(side, (.61 + .42 * weight) * a.sign).addScaledVector(UP, -.84 + .75 * weight).addScaledVector(front, -.32 + (two ? -.13 : .24) * weight);
       const desired = q.copy(frame).multiply(a.rotation);
-      if (weight) {
-        delta.copy(by[a.sign < 0 ? 'middle_01_r' : 'middle_01_l'].position).normalize().applyQuaternion(desired);
-        pole.addScaledVector(delta, -.60 * weight);
-      }
+      pole.addScaledVector(a.direction, two ? -1.15 : -.60 * weight);
       solveLimb(a.upper, a.lower, a.hand, target, pole);
 
       const fore = a.hand.getWorldPosition(target).sub(a.lower.getWorldPosition(delta)).normalize();
       if (!two) {
         if (weight) thrust.copy(desired);
         limitBend(by, fore, desired);
-        if (weight) desired.slerp(thrust, weight);
+        if (weight) desired.slerp(thrust, weight * .80);
       }
       orientWrist(a.lower, a.hand, fore, desired);
     }

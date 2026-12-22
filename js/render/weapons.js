@@ -169,10 +169,10 @@ function advObject(A, W) {
   g.userData.meta = { two: !!A.two, off: W.grip2 || (A.two && A.ranged ? [0, (W.lo?.[1] ?? -0.03) * 0.25, Math.min((W.hi?.[2] ?? 0.4) * 0.55, 0.34)] : null), tip: W.muzzle || [0, 0, W.hi?.[2] ?? 0.3], adv: W.id, grip };
   g.userData.butt = Math.max(0.12, -(W.stock ? W.stock[2] : W.lo ? W.lo[2] : -0.2)); g.userData.drop = (W.muzzle ? W.muzzle[1] : 0.03) + 0.02;
   // Use each model's cutting edge or hammer face during a swing.
-  if (isKnife(A)) {
+  if (A.form === 'blade') {
     // Sweep only the exposed steel, from just beyond the guard to the
     // point. A wrist-to-tip line lets the fist trigger a premature hit.
-    const end = g.userData.meta.tip[2], start = grip[2] + .07;
+    const end = g.userData.meta.tip[2], start = grip[2] + (isKnife(A) ? .07 : .11);
     g.userData.meta.strikeFace = {
       x: 0, y: 0, z: (start + end) / 2, span: (end - start) / 2, radius: .014,
     };

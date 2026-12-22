@@ -100,7 +100,7 @@ export function haftPose(root, by, prop, stored, form) {
   const body = ['spine_01', 'spine_02', 'spine_03', 'pelvis', 'head'].map((k) => ({
     bone: by[k],
     pos: new V(),
-    r: k === 'head' ? 0.21 : 0.245,
+    r: k === 'head' ? 0.21 : lance ? .298 : 0.245,
   }));
   const end = prop.userData.meta.tip[2] - base;
   const seated = new Q().fromArray(stored.r.q).normalize();
@@ -123,7 +123,12 @@ export function haftPose(root, by, prop, stored, form) {
       // Follow the recorded elbow plane. Keep the driving elbow out and
       // behind the rear grip when the two hands converge in the clip.
       pole.copy(a.elbow).sub(a.shoulder);
-      if (a === right) pole.lerp(w.copy(side).multiplyScalar(-.34).addScaledVector(up, -.055).addScaledVector(axis, -.145), Math.sqrt(attack));
+      if (a === right) {
+        const settle = (1 - attack) / .48;
+        pole.copy(side).multiplyScalar(-.43 + .16 * settle)
+          .addScaledVector(up, -.065 - .32 * settle)
+          .addScaledVector(front, -.103 - .13 * settle);
+      }
     } else {
       const drive = a === right ? extension : raised + 0.32 * (1 - raised);
       pole
@@ -177,41 +182,41 @@ export function haftPose(root, by, prop, stored, form) {
     side.crossVectors(up, front);
 
     if (lance) {
-      by.socket_hand_r.getWorldPosition(center);
-      axis.subVectors(by.socket_hand_l.getWorldPosition(tmp), center);
-      const width = axis.length();
-      if (width < 0.001) axis.copy(front);
-      else axis.divideScalar(width);
-      // The rear hand is the fixed driving grip. The front hand can
-      // slide along the shaft, but can never push it out of the fist.
+      // Carry on the fighting line, with the butt beside the rear hip.
+      // The lead hand is already forward when the next action starts.
+      const run = smooth(speed, .4, 4);
+      grip.lerpVectors(by.upperarm_r.getWorldPosition(tmp), by.upperarm_l.getWorldPosition(w), .5);
+      center.copy(grip).addScaledVector(side, -.342).addScaledVector(up, -.308).addScaledVector(front, -.078 + .04 * run);
+      axis.copy(front).addScaledVector(side, .484 + .15 * run).addScaledVector(up, .19 + .245 * run).normalize();
       right.hand.getWorldPosition(driveWrist);
       right.slide = 0;
-      arms[1].slide = clamp(width, .39, .59);
+      arms[1].slide = .514 - .041 * run;
       lock = false;
-      attack = 0;
+      attack = .52;
       for (const t of takes) {
-        if (!t.pointWork || !t.k) continue;
-        const f = t.ready * t.k;
-        const swing = t.sweep;
-        const x = -.39 + (swing ? .04 + .065 * swing * (t.arc - .5) : .096 * t.drive);
-        const y = -.23 + (swing ? swing * (.10 - .15 * t.arc) : -.04 * t.load);
-        // Draw the butt back before crossing the target on the reverse
-        // wind-up. Clear it again before rolling back into guard.
-        const z = swing ? .22 - (swing < 0 ? .41 * (1 - t.drive) : 0) : -.172 + .441 * t.drive;
+        if (!t.pointWork || t.sword || !t.k || !t.ready) continue;
+        const f = t.ready * t.k, swing = t.sweep;
+        const extension = t.drive, arc = t.arc;
+        // A beat pushes one hand across as the other draws back. The
+        // height of the butt changes before the head accelerates.
+        const reverse = swing < 0 ? smooth(speed, .25, 2.5) : 0;
+        const x = swing ? -.333 + swing * (.18 * arc - .072) - .026 * run - .124 * reverse : -.355 + (.116 - .121 * run) * extension;
+        const y = swing ? -.253 + swing * (.065 - .172 * arc) - .08 * reverse * (1 - extension) : -.261 + (t.finish ? .154 - .115 * run : .087) * extension;
+        const z = -.117 * run * extension + (swing ? -.093 + .269 * extension + .127 * reverse : -.214 + (t.finish ? .503 : .46) * extension);
         grip.lerpVectors(by.upperarm_r.getWorldPosition(tmp), by.upperarm_l.getWorldPosition(w), .5);
         grip.addScaledVector(side, x).addScaledVector(up, y).addScaledVector(front, z);
         aim.copy(t.aim).applyQuaternion(root.getWorldQuaternion(q)).add(root.getWorldPosition(tmp));
         dir.subVectors(aim, grip).normalize();
         lock = !swing && f > .99;
         if (swing) {
-          dir.applyAxisAngle(up, swing > 0 ? .73 - 1.18 * t.arc : -.50 + .93 * t.arc);
-          dir.addScaledVector(up, swing * (.21 - .335 * t.arc)).normalize();
+          dir.applyAxisAngle(up, swing * ((swing < 0 ? .596 - .214 * reverse : .702) - 1.22 * arc));
+          dir.addScaledVector(up, swing * (.26 - .43 * arc)).normalize();
         }
         center.lerp(grip, f);
-        if (swing < 0) center.addScaledVector(front, -.15 * Math.sin(Math.PI * f));
         axis.lerp(dir, f).normalize();
-        arms[1].slide = MathUtils.lerp(arms[1].slide, .40 - .17 * t.drive, f);
-        attack = Math.min(1, attack + f);
+        const spacing = swing ? .537 - .132 * extension : .536 - (t.finish ? .265 : .222) * extension;
+        arms[1].slide = MathUtils.lerp(arms[1].slide, spacing, f);
+        attack = MathUtils.lerp(attack, 1, f);
       }
       poleFrame();
       return resolve(-Infinity, 0);
