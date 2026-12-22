@@ -161,15 +161,16 @@ try {
               }
               s.bend = Math.max(s.bend, degrees(pm.sub(wr).angleTo(wr.sub(el))));
               if (sniper) {
+                // The trigger hand can clear the ear while the off hand
+                // folds up to the visor. Check both draw and stow in chest space.
                 const wrist = P('hand_l');
-                s.bend = Math.max(
-                  s.bend,
-                  degrees(
-                    P('middle_01_l')
-                      .sub(wrist)
-                      .angleTo(wrist.sub(P('lowerarm_l')))
-                  )
-                );
+                const elbow = P('lowerarm_l');
+                const palm = P('middle_01_l').sub(wrist);
+                const bend = degrees(palm.angleTo(wrist.sub(elbow)));
+                const rise = elbow.sub(P('upperarm_l')).applyQuaternion(chest).y;
+                if (!ready && (rise > 0 || bend > 30))
+                  throw Error(id + ' left arm at frame ' + i + ', elbow height ' + rise + ', wrist bend ' + bend);
+                s.bend = Math.max(s.bend, bend);
               }
             } else if (next && ready === 1) {
               // The final wrist must already be seated before the visible
