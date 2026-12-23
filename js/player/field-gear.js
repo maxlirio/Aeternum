@@ -19,7 +19,7 @@ const cache = new WeakMap();
 // on the frame uses the same weights, so hard elements stay together.
 const frame = { spine_03: 0.72, spine_02: 0.28 };
 
-function drawPack(kit, kind, base) {
+export function drawPack(kit, kind, base) {
   const { tile, panel, pipe, run } = kit;
   kit.bind(frame);
   const plate = ['recon', 'relay', 'scout'].includes(kind);
@@ -549,15 +549,20 @@ export function fitGear(pieces, id) {
   let styles = cache.get(source.geometry);
   if (!styles) cache.set(source.geometry, (styles = new Map()));
   if (!styles.has(id)) {
-    const kit = workshop(source);
+    // Keep removable back gear separate from a jacket, hood or apron,
+    // even where the two layers use the same material.
+    const cloth = workshop(source);
+    outerwear(cloth, id);
+    const meshes = cloth.finish(config?.[2]);
     if (config) {
-      drawPack(kit, ...config);
-      harness(kit, ...config);
+      const gear = workshop(source);
+      drawPack(gear, ...config);
+      harness(gear, ...config);
+      for (const part of gear.finish(config[2])) meshes.push({ ...part, backpack: true });
     }
-    outerwear(kit, id);
-    styles.set(id, kit.finish(config?.[2]));
+    styles.set(id, meshes);
   }
-  for (const { geometry, name, color } of styles.get(id)) {
+  for (const { geometry, name, color, backpack } of styles.get(id)) {
     const metal = name === 'Hardware';
     const mat = new T.MeshStandardMaterial({
       color,
@@ -568,6 +573,7 @@ export function fitGear(pieces, id) {
     const m = new T.SkinnedMesh(geometry, mat);
     m.name = name;
     m.userData.kit = true;
+    if (backpack) m.userData.backpack = true;
     m.bind(source.skeleton, source.bindMatrix);
     pieces.push([m, parent]);
   }

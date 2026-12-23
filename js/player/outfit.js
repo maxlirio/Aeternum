@@ -79,6 +79,16 @@ function tuckHem(mesh) {
 // Recolouring a worn item must not apply the two shape adjustments again.
 const fittedMeshes = new WeakSet();
 
+// The playable rig owns its back slot. NPC outfits without a loadout
+// can still carry the occupational gear that goes with their work.
+export function reserveBack(root) {
+  const outfit = root.userData.outfit;
+  if (!outfit || outfit.reserved) return;
+  outfit.reserved = true;
+  for (const [m] of outfit.file ? outfit.on : outfit.base)
+    if (m.userData.backpack) m.removeFromParent();
+}
+
 // root: the loaded body's scene. look: { file (null: the issue look), hair (its file, with a bare head), dyes: { zone: '#hex' } }. → { zones: { key: { name, colour, meshes } } } of what's on now
 export async function wear(root, look = {}, { slimSleeves = false } = {}) {
   const S = (root.userData.outfit ??= { base: null, on: [], file: null });
@@ -164,11 +174,11 @@ export async function wear(root, look = {}, { slimSleeves = false } = {}) {
       for (const q of [].concat(m.material)) q.dispose();
     }
     for (const [m, p] of S.base) {
-      if (fresh) p.remove(m);
+      if (fresh || (S.reserved && m.userData.backpack)) p.remove(m);
       else p.add(m);
     }
     S.on = fresh || [];
-    for (const [m, p] of S.on) p.add(m);
+    for (const [m, p] of S.on) if (!S.reserved || !m.userData.backpack) p.add(m);
     S.file = file;
     S.cut = cut;
   }

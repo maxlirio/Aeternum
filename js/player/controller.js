@@ -29,6 +29,8 @@ export class Controller {
     this.pos = pos.slice();
     this.vel = [0, 0, 0];
     this.grounded = false;
+    this.fuel = 1;
+    this.thrust = this.brake = 0;
     this.facing = 0;            // radians, 0 = +z
     this.speed = 0;
     this.mode = 'walk';         // 'walk' | 'mantle' | 'ladder' | 'seat'
@@ -149,6 +151,7 @@ export class Controller {
   }
   advance(dt, input, speedFactor) {
     this.climbing = false;
+    this.thrust = 0;
     if (this.stun > 0) { this.stun -= dt; input = { ...input, fwd: 0, right: 0, run: false, jump: false }; }      // knocked over: no say in the matter
     if (this.mode === 'wall') return this.stepWall(dt, input);
     if (this.mode === 'mantle') return this.stepMantle(dt);
@@ -161,6 +164,8 @@ export class Controller {
     const F = w.planet && w.flora !== false && this.grounded && !this.where && !this.onRock && !this.swimming ? this.feelAt(x, y, z) : null; if (!F) this.feel = null;
     if (F) speedFactor *= F.speed;
     if (this.swimming) { speedFactor *= 0.42; input = { ...input, jump: false }; }
+    if (this.grounded || !input.jetpack || this.swimming) this.brake = 0;
+    if (this.grounded && input.jetpack && !this.swimming) this.fuel = Math.min(1, this.fuel + dt / 3);
     // desired horizontal velocity in camera space
     let mx = input.right, mz = input.fwd;
     const ml = Math.hypot(mx, mz); if (ml > 1) { mx /= ml; mz /= ml; }
@@ -224,6 +229,28 @@ export class Controller {
       const as = 2 * S.omega * this.vel[1] * dt; this.vel[0] += S.sdir[0] * as; this.vel[2] += S.sdir[1] * as;
     } else this.vel[1] -= GRAVITY * dt;
 
+    // Hold a jump past takeoff for a controlled burn. Use ordinary capsule
+    // movement and ceilings so a boost cannot put us through a floor.
+    if (input.jetpack && !this.swimming && !this.grounded && !this.spin && !(this.stun > 0)) {
+      if (input.jumpHeld && this.offT > .17 && this.fuel > 0) {
+        const burn = Math.min(dt, this.fuel * 1.12);
+        this.fuel = Math.max(0, this.fuel - burn / 1.12);
+        this.thrust = 1;
+        this.vel[1] = Math.min(6.15, this.vel[1] + 19.5 * burn);
+        this.vel[0] += (tx - this.vel[0]) * Math.min(1, 2.4 * burn);
+        this.vel[2] += (tz - this.vel[2]) * Math.min(1, 2.4 * burn);
+        // A small, separate braking reserve covers the return from this
+        // jump. A long drop can still exhaust it and cause fall damage.
+        this.brake = Math.min(.82, this.brake + burn);
+        this.jumpBuf = 0;
+      } else if (this.vel[1] < -7 && this.brake > 0) {
+        const brake = Math.min(dt, this.brake);
+        this.brake -= brake;
+        this.vel[1] = Math.min(-7, this.vel[1] + 14 * brake);
+        this.thrust = .35;
+      }
+    }
+
     // horizontal move + wall resolution
     const ground = (u, v, level) => w.walkGround ? w.walkGround(u, v, level) : w.groundAt(u, v, level);
     const move = (u, v) => w.walkMove ? w.walkMove(x, z, y, u, v, this.slide ? 1 : 1.75)
@@ -262,14 +289,14 @@ export class Controller {
     y += this.vel[1] * dt;
     if (this.climbing) { y = Math.max(y, g1.h); this.vel[1] = 0; }
     const ceil = w.ceilingAt(x, z, this.pos[1]), hh = this.slide ? 1.0 : 1.8;
-    if (y + hh > ceil && this.vel[1] > 0) { y = ceil - hh; this.vel[1] = 0; }
+    if (y + hh > ceil && this.vel[1] > 0) { y = ceil - hh; this.vel[1] = this.thrust = 0; }
     const g = ground(x, z, Math.max(y, this.pos[1]));
     if(this.hullSupport){
       const floor=w.climbContact?.hullFloor([x,y,z]);
       if(floor==null || this.vel[1]>0 || floor<g.h-.1)this.hullSupport=false;
       else {g.h=floor;g.where={deck:true,roof:true};}
     }
-    if (!this.grounded && input.jump && this.vel[1] > -16 && (this.grabWall(true) || this.grabForm())) return;      // in the air, at a wall: catch it
+    if (!this.grounded && !this.thrust && input.jump && this.vel[1] > -16 && (this.grabWall(true) || this.grabForm())) return;      // in the air, at a wall: catch it
     // deep water holds you up: you swim at the surface, and a fall into it is only a splash
     const wy = !g.where && w.planet ? this.waterAt(x, z, g.h) : null;
     if (wy !== null && y <= wy - SWIM_DEPTH + 0.02) { y += (wy - SWIM_DEPTH - y) * Math.min(1, 12 * dt); if (y < wy - SWIM_DEPTH - 1.2) y = wy - SWIM_DEPTH - 1.2; if (this.vel[1] < 0) this.vel[1] *= Math.exp(-dt * 9); if (this.vel[1] > -0.2) this.vel[1] = 0; this.grounded = true; this.swimming = true; }
@@ -281,6 +308,7 @@ export class Controller {
     else { if (this.swimming && wy !== null) { y = wy - SWIM_DEPTH; this.vel[1] = 0; this.grounded = true; } else { this.grounded = false; this.swimming = false; } }
     this.speed = Math.hypot(x - this.pos[0], z - this.pos[2]) / Math.max(dt, 1e-6);
     this.pos = [x, y, z];
+    if (this.grounded) this.thrust = this.brake = 0;
     this.where = g.where; this.onRock = g.rock || null;
   }
   // up the side of a stone ahead too tall to pull yourself onto

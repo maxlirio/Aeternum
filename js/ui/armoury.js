@@ -201,7 +201,7 @@ export function armoury(A) {
   });
   let standFrame;
   if (rehearse) {
-    window.render_game_to_text = () => JSON.stringify(watching ? deck.state() : { mode: 'armoury', tab, inHand, selection: see, loadout: A.kit().loadout, presentation: show.state(), ready: !!avatar?.heldObject()?.userData.ready, weights: avatar?.weights() });
+    window.render_game_to_text = () => JSON.stringify(watching ? deck.state() : { mode: 'armoury', tab, inHand, selection: see, loadout: A.kit().loadout, presentation: show.state(), ready: !!avatar && (inHand ? !!avatar.heldObject()?.userData.ready : avatar.weaponReady(null)), weights: avatar?.weights() });
     window.advanceTime = ms => { if (watching) renderBout(ms / 1000);
       else for (let t=ms/1000;t>1e-6;t-=1/60) standFrame(Math.min(t,1/60)); };
   }
@@ -211,6 +211,7 @@ export function armoury(A) {
   const dress = L => dressing = dressing.then(() => avatar ? wear(avatar.object, L).catch(err => { console.warn('armoury look', err); return null; }) : null);
   // Preview swaps are immediate. Equipping a previewed weapon still
   // gets a performance, once the persistence callback has succeeded.
+  let showingJet = false;
   const take = id => {
     show.stop();
     if (!avatar) return;
@@ -222,6 +223,14 @@ export function armoury(A) {
       preview[tab] = id;
     }
     avatar.setLoadout(preview);
+    const pack = tab === 'primary' && id === 'jetpack';
+    if (pack !== showingJet) {
+      showingJet = pack;
+      const angle = pack ? Math.PI + .42 : .98;
+      yawTo = yaw + Math.atan2(Math.sin(angle - yaw), Math.cos(angle - yaw));
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) yaw = yawTo;
+    }
+    if (id === 'jetpack') id = null;
     if (inHand===id) return;
     inHand=id;
     avatar.aimGun(0,0);
@@ -238,6 +247,13 @@ export function armoury(A) {
       const [x, y, z] = room.rack.slots[i], g = new THREE.Group(), L = W.hi[2] - W.lo[2], sc = Math.min(1, 1.25 / L); m.position.set(0, -W.hi[1], -(W.lo[2] + W.hi[2]) / 2); g.add(m); g.rotation.y = Math.PI / 2; g.scale.setScalar(sc); g.position.set(x, y, z); m.traverse(o => { if (o.isMesh) o.castShadow = true; }); next.push(g); }
     if (dead || hang.n!==tk) return;
     for (const g of racked) S.remove(g); racked = next; for (const g of racked) S.add(g); };
+  const jetIcon = `<svg viewBox="0 0 96 58" height="54" aria-hidden="true">
+    <g stroke="#8ba4ae" stroke-width="1.5" fill="#293d49">
+      <rect x="33" y="9" width="30" height="35" rx="6"/><path d="M40 16h16m-16 5h16m-16 5h16"/>
+      <rect x="20" y="6" width="14" height="34" rx="6"/><rect x="62" y="6" width="14" height="34" rx="6"/>
+      <path d="M20 16h14m-14 16h14m28-16h14M62 32h14M22 40l-3 6h16l-3-6m32 0-3 6h16l-3-6"/>
+    </g><path stroke="#7be3ef" stroke-width="3" d="M22 49h10m32 0h10m-30-14h8"/>
+    </svg>`;
   const statBars = it => { const W = ARMS[it.id]; if (!W) return ''; const bar = (l, v) => `<span>${l}</span><i><u style="width:${Math.round(Math.max(0.04, Math.min(1, v)) * 100)}%"></u></i>`;
     return `<div class="bars">${bar('Damage', W.dmg / 170)}${bar('Rate', W.ranged ? 0.07 / W.every * 1.0 : 0.5 / W.every)}${bar(W.ranged ? 'Range' : 'Reach', W.ranged ? W.reach / 420 : W.reach / 3)}${bar('Handling', 1 - W.kg / 10)}</div>`; };
   const draw = () => {
@@ -254,7 +270,7 @@ export function armoury(A) {
     if (tab === 'outfit') { $('.stock').innerHTML = `<h3>${e(label)} <span></span></h3>${wardrobe.html()}`; wardrobe.mount(root); return; }
     const items = A.itemsOf(tab), on = K.loadout[tab], cur = items.find(q => q.id === (see || on)) || items[0];
     const cards = items.map(it => { const own = !!K.owned[it.id], adv = ARMS[it.id]?.adv, W = ARMS[it.id];
-      return `<button class="kit${own ? ' own' : ''}${it.id === on ? ' on' : ''}${it.id === cur?.id ? ' see' : ''}${!own && cr < it.value ? ' far' : ''}" data-see="${it.id}"><span class="kt">${it.id === on ? 'Equipped' : own ? 'Owned' : it.value + ' cr'}</span><div class="pic">${adv ? `<img data-pic="${adv}" alt="">` : `<i>${e(it.name.split(' ').map(w => w[0]).join('').slice(0, 3).toUpperCase())}</i>`}</div>${W?.effect ? `<span class="ability">${e(W.effect.label)}</span>` : ''}<div class="nm"><b>${e(it.name)}</b><small>${W ? `${W.dmg} dmg · ${W.ranged ? Math.round(60 / W.every) + '/min · ' + W.reach + ' m' : W.reach + ' m reach'}` : e(it.say || '')}</small></div></button>`; }).join('');
+      return `<button class="kit${own ? ' own' : ''}${it.id === on ? ' on' : ''}${it.id === cur?.id ? ' see' : ''}${!own && cr < it.value ? ' far' : ''}" data-see="${it.id}"><span class="kt">${it.id === on ? 'Equipped' : own ? 'Owned' : it.value + ' cr'}</span><div class="pic">${it.id === 'jetpack' ? jetIcon : adv ? `<img data-pic="${adv}" alt="">` : `<i>${e(it.name.split(' ').map(w => w[0]).join('').slice(0, 3).toUpperCase())}</i>`}</div>${W?.effect ? `<span class="ability">${e(W.effect.label)}</span>` : ''}<div class="nm"><b>${e(it.name)}</b><small>${W ? `${W.dmg} dmg · ${W.ranged ? Math.round(60 / W.every) + '/min · ' + W.reach + ' m' : W.reach + ' m reach'}` : e(it.say || '')}</small></div></button>`; }).join('');
     const own = cur && !!K.owned[cur.id], fixed = tab === 'armour' || tab === 'carry';
     const act = !cur ? '' : cur.id === on ? `<small class="equipped">✓ Equipped</small>${fixed ? '' : `<button data-fit="" class="ghost">Unequip</button>`}` : own ? `<button data-fit="${cur.id}" class="primary">${(tab === 'sidearm' && K.loadout.melee === cur.id) || (tab === 'melee' && K.loadout.sidearm === cur.id) ? 'Swap sides' : 'Equip'}</button>` : `<button data-buy="${cur.id}" class="primary" ${hasSave && cr >= cur.value ? '' : 'disabled'}>Buy &amp; equip · ${cur.value} cr</button><small>${!hasSave ? 'Buying opens once you\'ve begun.' : cr < cur.value ? `${cur.value - cr} cr short` : ''}</small>`;
     const scroll = $('.cards')?.scrollTop || 0;

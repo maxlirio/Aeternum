@@ -3,7 +3,7 @@
 // game/outfits.js); the body on the stand is the game's own, dressed by the same code that dresses you in the world (player/outfit.js).
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { wear } from '../player/outfit.js';
+import { wear, reserveBack } from '../player/outfit.js';
 import { OUTFITS, DYES, BASE, dyeKey, hasLook, lookOf, zonesOf, worn } from '../game/outfits.js';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -32,7 +32,7 @@ export class Wardrobe {
     let line = null; const rows = Object.entries(OUTFITS).filter(([id]) => hasLook(id)).sort((a, b) => LINES.indexOf(a[1].line) - LINES.indexOf(b[1].line) || a[1].value - b[1].value).map(([id, O]) => {
       const key = 'outfit_' + id, own = !!K.owned[key], head = O.line !== line ? `<li class="head">${esc(line = O.line)}</li>` : '';
       return `${head}<li data-see="${id}" class="${id === on ? 'on' : ''}${id === look ? ' see' : ''}"><div><b>${esc(O.name)}</b><small>${esc(O.say)}</small></div>${own ? (id === on ? '<span class="tag">Worn</span>' : `<button data-wear="${id}">Wear</button>`) : `<button data-buy="${key}" ${A.hasSave && cr >= O.value ? '' : 'disabled'} class="buy">${O.value} cr</button>`}</li>`; }).join('');
-    const Z = zonesOf(look, this.zones), ownLook = !!K.owned['outfit_' + look];
+    const Z = zonesOf(look, this.zones).filter(z => z.key !== 'pack'), ownLook = !!K.owned['outfit_' + look];
     const zones = Z.map(z => `<div class="zone"><small>${esc(z.name)}</small><div class="sw"><button class="dye${!dyes[z.key] ? ' on' : ''}" data-zone="${z.key}" data-dye="" title="As made" style="background:${z.colour}"></button>${Object.entries(DYES).map(([id, D]) => { const own = !!K.owned[dyeKey(id)], cur = dyes[z.key] === id;
       return `<button class="dye${cur ? (own && saved[z.key] === id ? ' on' : ' try') : ''}${own ? '' : ' lock'}" data-zone="${z.key}" data-dye="${id}" title="${esc(D.name)}${own ? '' : ` · ${D.value} cr`}" style="background:${D.hex}"></button>`; }).join('')}</div></div>`).join('');
     // what trying things on would cost: dyes on the stand you don't own
@@ -83,6 +83,6 @@ class Stand {
   }
   fit(host) { const w = host.clientWidth || 250, h = host.clientHeight || 400; this.R.setSize(w, h, false); this.cam.aspect = w / h; this.cam.updateProjectionMatrix(); const d = 1.02 / Math.tan(this.cam.fov * Math.PI / 360) / Math.min(1, this.cam.aspect * 1.9); this.cam.position.set(0, 1.0, d); this.cam.lookAt(0, 0.93, 0); }
   // one change of clothes at a time; the last one asked for is the one that's left on
-  show(look) { this.want = look; return this.busy ||= this.ready.then(async () => { let r = null; while (this.want) { const L = this.want; this.want = null; try { r = await wear(this.body, L); } catch (e) { console.warn('wardrobe', e); } } this.busy = null; return r; }); }
+  show(look) { this.want = look; return this.busy ||= this.ready.then(async () => { let r = null; while (this.want) { const L = this.want; this.want = null; try { r = await wear(this.body, L); reserveBack(this.body); } catch (e) { console.warn('wardrobe', e); } } this.busy = null; return r; }); }
   dispose() { cancelAnimationFrame(this.raf); this.R?.dispose(); this.R?.forceContextLoss?.(); this.canvas.remove(); this.R = null; }
 }

@@ -258,7 +258,9 @@ let recent = null;
 const fighterOf = tier => ['interceptor', 'interceptor', 'striker', 'striker', 'warden', 'warden'][tier.i];
 function loadout(meta, inventory) {
   const tier = tierOf(meta.record?.renown || 0);
-  const gear = fitted(kitOf(meta, inventory)).weapons.map(id => CATALOGUE[id]?.name || id);
+  const equipped = fitted(kitOf(meta, inventory));
+  const gear = equipped.weapons.map(id => CATALOGUE[id]?.name || id);
+  if (equipped.jetpack) gear.unshift(CATALOGUE.jetpack.name);
   return { gear: gear.join(' · ') || 'Unarmed', fighter: fighterOf(tier) };
 }
 
@@ -3910,6 +3912,8 @@ async function start(fresh) {
     ride = railTrip = railStep = gunPost = bootHold = null;
     fieldTools.detach(ctrl);
     fieldTools.charge = fieldTools.can = null;
+    ctrl.thrust = ctrl.brake = 0;
+    ctrl.fuel = 1;
     keys.clear();
     trigger = wantShot = aimHeld = aimBtn = aimStick = proned = crouched = false;
     jumpQueued = slideQueued = false;
@@ -4456,6 +4460,8 @@ async function start(fresh) {
       if(transport || ctrl.swimming || pilot?.phase==='walk')trigger=wantShot=aimHeld=aimStick=false;
       if (settling.size) settleDamage(dt);
       fieldTools.step(dt, ctrl, canUseTools());
+      ctrl.thrust = 0;
+      input.jetpack = store.meta.kit?.loadout.primary === 'jetpack' && canUseTools() && !fieldTools.rope && !proned;
       { const now = performance.now() / 1000, armed = heldRanged() && !flight && !ride && ctrl.mode === 'walk' && !tankV;
         fireControl.update(armed ? WEAPONS[player.weapon] : null,dt,aimHeld && scoped() && ctrl.speed < .35,now);
         if (armed && (trigger || wantShot)) attack();
@@ -4671,13 +4677,17 @@ async function start(fresh) {
     { const v = ctrl.vel || [0, 0, 0], a = Math.atan2(v[0], v[2]) - ctrl.facing; avatar.moveDir?.(Math.atan2(Math.sin(a), Math.cos(a))); }
     if ((ctrl.stun || 0) > 0.3 && !(lastStun > 0) && avatar.knockedDown) avatar.knockedDown(ctrl.stun + 0.6); lastStun = ctrl.stun || 0;
     avatar.setProne?.(proneK > 0.5);
+    const jet = store.meta.kit?.loadout.primary === 'jetpack' && !stow && canUseTools();
+    const flyingOnPack = jet && !ctrl.grounded && (ctrl.thrust > 0 || ctrl.brake > 0);
+    avatar.thrust?.(flyingOnPack ? ctrl.thrust : 0, paused ? 0 : dt, flyingOnPack ? ctrl.vel[1] : null);
     avatar.update(paused ? 0 : dt, ride ? 0 : ctrl.speed, ctrl.grounded, ride || dying ? null : climbPose, ride ? 'sit' : ctrl.mode === 'seat' ? ctrl.seat.pose : ctrl.swimming ? 'swim' : ctrl.stun > 0 && ctrl.grounded && !avatar.knockedDown ? 'lie' : null);
     if (ride?.T.kind === 'bike') rideBike(avatar.rig, ride.T, ride, toRender(...ride.pos));
     avatar.object.visible = !flight && !(ride && ride.T.kind !== 'bike');     // (inside a ship, car, van or truck you're out of sight; on a bike you sit on top of it)
     const reel = fieldTools.rope;
     const cablePose = reel && grapplePose(ctrl.pos, ctrl.facing, reel.p, (reel.age-reel.launch)/reel.duration);
     toolView.update(fieldTools, cablePose?.limbs.rh.p);
-    ui.fieldKit(fieldTools, canUseTools() && !paused && !scoped());
+    if (flyingOnPack && ctrl.thrust && !paused) sound.boost(ctrl.thrust);
+    ui.fieldKit(fieldTools, canUseTools() && !paused && !scoped(), jet ? ctrl : null);
     const passenger=airlift.player?.seats[0];
     if(passenger?.rope)avatar.climb?.(fastRopePose(passenger.pos,passenger.facing,passenger.rope),toRender);
     else if (cablePose) avatar.climb?.(cablePose, toRender);

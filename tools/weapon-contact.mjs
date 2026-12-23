@@ -163,7 +163,7 @@ try {
         const leftPalm = root.getObjectByName('middle_01_l');
         let frames = 0, supported = 0, crossDraws = 0;
         for (const slot of mode === 'rifles' ? ['primary'] : ['sidearm', 'melee', 'primary']) {
-          for (const { id } of itemsOf(slot)) {
+          for (const { id } of itemsOf(slot).filter(item => item.weapon)) {
             const key = ARMS[id].adv;
             if (mode === 'rifles' ? !forwardPickup(ARMS_BY_MODEL[key])
               : slot === 'primary' && ARMS_BY_MODEL[key].family !== 'marksman') continue;
@@ -369,7 +369,7 @@ try {
         const { itemsOf } = await import('/js/game/service.js');
         const seen = new Set();
         for (const slot of mode === 'carry' ? ['primary'] : ['sidearm', 'melee']) {
-          for (const { id } of itemsOf(slot)) {
+          for (const { id } of itemsOf(slot).filter(item => item.weapon)) {
             const key = slot + ARMS[id].adv;
             if (seen.has(key)) continue;
             seen.add(key);

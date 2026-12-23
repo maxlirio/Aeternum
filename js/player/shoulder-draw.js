@@ -93,7 +93,7 @@ export function shoulderDraw(by, hands, slot, source, t) {
   const gripOffset = offset.clone().applyQuaternion(wrap);
   if (!ranged) gripOffset.z = 0;
   const latch = pos(carrier).add(gripOffset.applyQuaternion(dock));
-  const pole = shoulder.clone().add(ranged ? dir(-0.93, 0.95, 0.62) : dir(barrel?.short ? -.17 : -.24, 1, 0.62));
+  const pole = shoulder.clone().add(ranged ? dir(-0.93, 0.95, 0.62) : dir(barrel ? -.81 : -.40, .87, .66));
   solveLimb(upper, elbow, hand, latch, pole);
   const caughtUpper = pos(elbow).sub(shoulder).normalize(),
     caughtFore = pos(hand).sub(pos(elbow)).normalize();
@@ -105,7 +105,7 @@ export function shoulderDraw(by, hands, slot, source, t) {
     [0, dir(-0.34, -0.91, 0.12), dir(-0.02, -0.61, 0.79)],
     [0.089, dir(-0.4, -0.715, 0.57), dir(0.14, 0.54, 0.84)],
     [barrel?.short ? .167 : .157, dir(-0.575, 0.015, 0.81), dir(0.24, 0.965, -0.04)],
-    [0.232, ranged ? dir(-0.7, 0.56, 0.43) : dir(-0.5, 0.61, 0.61), dir(0.32, 0.045, -0.95)],
+    [0.232, ranged ? dir(-0.7, 0.56, 0.43) : dir(barrel ? -.78 : -.5, .61, .61), dir(0.32, 0.045, -0.95)],
     pick,
   ];
   // Each key carries upper arm and forearm directions in chest space.
@@ -123,7 +123,7 @@ export function shoulderDraw(by, hands, slot, source, t) {
       ]
     : [
         [freeAt, caughtUpper, caughtFore],
-        [0.455, dir(-0.54, 0.82, 0.22), dir(0.1, -0.15, -0.985)],
+        [0.455, dir(barrel ? -.73 : -.54, .82, .22), dir(0.1, -0.15, -0.985)],
         [0.53, dir(-0.65, 0.54, 0.54), dir(-0.14, 0.54, -0.83)],
         [0.605, dir(-0.66, 0.29, 0.71), dir(0.075, 0.93, -0.36)],
         ...(barrel

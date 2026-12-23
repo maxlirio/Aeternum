@@ -250,6 +250,10 @@ export class Sound {
     this.play(p,[['gauge',.86,big?.66:.94],['blast',big?.85:.43,big?.88:1.34,.012],
       ['roll',big?.55:0,.95,.08],['shut',.22,1.3,.16]],{reach:big?44:19,limit:2400,key:'cannon',interval:.045});
   }
+  boost(power) {
+    this.play(null, [['jet', .36, .91, 0, .29], ['foam', .12, .68, 0, .26]],
+      { gain: power, key: 'back-thrusters', interval: .19, immediate: true });
+  }
   rocket(p){this.play(p,[['gauge',.63,.76],['jet',.7,1.56,.041,1.21],['foam',.26,.87,.107,.82]],{reach:17,limit:440});}
   clink(p){this.play(p,[['pin',.29,.81*vary(.15)],['bolt',.22,1.16]],{reach:4,limit:21});}
   door(p,open){this.play(p,[[open?'open':'shut',.36,.91*vary(.07)],['slide',.19,.8,open?0:.52]],{reach:5,limit:30});}

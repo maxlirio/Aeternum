@@ -83,10 +83,12 @@ const CARRY = {
 const say = weaponCard;
 export const CATALOGUE = {
   ...Object.fromEntries(Object.entries(ARMS).map(([id, A]) => [id, { name: A.name, slot: slotOf(A), value: A.value, weapon: true, say: say(A) }])),
+  jetpack: { name: 'Kestrel jetpack', slot: 'primary', value: 0,
+    say: 'Takes the back slot. Hold Space through a jump to boost, release to coast. Recharges on the ground.' },
   ...ARMOUR, ...CARRY, ...WARDROBE,      // (the looks and the dyes: game/outfits.js)
 };
 export const SLOTS = [['primary', '1 · Back'], ['sidearm', '2 · Right thigh'], ['melee', '3 · Left thigh'], ['armour', 'Armour'], ['carry', 'Carried'], ['outfit', 'Outfit']];
-export const ISSUE = { rifle: 1, knife: 1, vest: 1, webbing: 1, [ISSUE_OUTFIT]: 1 };      // what everyone starts with
+export const ISSUE = { rifle: 1, jetpack: 1, knife: 1, vest: 1, webbing: 1, [ISSUE_OUTFIT]: 1 };      // what everyone starts with
 for (const id of Object.keys(ISSUE)) CATALOGUE[id] = { ...CATALOGUE[id], value: 0, issue: true };
 export const itemsOf = slot => Object.entries(CATALOGUE).filter(([, C]) => fits(slot, C)).map(([id, C]) => ({ id, ...C })).sort((a, b) => a.value - b.value);
 
@@ -130,8 +132,9 @@ export function fit(K, slot, id) {
 // what you go in with: the weapons in the order you'd reach for them, the shield your armour gives, what's on your belt
 export function fitted(K) {
   const L = K.loadout, A = CATALOGUE[L.armour] || ARMOUR.vest, C = CATALOGUE[L.carry] || CARRY.webbing;
-  const mounts = MOUNTS.map(slot => L[slot] || null);
-  return { mounts, weapons: mounts.filter(Boolean), hand: L.primary || L.sidearm || L.melee || null, shield: Math.ceil(A.shield * (K.condition?.[L.armour]?.hp ?? 100) / 100), nades: C.nades, rockets: C.rockets + (ARMS[L.primary]?.launcher ? 5 : 0) };      // (a launcher comes with rounds of its own)
+  // A back unit is fitted equipment, never a weapon to draw or give to the player.
+  const mounts = MOUNTS.map(slot => CATALOGUE[L[slot]]?.weapon ? L[slot] : null);
+  return { mounts, weapons: mounts.filter(Boolean), hand: mounts.find(Boolean) || null, jetpack: L.primary === 'jetpack', shield: Math.ceil(A.shield * (K.condition?.[L.armour]?.hp ?? 100) / 100), nades: C.nades, rockets: C.rockets + (ARMS[L.primary]?.launcher ? 5 : 0) };      // (a launcher comes with rounds of its own)
 }
 
 

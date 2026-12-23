@@ -6,9 +6,10 @@ import * as T from 'three';
 const V = T.Vector3;
 const chest = { spine_03: 1 };
 export function workshop(source) {
-  const sk = source.skeleton;
-  const ids = new Map(sk.bones.map((b, i) => [b.name, i]));
-  const local = sk.boneInverses[ids.get('pelvis')].clone().multiply(source.bindMatrix).invert();
+  // Rigid equipment can also use the workshop without a skin.
+  const sk = source?.skeleton;
+  const ids = new Map(sk?.bones.map((b, i) => [b.name, i]));
+  const local = sk?.boneInverses[ids.get('pelvis')].clone().multiply(source.bindMatrix).invert();
   const batches = new Map();
   const colour = new T.Color();
   let batch,
@@ -29,6 +30,7 @@ export function workshop(source) {
   function point(x, y, d) {
     batch.positions.push(x * 0.001, y * 0.001, -d * 0.001);
     batch.colors.push(colour.r, colour.g, colour.b);
+    if (!sk) return;
     const w = typeof weights === 'function' ? weights(x, y, d) : weights;
     let n = 0;
     for (const k in w) {
@@ -159,11 +161,11 @@ export function workshop(source) {
       const g = new T.BufferGeometry();
       g.setAttribute('position', new T.Float32BufferAttribute(b.positions, 3));
       g.setAttribute('color', new T.Float32BufferAttribute(b.colors, 3));
-      g.setAttribute('skinIndex', new T.Uint16BufferAttribute(b.bones, 4));
-      g.setAttribute('skinWeight', new T.Float32BufferAttribute(b.weights, 4));
+      if (sk) g.setAttribute('skinIndex', new T.Uint16BufferAttribute(b.bones, 4));
+      if (sk) g.setAttribute('skinWeight', new T.Float32BufferAttribute(b.weights, 4));
       g.setIndex(b.index);
       g.computeVertexNormals();
-      g.applyMatrix4(local);
+      if (sk) g.applyMatrix4(local);
       g.computeBoundingBox();
       g.computeBoundingSphere();
       return { geometry: g, name, color: name === 'Pack' ? base : 0xffffff };

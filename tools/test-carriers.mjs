@@ -24,7 +24,7 @@ const seen = new Set();
 let sides = 0;
 for (const slot of ['primary', 'sidearm']) {
   const back = slot === 'primary';
-  for (const { id } of itemsOf(slot)) {
+  for (const { id } of itemsOf(slot).filter(item => item.weapon)) {
     const arm = ARMS[id],
       model = ARMS_BY_MODEL[arm.adv];
     const [start, end] = carrierPattern(model, back);

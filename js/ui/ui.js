@@ -98,16 +98,19 @@ export class UI {
     $('.ltext', this.current).textContent = text;
     $('.progress b', this.current).style.width = Math.round(frac * 100) + '%';
   }
-  fieldKit(tools, visible) {
+  fieldKit(tools, visible, jet = null) {
     const row = this.kitRow ||= $('.field-kit', this.hud);
     const dot = this.kitDot ||= $('.field-dot', this.hud);
     if (row.hidden === visible) row.hidden = dot.hidden = !visible;
     if (!visible) return;
     const { grapple, smoke, breach } = tools.cool;
-    const state = [grapple,smoke,breach].map(Math.ceil).join('/') + !!tools.rope + Math.ceil(tools.charge?.fuse || 0);
+    const fuel = jet ? Math.round(jet.fuel * 100) : null;
+    const state = [grapple,smoke,breach].map(Math.ceil).join('/') + !!tools.rope + Math.ceil(tools.charge?.fuse || 0) + '/' + fuel + !!jet?.thrust;
     if (state === this.kitState) return;
     this.kitState = state;
-    row.innerHTML = [grapple, smoke, breach].map((t,i) => {
+    const boost = jet ? '<span class="' + (jet.thrust ? 'armed' : fuel ? '' : 'cool') +
+      '"><kbd>Space</kbd> Hold · Jet ' + fuel + '%</span>' : '';
+    row.innerHTML = boost + [grapple, smoke, breach].map((t,i) => {
       const live = i===0 && tools.rope || i===2 && tools.charge;
       const label = live ? i===0 ? 'Release' : 'Armed '+Math.ceil(tools.charge.fuse)+'s' : ['Grapple','Smoke','Breach'][i];
       return '<span class="'+(live ? 'armed' : t ? 'cool' : '')+'"><kbd>'+(4+i)+'</kbd> '+label+(t && !live ? ' '+Math.ceil(t)+'s' : '')+'</span>';
@@ -178,7 +181,7 @@ export class UI {
 <b>Local orbit</b> · O for the town shuttle or orbital cruise above 5 km. WASD to walk on deck, mouse or arrows to look, E at a counter, O for departures.<br><br>
 <b>Body</b>: Z or Ctrl crouch (at a full run: slide) · X lie down, X again to get up (or move off)<br>
 <b>Fighting</b>: click or hold R fire, strike · aim: hold right click, or hold Alt, or tap right click / V to keep the gun up (same again to lower it) · G grenade · Q launcher · F force, hotwire<br>
-<b>Field kit</b> · 4 grapple to an exposed floor or roof edge within 34 m, tap 4 or Space to release · 5 throw smoke to break sightlines · 6 plant a timed charge on the exterior wall in your sights within 16 m. Stand clear. The kit recharges automatically.<br>
+<b>Field kit</b> · With a jetpack equipped, hold Space through takeoff to boost. Release to coast and land to recharge. 4 grapple to an exposed floor or roof edge within 34 m, tap 4 or Space to release · 5 throw smoke to break sightlines · 6 plant a timed charge on the exterior wall in your sights within 16 m. Stand clear. The kit recharges automatically.<br>
 <b>Trackpad</b>: two-finger tap puts the gun up and leaves it up, then click to fire; or V to aim and R to fire<br><br>
 On a wall: WASD climb · Shift faster · Space leap · Q let go<br>Vehicles and tanks: V driver view · W/S throttle · A/D steer · E exit<br><b>Boats</b> · E board or leave · WASD throttle and steer · Shift full power · Space stop · V helm view<br>At the water’s edge or swimming, B launches a Tern 8 and Shift+B launches a Cormorant 12.<br>Tank sight: right click or Alt · Space machine gun<br>Hover vehicles: Shift boost · Space/Q up and down when airborne<br>Flying: W/S thrust · mouse stick · A/D rudder · Space/Q lift · B brakes · X assist · V view · hold click guns · F missile · G flares</p></details>`, 'menu');
       const done = action => { window.removeEventListener('keydown',escape,true); res(action); };

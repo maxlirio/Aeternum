@@ -1,3 +1,5 @@
+import { makeJetpack } from './jetpack.js';
+import { reserveBack } from './outfit.js';
 // Mounts stay on the skeleton. During a transfer the visible model follows
 // a grip-space path between that moving mount and the current combat pose.
 import { Vector3 as V, Quaternion as Q, Euler, Matrix4, Group, MathUtils } from 'three';
@@ -74,9 +76,14 @@ function mount(root, by, planet, id, index, sling, supportHand) {
   function build() {
     const form = carrierForm(gun, model, roll, back);
     const band = back ? null : fitThigh(root, bone, carrier, form, side, along);
-    depth = back ? -carrier.position.z : band.depth;
+    // The measured catches can be high on a short rifle. Project a
+    // separate suit attachment into their frame, including the offset
+    // from the trigger grip to the pickup point on a reversed barrel.
+    const anchor = back ? new V(0, 0, 0).sub(carrier.position)
+      .applyQuaternion(carrier.quaternion.clone().invert()).sub(pivot.position) : null;
+    depth = back ? -anchor.x : band.depth;
     disposeHardware();
-    hardware = makeCarrier(form, back, side, depth, arm.form === 'blade', band?.h, pivot.position.y);
+    hardware = makeCarrier(form, back, side, depth, arm.form === 'blade', band?.h, pivot.position.y, anchor);
     if (hardware.strap) {
       const bounds = form.rings[0].h;
       clearance = {
@@ -101,7 +108,7 @@ function mount(root, by, planet, id, index, sling, supportHand) {
         const backAxis = new V(0, 0, -1).applyQuaternion(R(bone));
         const origin = P(carrier);
         sling(gun, R(carrier).multiply(roll), origin, backAxis);
-        carrier.position.z = Math.min(barrel?.short ? -.25 : -.193, bone.worldToLocal(origin).z - .023);
+        carrier.position.z = Math.min(barrel?.short ? -.216 : -.191, bone.worldToLocal(origin).z - .008);
         build();
         fitted = suit;
       }
@@ -377,6 +384,7 @@ function transfer(root, by, hands, slot, source, t, stowing, clearTool) {
 
 export function weaponCarry(root, by, hands, held, equip, sling) {
   const rack = [null, null, null];
+  let pack;
   const swingR = looseHand(by, false),
     swingL = looseHand(by, true);
   const clearTool = (weight) => swingR(rack[1], weight);
@@ -459,6 +467,16 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
   return {
     load(planet, loadout, inventory) {
       if (!planet) return;
+      reserveBack(root);
+      if (loadout?.primary === 'jetpack') {
+        if (!pack) {
+          pack = makeJetpack();
+          by.spine_03.add(pack.unit);
+        }
+      } else if (pack) {
+        pack.unit.removeFromParent();
+        pack = null;
+      }
       for (let i = 0; i < 3; i++) {
         const item = loadout?.[MOUNTS[i]];
         const id = item && ARMS[item]?.adv && (!inventory || inventory.some((q) => q.id === item)) ? item : null;
@@ -487,6 +505,7 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
       if (!active || !find(active)?.barrel?.short) return 0;
       return action ? ease(action.drawing ? action.age : action.duration - action.age, 0, .15) : 1;
     },
+    thrust(power, dt) { pack?.thrust(power, dt); },
     handling() {
       return action ? (action.drawing ? 'Drawing ' : 'Stowing ') + ARMS[active].name : '';
     },
@@ -497,7 +516,7 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
     ready(id) {
       return !action && active === id && (!id || !!held.children[0]?.userData.ready);
     },
-    update(dt, free, offhand) {
+    update(dt, free, offhand, running) {
       for (const slot of rack)
         if (slot) {
           slot.align();
@@ -509,8 +528,8 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
           blendFrom(release.pose, 1 - ease(release.age, 0, 0.21));
           if (release.age >= 0.21) release = null;
         }
-        if (free && (!active || find(active)?.tool)) swingR(rack[1], 1);
-        if (free && (!active || offhand)) swingL(rack[2], 1);
+        if (free && (!active || find(active)?.tool)) swingR(rack[1], 1, running);
+        if (free && (!active || offhand)) swingL(rack[2], 1, running);
         return;
       }
       const { slot, drawing, duration } = action;

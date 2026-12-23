@@ -14,7 +14,7 @@ import { startStroke, driveStroke } from './point-work.js';
 import { haftPose } from './haft-pose.js';
 import { bladePose, dropBlade, fitKnifeWrist } from './blade-pose.js';
 import { knifePose, knifeStroke } from './knife-pose.js';
-import { freeRun, cadence, plant } from './free-run.js';
+import { freeMotion, cadence, plant } from './free-run.js';
 import { meleeGaze } from './melee-gaze.js';
 import { elbowGuards } from './elbow-guard.js';
 import { weaponCarry } from './weapon-carry.js';
@@ -270,7 +270,8 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     const sw = socket.getWorldQuaternion(new THREE.Quaternion()), want = sw.multiply(_gq.fromArray(G.q).invert()).multiply(socket.quaternion.clone().invert()); setWorldQuat(h, want); };
   const dirGaits = { back: act.rifle_back, l: act.strafe_l, r: act.strafe_r }; for (const A of Object.values(dirGaits)) if (A) { A.play(); A.weight = 0; A.timeScale = 0; }
   let dirPh = phase, guardUp = null; setTimeout(() => { guardUp = upperOf('strafe_l'); if (guardUp) guardUp.timeScale = 0; }, 0);
-  let runPose, freeStride = 0, plantOffset = null;
+  let locomotion, freeStride = 0, plantOffset = null;
+  let verticalSpeed = null, boostWeight = 0;
   const setGait = (speed, dt) => {      // the two clips either side of this speed, in step with it; going backwards with a long gun, or sideways with your fists up, their own clips
     const back = (long || guard || fitBlade) && speed > 0.35 && Math.cos(moveAng) < -0.55 ? 1 : 0, sideways = (pack?.field || fitBlade || guard && !ranged) && speed > 0.35 && Math.abs(Math.sin(moveAng)) > 0.75 ? (Math.sin(moveAng) > 0 ? 'l' : 'r') : null;
     const D = back ? dirGaits.back : sideways ? dirGaits[sideways] : null;
@@ -474,6 +475,10 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     setLoadout(loadout, inventory) {
       mounts ??= weaponCarry(root, by, freeHands, held, id => this.equipHeld(id,true), fitGun.sling);
       mounts.load(this.planet,loadout,inventory);
+    },
+    thrust(power, dt, vertical) {
+      verticalSpeed = vertical;
+      mounts?.thrust(power, dt);
     },
     handling() { return mounts?.handling(); },
     weaponReady(id) { return !mounts || mounts.ready(id); },
@@ -695,10 +700,12 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       for (const [bone, q] of sampledPose) q.copy(bone.quaternion);
       sampledHips?.copy(by.pelvis.position);
       const running = freeStride * (1 - fullK());
-      if (running > 0) {
-        runPose ??= freeRun(rig, by, freeHands);
-        runPose((1 + phase - plantOffset) % 1, speed, running, empty);
-      }
+      const powered = verticalSpeed != null && !grounded && !pose && !climb && !fall && !prone;
+      boostWeight += THREE.MathUtils.clamp(Number(powered) - boostWeight, -dt * 8, dt * 6);
+      if (fall || pose || climb || prone) boostWeight = 0;
+      if (running > 0 || boostWeight) locomotion ??= freeMotion(rig, by, freeHands);
+      if (running > 0) locomotion.stridePose((1 + phase - plantOffset) % 1, speed, running, empty);
+      if (boostWeight) locomotion.boost(speed, verticalSpeed ?? -7, boostWeight, empty && !guard);
       stillHips();
       if (pelvis0 && takes.some(take => take.swing && !take.upper)) {
         const delta = _v.copy(by.pelvis.position).sub(pelvis0);
@@ -794,8 +801,8 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       // The locomotion clips have clenched hands. Open only free hands,
       // before the fitted grips and riding/climbing controls take over.
       const boxing = guard || oneShot?.isRunning() || takes.some(t => t.id.startsWith('box_') || t.id === 'hook');
-      if (running && empty && !boxing && !acting) {
-        for (const hand of freeHands) hand?.pose('rest', 'fist', running * .46);
+      if ((running || boostWeight) && empty && !boxing && !acting) {
+        for (const hand of freeHands) hand?.pose('rest', 'fist', Math.max(running, boostWeight) * .46);
       } else if (!climb && (!acting || boxing || pose)) {
         const shape = boxing && !pose ? 'fist' : 'rest';
         if (pose || empty) freeHands[0]?.pose(shape);
@@ -843,7 +850,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       }
       if (contactQ && grounded && !climb && !pose && ((contactQ.walker && !prone && fullK() < .02) || takes.some(take => take.swing && !take.upper))) {
         groundBoots ??= bootContact(root, !!contactQ.walker);
-        groundBoots(0, root.position.y, 0, 0, contactQ);
+        groundBoots(0, root.position.y, 0, 0, contactQ, free ? THREE.MathUtils.smoothstep(speed, .25, 1) : running);
       }
       // Body contact and recoil must finish before constraining the weapon.
       if (fallingBlade?.(dt)) fallingBlade = null;
@@ -869,8 +876,8 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
         }
       }
       if (fitted && !fallen) fitGun(held.children[0], stored, ARMS[heldId], dt, speed, prone ? 1 : gunUp, gunPitch, kick, stridePhase, shotAge, sightFit, presentation);
-      mounts?.update(dt, !pose && !climb && !busy && !fallen, !long && !fitPole && !(fitBlade && fight?.useBlade && fight.two) && gunUp < 0.06);
-      if (!pose && !climb) fitGuards(fitted && !fallen ? mounts?.rifleHinge() : empty ? running : 0);
+      mounts?.update(dt, !pose && !climb && !busy && !fallen, !long && !fitPole && !(fitBlade && fight?.useBlade && fight.two) && gunUp < 0.06, empty ? running : 0);
+      if (!pose && !climb) fitGuards(fitted && !fallen ? mounts?.rifleHinge() : empty ? Math.max(running, boostWeight) : 0);
       if (plume) flashAt(plume, held.children[0], shotAge, ARMS[heldId], 1+.17*Math.sin(shotIndex*8.4));
       for (const take of takes) {
         if (!take.touch || take.out || dt <= 0 || take.t < take.startCheck || take.k < 0.45) continue;

@@ -102,7 +102,7 @@ try {
     }
     for (const slot of ['primary', 'sidearm', 'melee']) {
       const seen = new Set();
-      for (const { id } of itemsOf(slot)) {
+      for (const { id } of itemsOf(slot).filter(item => item.weapon)) {
         const m = M[ARMS[id].adv];
         if (seen.has(m.id)) continue;
         seen.add(m.id);

@@ -468,23 +468,42 @@ function hanger(shop, form, side, standOff, bandShape, hinge) {
   for (const dz of [-0.022, 0.022]) shop.stud(x + side * 0.002, 0.012, z + dz, side);
 }
 
-function backClips(shop, form, depth) {
+function backClips(shop, form, depth, anchor) {
   const { block, stud } = shop;
   const [start, end] = form.recipe;
   // Two open catches leave a clear line of travel out of the back plate.
   // Their saddles contact the inboard face at the measured width of each
   // station, so a thin shaft and a wide receiver sit at different depths.
   const rail = Math.min(-0.035, form.minX - 0.012);
-  const spacer = Math.max(0.022, depth - 0.145 + rail);
-  block(web, rail - spacer * 0.5, 0, (start + end) * 0.5, spacer, 0.072, Math.min(0.157, end - start + 0.028));
-  block(polymer, rail, 0, (start + end) * 0.5, 0.014, 0.039, end - start + 0.041);
-  block(lip, rail + 0.007, 0, (start + end) * 0.5, 0.004, 0.017, end - start - 0.025);
+  // Run the track to the shoulder blades even when both catches sit
+  // above them. Two padded feet bed into the suit, carrying a bolted plate.
+  const z0 = anchor?.z ?? (start + end) * .5;
+  const y0 = Math.max(-.072, Math.min(.072, anchor?.y ?? 0));
+  const lo = Math.min(start - .02, z0 - .052), hi = Math.max(end + .02, z0 + .052);
+  // The receiver can sit a full grip height above its model origin.
+  // Centre the track on the two measured cradles, not the trigger.
+  const track = form.bands.reduce((y, h) => y + (h[6] - h[18]) / 4, 0);
+  const seat = Math.min(rail - .012, .148 - depth);
+  const inner = .071 - depth;
+  for (const z of [z0 - .044, z0 + .044]) {
+    block(web, (seat + inner) / 2, y0, z, seat - inner, .092, .055, .009);
+    block(inside, (rail + seat) / 2, (y0 + track) / 2, z, rail - seat + .008, .038 + Math.abs(y0 - track), .036);
+  }
+  block(polymer, seat, y0, z0, .016, .108, .156, .006);
+  for (const sign of [-1, 1]) {
+    const y = y0 + sign * .041;
+    block(lip, seat + .008, y, z0, .007, .012, .132);
+    for (const z of [z0 - .054, z0 + .054]) stud(seat + .012, y, z, 1);
+  }
+  block(polymer, rail, track, (lo + hi) / 2, .014, .039, hi - lo);
+  block(lip, rail + .007, track, (lo + hi) / 2, .004, .017, hi - lo - .028);
   for (let i = 0; i < 2; i++) {
     const h = form.bands[i],
       z = form.recipe[i],
       x = -h[12] - 0.003;
     const mid = (h[6] - h[18]) * 0.5,
       half = (h[6] + h[18]) * 0.5 + 0.006;
+    block(inside, rail, (track + mid) / 2, z, .012, Math.abs(track - mid) + .018, .032);
     block(inside, (x + rail) * 0.5, mid, z, x - rail, half * 2, 0.032);
     for (const sign of [-1, 1]) {
       const y = mid + sign * half;
@@ -496,10 +515,10 @@ function backClips(shop, form, depth) {
   }
 }
 
-export function makeCarrier(form, back, side, depth, knife, bandShape, hinge = 0) {
+export function makeCarrier(form, back, side, depth, knife, bandShape, hinge = 0, anchor = null) {
   const shop = workshop(back ? mat : leather);
   let strap;
-  if (back) backClips(shop, form, depth);
+  if (back) backClips(shop, form, depth, anchor);
   else {
     const belt = workshop(leather);
     hanger(belt, form, side, depth, bandShape, hinge);

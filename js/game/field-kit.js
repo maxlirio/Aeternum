@@ -6,7 +6,7 @@ export const CUTS = {
     name: 'Night watch',
     line: 'Armour',
     value: 4100,
-    say: 'A graphite recon vest with a signal relay, twin aerials and a field radio.',
+    say: 'A graphite recon vest over a dark blue patrol suit.',
     colours: { suit: '#243342', plates: '#49676b', legs: '#38494c' },
   },
   lifeguard: {
@@ -22,7 +22,7 @@ export const CUTS = {
     name: 'Ice survey',
     line: 'Civil',
     value: 2150,
-    say: 'An insulated survey coat, storm collar, rolled shelter and exterior sample tubes.',
+    say: 'An insulated survey coat with a storm collar and clipped survey instrument.',
     colours: { jacket: '#c8d3cf', legs: '#284757', top: '#43535a', feet: '#393f43' },
   },
   switchback: {
@@ -30,7 +30,7 @@ export const CUTS = {
     name: 'Switchback courier',
     line: 'Civil',
     value: 1550,
-    say: 'A hooded shell with a diagonal sling, quick-release chest clasp and weatherproof dispatch bag.',
+    say: 'A hooded shell with a diagonal sling and quick-release chest clasp.',
     colours: { jacket: '#9e452b', legs: '#403f44', top: '#24313a', feet: '#343b40' },
   },
   dockmaster: {
@@ -46,7 +46,7 @@ export const CUTS = {
     name: 'Hull salvage',
     line: 'Flight',
     value: 1950,
-    say: 'A work harness, reinforced apron and tool case with an external reel and spanner rack.',
+    say: 'A reinforced split apron with a chest pocket and leather tool loops.',
     colours: { suit: '#a6602c', helm: '#263641', feet: '#363634' },
   },
 };

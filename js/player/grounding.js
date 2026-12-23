@@ -40,6 +40,7 @@ export function bootContact(actor, field = false) {
   }));
   const arms = ['l', 'r'].map(side => ['upperarm_', 'lowerarm_', 'hand_'].map(name => actor.getObjectByName(name + side)));
   const point = new THREE.Vector3(), rotation = new THREE.Quaternion(), parent = new THREE.Quaternion(), pole = new THREE.Vector3();
+  const direction = new THREE.Vector3(), bend = new THREE.Vector3(), forward = new THREE.Vector3();
   const up=new THREE.Vector3(0,1,0),normal=new THREE.Vector3(),tilt=new THREE.Quaternion();
   actor.traverse(mesh => {
     if (!field && mesh.isSkinnedMesh && (mesh.userData.kit || /^(Pack|Lifepack|Jetpack)/.test(mesh.name))) {
@@ -70,7 +71,7 @@ export function bootContact(actor, field = false) {
       legs[bone.name.endsWith('_l') ? 0 : 1].samples.push({ mesh, index });
     }
   });
-  return (rest, level = 0, drop = 0.096, lower = 0, terrain = null) => {
+  return (rest, level = 0, drop = 0.096, lower = 0, terrain = null, running = 0) => {
     if (!terrain) actor.position.y = level - drop * rest - lower;
     actor.updateMatrixWorld(true);
     if (!terrain && back.length && hips.getWorldPosition(point).y - level < 0.65) {
@@ -125,8 +126,25 @@ export function bootContact(actor, field = false) {
       if (!samples.length || (floor >= 0.055 && !rest)) continue;
       foot.getWorldQuaternion(rotation);
       foot.getWorldPosition(point);
+      // A passing boot must clear the surface, but pulling a swinging
+      // ankle down onto it can lock the knee for a frame before contact.
+      if (floor > 0 && running) floor *= 1 - running;
       point.y -= floor * (1 - (1 - rest) * THREE.MathUtils.smoothstep(floor, 0.012, 0.055));
-      solveLimb(thigh, calf, foot, point, calf.getWorldPosition(pole));
+      calf.getWorldPosition(pole);
+      if (field) {
+        // A nearly straight recorded leg gives no stable knee plane.
+        // Project the character's forward direction onto the thigh/ankle
+        // plane before lifting the foot. Keep the authored bend otherwise.
+        thigh.getWorldPosition(direction);
+        foot.getWorldPosition(bend).sub(direction).normalize();
+        normal.copy(pole).sub(direction).projectOnPlane(bend);
+        const guide = 1 - THREE.MathUtils.smoothstep(normal.length(), .035, .125);
+        if (guide > 0) {
+          forward.set(0, 0, 1).transformDirection(actor.matrixWorld).projectOnPlane(bend);
+          pole.lerp(direction.addScaledVector(forward, .17), guide);
+        }
+      }
+      solveLimb(thigh, calf, foot, point, pole);
       foot.quaternion.copy(calf.getWorldQuaternion(parent).invert()).multiply(rotation);
       foot.updateMatrixWorld(true);
       // A fully straight knee cannot absorb a further correction. Move the

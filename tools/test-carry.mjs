@@ -39,7 +39,7 @@ for (const id of Object.keys(ARMS)) assert.notEqual(back.has(id), left.has(id), 
 console.log(
   'Carry slots, migration and ownership passed.',
   back.size,
-  'back weapons and',
+  'back choices and',
   left.size,
   'compact weapons.'
 );

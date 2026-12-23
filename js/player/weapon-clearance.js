@@ -91,7 +91,7 @@ export function weaponClearance(root) {
         for (const { i, high } of extremes(o)) {
           const p = new V();
           (high ? head : body).push(p);
-          samples.push({ o, i, p });
+          samples.push({ o, i, p, high });
         }
       });
   }
@@ -193,13 +193,14 @@ export function weaponClearance(root) {
     separate(head, cheeks, bore || n(1, -0.08, 0.07), 0.011);
   }
 
-  // The carry fixture sits on the back of the worn pack. Use its rearmost
-  // surface and the facing side of the weapon, including the magazine.
+  // Measure from the torso in the carrier frame. A tilted helmet or
+  // extended jaw cannot be the anchor for hardware on the shoulder blades.
   clear.sling = (gun, model, frame, at, back) => {
     refresh();
     if (!samples.length) return;
     let limit = -Infinity;
-    for (const { o, i, p } of samples) {
+    for (const { o, i, p, high } of samples) {
+      if (o.userData.backpack || high) continue;
       o.getVertexPosition(i, p).applyMatrix4(o.matrixWorld);
       limit = Math.max(limit, p.dot(back));
     }
