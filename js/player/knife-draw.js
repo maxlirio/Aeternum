@@ -121,7 +121,8 @@ export function crossDraw(root, by, hands, slot, source, t, stowing, clearTool) 
   joints.forEach((b, i) => b.quaternion.slerp(rest[i], i < 3 ? finish : ease(t, .66, .973)));
   upper.updateMatrixWorld(true);
   by.upperarm_l.updateMatrixWorld(true);
-  clearTool(ease(t, 0.79, 0.96));
+  // The relaxed carry passes the opposite holster earlier than the guard.
+  clearTool(ease(t, .705, .84));
   // Hold the blade on the sheath axis until the point clears the lip.
   // From there the wrist drives the model, rolling only around the hilt.
   const lock = ease(t, 0.55, 0.582);

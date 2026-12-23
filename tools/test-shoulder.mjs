@@ -15,6 +15,7 @@ try {
   const data = await page.evaluate(async () => {
     const { Vector3: V, Quaternion: Q, Matrix4 } = await import('three');
     const { loadAdventurer } = await import('/js/player/adventurer.js');
+    const { forwardPickup, pickupStation } = await import('/js/player/support-grip.js');
     const { FOREARM_ROLL } = await import('/js/player/grasp.js');
     const { lookOf } = await import('/js/game/outfits.js');
     const { itemsOf } = await import('/js/game/service.js');
@@ -47,17 +48,17 @@ try {
     // Finger curl and wrist flexion are unchanged by an axial half-turn.
     // Measure the actual knuckles relative to the inside of the elbow
     // after removing wrist bend. Sleeve bones also carry armour offsets.
-    function checkRoll(s, frame) {
-      const elbow = P('lowerarm_l');
-      const wrist = P('hand_l');
+    function checkRoll(s, frame, side = 'l') {
+      const elbow = P('lowerarm_' + side);
+      const wrist = P('hand_' + side);
       const fore = wrist.clone().sub(elbow).normalize();
-      const neutral = P('upperarm_l').sub(elbow).projectOnPlane(fore).normalize();
-      const forward = P('middle_01_l').sub(wrist).normalize();
-      const across = P('index_01_l').sub(P('pinky_01_l')).projectOnPlane(forward).normalize();
+      const neutral = P('upperarm_' + side).sub(elbow).projectOnPlane(fore).normalize();
+      const forward = P('middle_01_' + side).sub(wrist).normalize();
+      const across = P('index_01_' + side).sub(P('pinky_01_' + side)).projectOnPlane(forward).normalize();
       across.applyQuaternion(new Q().setFromUnitVectors(forward, fore));
       const roll = across.angleTo(neutral);
       if (!(roll <= FOREARM_ROLL + 1e-5))
-        throw Error(s.id + ' support hand rolled ' + degrees(roll) + ' degrees at ' + frame);
+        throw Error(s.id + ' ' + side + ' hand rolled ' + degrees(roll) + ' degrees at ' + frame);
       s.roll = Math.max(s.roll, degrees(roll));
     }
     // Unsigned joint angles can pass even with a thumb bent backwards.
@@ -110,6 +111,8 @@ try {
         for (let i = 0; i < 30; i++) a.update(1 / 60, 0, true);
         const g = B('carried_' + id);
         const sniper = m.family === 'marksman';
+        const short = slot === 'primary' && forwardPickup(m);
+        const forward = sniper || short;
         let last = P('lowerarm_r'),
           prev = g.getWorldQuaternion(new Q());
         const previous = watch.map((j) => j.quaternion.clone());
@@ -137,12 +140,15 @@ try {
         if (!source.userData.ready || !g.userData.ready) throw Error('Model failed ' + id);
         const wrist = new V(),
           grip = new V(...m.grip);
-        const pickup = sniper ? g.worldToLocal(P('mount_0')) : grip;
-        if (sniper && pickup.distanceTo(new V(...m.muzzle)) > 0.095)
+        const pickup = forward ? g.worldToLocal(P('mount_0')) : grip;
+        if (short && Math.abs(pickup.z - pickupStation(m)) > .001)
+          throw Error(id + ' missed shroud');
+        if (forward && pickup.distanceTo(new V(...m.muzzle)) > 0.095)
           throw Error(id + ' pickup too far from muzzle');
         for (const next of [id, null]) {
           a.setHeld(next);
           let ready = 0;
+          const palms = [null, null];
           for (let i = 0; ready < 14 && i < 142; i++) {
             a.update(1 / 60, 0, true);
             if (a.weaponReady(next)) ready++;
@@ -161,6 +167,17 @@ try {
               s[key] = Math.max(s[key], degrees(previous[j].angleTo(joint.quaternion)));
               previous[j].copy(joint.quaternion);
             });
+            // A wrist can pass the bend limit and still flip through
+            // half a turn. Check both palms through the change of grip.
+            if (short) {
+              for (const [j, side] of ['r', 'l'].entries()) {
+                checkRoll(s, (next ? 'draw ' : 'stow ') + i, side);
+                const now = B('hand_' + side).getWorldQuaternion(new Q());
+                if (palms[j] && degrees(palms[j].angleTo(now)) > 24)
+                  throw Error(id + ' snapped ' + side + ' hand at ' + i);
+                palms[j] = now;
+              }
+            }
             if (sniper) {
               checkRoll(s, (next ? 'draw ' : 'stow ') + i);
               checkSupport(gun, s);
@@ -199,7 +216,7 @@ try {
               const axis = new V(0, 0, 1).applyQuaternion(q).applyQuaternion(chest);
               delta.applyQuaternion(chest);
               if (next) s.lift = Math.max(s.lift, Math.round(delta.y * 1000));
-              if (next && (sniper ? axis.z > 0.7 : axis.z < -0.7))
+              if (next && (forward ? axis.z > 0.7 : axis.z < -0.7))
                 s.over = Math.max(s.over, Math.round((wr.y - sh.y) * 1000));
               if (mounted) {
                 s.rise = Math.max(s.rise, Math.round((el.y - sh.y) * 1000));
@@ -229,7 +246,7 @@ try {
         if (slot === 'primary') {
           if (sniper && s.handoff < 3) throw Error(id + ' released before the other hand caught the rifle');
           if (s.lift < 145) throw Error(id + ' failed to lift clear of the clips ' + s.lift);
-          if ((sniper || !ARMS[id].ranged) && s.over < 150) throw Error(id + ' went around the waist ' + s.over);
+          if ((forward || !ARMS[id].ranged) && s.over < 150) throw Error(id + ' went around the waist ' + s.over);
         }
         if (sniper) {
           // Exercise the handoff between strides and both directions of
@@ -312,6 +329,18 @@ try {
                 throw Error(`${id} ${side} at ${speed} m/s frame ${i}: ${degrees(line.angleTo(axis))}° off, ${gap} m gap, ${bend}° bend`);
             }
           }
+        }
+        // A warm redeployment reuses the actor and can issue the same
+        // spear again. Check both an interrupted fall and a settled prop.
+        if (id === 'spear' || id === 'q_glaive') {
+          actor.die('death_back', undefined, id === 'spear' ? 0 : 4);
+          actor.update(1 / 60, 0, true);
+          if (shaft.parent !== actor.object) throw Error(id + ' missing from casualty');
+          actor.revive();
+          actor.setHeld(id, true);
+          for (let i = 0; i < 30; i++) actor.update(1 / 60, 1.6, true);
+          if (shaft.parent || !actor.heldObject() || actor.heldObject() === shaft)
+            throw Error(id + ' retained across redeployment');
         }
         actor.setHeld(null, true);
       }

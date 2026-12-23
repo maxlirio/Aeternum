@@ -44,13 +44,14 @@ function mount(root, by, planet, id, index, sling, supportHand) {
   gun.quaternion.copy(roll);
   gun.position.copy(grip).applyQuaternion(roll).negate();
   if (back) {
-    const angle = arm.form === 'lance' ? 0.8 : 0.64;
+    const angle = arm.form === 'lance' ? 0.8 : barrel?.short ? .73 : 0.64;
     // Local +X points away from the suit, +Z follows the weapon.
     const x = new V(0, 0, -1),
       z = new V(Math.sin(angle), -Math.cos(angle), 0);
     if (barrel) z.negate();
     carrier.quaternion.setFromRotationMatrix(new Matrix4().makeBasis(x, z.clone().cross(x), z));
-    carrier.position.set(-0.204, arm.ranged && !barrel ? 0.141 : 0.305, -0.285);
+    if (barrel?.short) carrier.position.set(-.235, .344, -.285);
+    else carrier.position.set(-0.204, arm.ranged && !barrel ? 0.141 : 0.305, -0.285);
     if (barrel) {
       // The mount follows the pickup point. Keep the measured clips
       // on the receiver, below the hand and clear of the folded bipod.
@@ -100,7 +101,7 @@ function mount(root, by, planet, id, index, sling, supportHand) {
         const backAxis = new V(0, 0, -1).applyQuaternion(R(bone));
         const origin = P(carrier);
         sling(gun, R(carrier).multiply(roll), origin, backAxis);
-        carrier.position.z = Math.min(-0.193, bone.worldToLocal(origin).z - 0.023);
+        carrier.position.z = Math.min(barrel?.short ? -.25 : -.193, bone.worldToLocal(origin).z - .023);
         build();
         fitted = suit;
       }
@@ -442,7 +443,9 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
       active = id;
       equip(id);
     }
-    const backTime = slot.barrel ? 1.96 : slot.heavy ? 1.64 : slot.ranged ? 1.46 : 1.53;
+    // Shorter shrouds need less time for the handoff than a marksman rail.
+    const backTime = slot.barrel?.short ? 1.79 + .12 * slot.barrel.seat.z
+      : slot.barrel ? 1.96 : slot.heavy ? 1.64 : slot.ranged ? 1.46 : 1.53;
     action = {
       slot,
       drawing,
@@ -478,6 +481,10 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
       // an interrupted switch. AnimationMixer actions default to full weight.
       if (!action) return 1;
       return ease(action.drawing ? action.age : action.duration - action.age, 0, 0.21);
+    },
+    rifleHinge() {
+      if (!active || !find(active)?.barrel?.short) return 0;
+      return action ? ease(action.drawing ? action.age : action.duration - action.age, 0, .15) : 1;
     },
     handling() {
       return action ? (action.drawing ? 'Drawing ' : 'Stowing ') + ARMS[active].name : '';
@@ -521,7 +528,7 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
       // Crossfade the grip if a change of mind reverses the transfer.
       action.stow = MathUtils.clamp(action.stow + ((drawing ? -1 : 1) * dt) / 0.12, 0, 1);
       transfer(root, by, hands, slot, held.children[0], t, action.stow, clearTool);
-      blendFrom(action.origin, 1 - ease(time, 0, slot.cross ? .18 : .156));
+      blendFrom(action.origin, 1 - ease(time, 0, slot.barrel?.short ? .19 : slot.cross ? .18 : .156));
       if (slot.back) {
         swingR(rack[1], 1 - ease(t, 0.04, 0.14));
         swingL(rack[2], 1 - ease(t, 0.25, 0.42));

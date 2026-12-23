@@ -93,7 +93,7 @@ export function shoulderDraw(by, hands, slot, source, t) {
   const gripOffset = offset.clone().applyQuaternion(wrap);
   if (!ranged) gripOffset.z = 0;
   const latch = pos(carrier).add(gripOffset.applyQuaternion(dock));
-  const pole = shoulder.clone().add(ranged ? dir(-0.93, 0.95, 0.62) : dir(-0.24, 1, 0.62));
+  const pole = shoulder.clone().add(ranged ? dir(-0.93, 0.95, 0.62) : dir(barrel?.short ? -.17 : -.24, 1, 0.62));
   solveLimb(upper, elbow, hand, latch, pole);
   const caughtUpper = pos(elbow).sub(shoulder).normalize(),
     caughtFore = pos(hand).sub(pos(elbow)).normalize();
@@ -104,7 +104,7 @@ export function shoulderDraw(by, hands, slot, source, t) {
   const entry = [
     [0, dir(-0.34, -0.91, 0.12), dir(-0.02, -0.61, 0.79)],
     [0.089, dir(-0.4, -0.715, 0.57), dir(0.14, 0.54, 0.84)],
-    [0.157, dir(-0.575, 0.015, 0.81), dir(0.24, 0.965, -0.04)],
+    [barrel?.short ? .167 : .157, dir(-0.575, 0.015, 0.81), dir(0.24, 0.965, -0.04)],
     [0.232, ranged ? dir(-0.7, 0.56, 0.43) : dir(-0.5, 0.61, 0.61), dir(0.32, 0.045, -0.95)],
     pick,
   ];
@@ -129,8 +129,9 @@ export function shoulderDraw(by, hands, slot, source, t) {
         ...(barrel
           ? [
               [0.68, dir(-0.41, -0.14, 0.9), dir(0.37, 0.91, 0.22)],
-              [0.766, dir(-0.04, -0.67, 0.74), dir(0.55, 0.22, 0.81)],
-              [0.845, dir(0.31, -0.77, 0.56), dir(0.51, -0.13, 0.85)],
+              [0.766, dir(barrel.short ? -0.12 : -0.04, -0.67, 0.74), dir(0.55, 0.22, 0.81)],
+              [0.845, barrel.short ? dir(.09,-.82,.56) : dir(0.31, -0.77, 0.56),
+                barrel.short ? dir(.45,.04,.89) : dir(0.51, -0.13, 0.85)],
             ]
           : [
               [0.68, dir(-0.55, -0.17, 0.82), dir(0.105, 0.96, 0.254)],

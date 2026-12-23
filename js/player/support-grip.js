@@ -45,7 +45,7 @@ export const SUPPORT = {
   rf_tern_ranger: [31.1, -44.6, 146.0],
   rf_varga_bullpup: [25.6, -78.3, 161.0],
   rf_varga_line: [36.9, -43.3, 149.0],
-  s_brakk_sweeper: [36, -53.5, 126, 'rf_varga_line'],
+  s_brakk_sweeper: [40, -53.5, 138, 'rf_varga_line'],
   s_halden_sidefeed: [36, -53.5, 126, 'rf_varga_line'],
   s_ilmari_pdw: [36, -53.5, 118, 'rf_varga_line'],
   s_kestrel_vector: upright(-55.0, 208.0),
@@ -108,3 +108,13 @@ export const thumbClearance = {
   sg_tern_coach: [0, 0, .025],
   e_grell_plasma_rifle: [.05, .025, 0],
 };
+
+// Keep the trigger grip on the receiver. Lift compact long guns by the
+// forward shroud and hand their weight to the other palm before regripping.
+const shrouds = new Set(['rifle', 'carbine', 'energy', 'shotgun', 'smg']);
+export const forwardPickup = model => shrouds.has(model.family);
+export function pickupStation(model) {
+  const end = model.muzzle[2];
+  // The vertical grip of the Vector almost reaches the muzzle collar.
+  return end - (model.id === 's_kestrel_vector' ? .013 : .051);
+}

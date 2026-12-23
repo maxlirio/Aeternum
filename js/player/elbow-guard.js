@@ -9,21 +9,42 @@ export function elbowGuards(by) {
       upper: by['upperarm_' + side],
       elbow: by['lowerarm_' + side],
       hand: by['hand_' + side],
+      middle: by['lowerarm_twist1_' + side],
       cuff: by['lowerarm_twist2_' + side],
       sign: side === 'r' ? 1 : -1,
     }))
-    .filter((a) => a.cuff && a.hand?.parent === a.elbow);
+    .filter((a) => a.upper && a.elbow && a.hand?.parent === a.elbow);
   const shoulder = new Vector3(),
     joint = new Vector3(),
     axis = new Vector3();
   const outside = new Vector3(),
     back = new Vector3(),
     delta = new Quaternion();
-  return () => {
+  const along = new Vector3(0, 1, 0);
+  return (hinge = 0) => {
     if (!axes.length) return;
     by.spine_03.getWorldQuaternion(delta);
     outside.set(-1, 0, 0).applyQuaternion(delta);
-    for (const { upper, elbow, hand, cuff, sign } of axes) {
+    for (const { upper, elbow, hand, middle, cuff, sign } of axes) {
+      // The two-link solver puts the elbow at the right point but leaves
+      // the upper arm free to spin. Keep the inside of the elbow facing
+      // the direction of flexion. Counter-rotate the forearm to preserve
+      // both the hand frame and every point of contact on the weapon.
+      if (hinge) {
+        back.copy(hand.position).normalize().applyQuaternion(elbow.quaternion);
+        const bend = Math.hypot(back.x, back.z);
+        if (bend > .001) {
+          const roll = Math.atan2(sign * back.z, -sign * back.x);
+          delta.setFromAxisAngle(along, roll * hinge * Math.min(1, bend / .35));
+          upper.quaternion.multiply(delta);
+          elbow.quaternion.premultiply(delta.invert());
+        }
+      }
+      // The unarmoured rig has no separate sleeve or cap.
+      if (!cuff) {
+        if (hinge) upper.updateMatrixWorld(true);
+        continue;
+      }
       upper.getWorldPosition(shoulder);
       elbow.getWorldPosition(joint);
       hand.getWorldPosition(axis).sub(joint).normalize();
@@ -41,7 +62,17 @@ export function elbowGuards(by) {
       elbow.quaternion.multiply(delta);
       hand.quaternion.premultiply(delta.invert());
       cuff.quaternion.premultiply(delta);
-      elbow.updateMatrixWorld(true);
+      if (hinge && middle) {
+        // Pronation belongs along the length of the sleeve. Measure the
+        // axial component only, leaving flexion in the wrist joint.
+        delta.copy(hand.userData.q0).invert().premultiply(hand.quaternion);
+        const roll = 2 * Math.atan2(delta.y, delta.w);
+        const turn = Math.atan2(Math.sin(roll), Math.cos(roll));
+        middle.quaternion.slerp(delta.setFromAxisAngle(along, .36 * turn), hinge);
+        cuff.quaternion.slerp(delta.setFromAxisAngle(along, .79 * turn), hinge);
+      }
+      if (hinge) upper.updateMatrixWorld(true);
+      else elbow.updateMatrixWorld(true);
     }
   };
 }

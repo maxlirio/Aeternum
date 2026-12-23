@@ -1,10 +1,11 @@
 import { Vector3 as V, Quaternion as Q, Euler, MathUtils } from 'three';
-import { SUPPORT, boxSupport, gloveSpread, thumbClearance } from './support-grip.js';
+import { SUPPORT, forwardPickup, boxSupport, gloveSpread, thumbClearance } from './support-grip.js';
 import { weaponClearance } from './weapon-clearance.js';
 import { sidearmHands, presentSidearm } from './sidearm-pose.js';
 import { solveLimb } from './limbik.js';
 import { fittedModel, cycleAction } from './weapon-action.js';
 
+const zAxis = new V(0,0,1);
 const up = new V(0, 1, 0);
 const position = (b) => b.getWorldPosition(new V());
 const rotation = (b) => b.getWorldQuaternion(new Q());
@@ -237,9 +238,18 @@ export function firearmPose(by, root, motion = null, supportHand = null) {
     arms.forEach(({ top, elbow, hand }, i) => {
       const { q, offset, length } = targets[i];
       const wrist = anchor.clone().add(offset);
+      const short = i && supportHand && forwardPickup(model);
       const cradle = i && model.family === 'marksman' && supportHand;
       if (i && !pistol && SUPPORT[model.id]) {
         const grip = new V().fromArray(SUPPORT[model.id]).multiplyScalar(0.001);
+        // Rotate the grip around a horizontal rail only. An upright
+        // foregrip already has the thumb and elbow in the same plane.
+        if (short && SUPPORT[model.id][3] !== 'c_ilmari_frontier') {
+          const wrap = new Q().setFromAxisAngle(zAxis, .47);
+          const center = new V(0, model.muzzle[1] - .012, grip.z);
+          grip.sub(center).applyQuaternion(wrap).add(center);
+          q.premultiply(new Q().setFromAxisAngle(bore, .47));
+        }
         grip.z -= pump;
         wrist.copy(anchor).add(grip.applyQuaternion(frame));
         if (boxSupport(model.id)) q.premultiply(new Q().setFromAxisAngle(bore, Math.PI * 0.5));
@@ -297,11 +307,15 @@ export function firearmPose(by, root, motion = null, supportHand = null) {
       }
       const pole = poles[i].lerp(hint, pistol ? 0.77 : i ? 0.61 : 0.7);
       let guide;
-      if (cradle) {
+      if (cradle || short) {
         // Bring the elbow under the long fore-end so the forearm can
         // support the cradle without twisting the palm upside down.
         const reach = wrist.clone().sub(shoulder[i]).normalize();
-        guide = supportHand.thumbAxis(q, reach).negate().applyAxisAngle(reach, 1.21).add(shoulder[i]);
+        const axis = supportHand.thumbAxis(q, reach);
+        const natural = shoulder[i].clone().sub(pole).projectOnPlane(reach).normalize();
+        const angle = Math.atan2(reach.dot(natural.clone().cross(axis)), natural.dot(axis));
+        const roll = short ? -MathUtils.clamp(angle, -1.16, 1.16) : 1.21;
+        guide = axis.negate().applyAxisAngle(reach, roll).add(shoulder[i]);
       } else {
         guide = bendGuide(history[i], shoulder[i], wrist, pole, base, dt);
       }

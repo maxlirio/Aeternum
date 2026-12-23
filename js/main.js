@@ -1,4 +1,5 @@
 import { ARMS } from './gen/weapons.js';
+import { isKnife } from './sim/performance.js';
 import { Airlift, dropSite } from './sim/airlift.js';
 import { Ropes } from './render/airlift.js';
 import { fastRopePose } from './player/moves.js';
@@ -4483,7 +4484,7 @@ async function start(fresh) {
         if (scrap && !armed && input.face == null) input.face = Math.atan2(scrap.pos[0] - ctrl.pos[0], scrap.pos[2] - ctrl.pos[2]);      // (squared up to someone: you face them, and step round them)
         avatar.guard?.(!!scrap && !armed);      // (__faceYaw: photographs from the side)
         { const want = input.face != null ? 1 : crouched && armed && W?.two ? 0.6 : 0; gunK += (want - gunK) * Math.min(1, dt * (want > gunK ? 9 : 4.5)); }      // (up to the shoulder in about a third of a second; down again slower)
-        avatar.aimGun?.(gunK, input.face != null ? cam.pitch : 0.15);      // (crouched, the gun's held up ready, level, as riflemen hold it waiting)
+        avatar.aimGun?.(aimHeld && isKnife(W) ? 1 : gunK, input.face != null ? cam.pitch : 0.15);      // (crouched, the gun's held up ready, level, as riflemen hold it waiting)
         // the shield: down to nothing, it waits for a few quiet seconds, then comes back up
         if (fighting()) { if (now - hurtT > 4 && shield < SHIELD) { if (shield <= 0) sound.shieldUp(); shield = Math.min(SHIELD, shield + dt * 30); } } }
       if (flight) {

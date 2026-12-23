@@ -1,6 +1,6 @@
 // Against a running local game server, with Chrome, Playwright and
 // three-mesh-bvh@0.8.3 available to Node (development dependencies only).
-// node tools/weapon-contact.mjs http://127.0.0.1:8517 [soldier|warden|lancer|player] [poses|movement|ladder|blades|poles|knives|hafts|carry|compact|holsters] [soldier-id]
+// node tools/weapon-contact.mjs http://127.0.0.1:8517 [soldier|warden|lancer|player] [poses|movement|ladder|blades|poles|knives|hafts|carry|compact|holsters|rifles] [soldier-id]
 // Holsters checks hand contact with the worn hardware and the rifle handoff.
 // Knives checks the free hand too. No game state or save file is loaded.
 import { createRequire } from 'node:module';
@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const modulePath = join(dirname(require.resolve('three-mesh-bvh')), 'index.module.js');
 const [url = 'http://127.0.0.1:8517', suit = 'soldier', mode = 'poses', soldierId = null] = process.argv.slice(2);
-if (!['soldier', 'warden', 'lancer', 'player'].includes(suit) || !['poses', 'movement', 'ladder', 'blades', 'poles', 'knives', 'hafts', 'carry', 'compact', 'holsters'].includes(mode))
+if (!['soldier', 'warden', 'lancer', 'player'].includes(suit) || !['poses', 'movement', 'ladder', 'blades', 'poles', 'knives', 'hafts', 'carry', 'compact', 'holsters', 'rifles'].includes(mode))
   throw Error('Invalid suit or test');
 const browser = await chromium.launch({ channel: 'chrome' });
 try {
@@ -51,7 +51,7 @@ try {
         const group = (i) => {
           const name = o.skeleton.bones[idx.getX(i)].name;
           if (mode === 'knives' && /^(hand|index|middle|ring|pinky|thumb).*_l$/.test(name)) return 'offhand';
-          if (mode === 'holsters')
+          if (mode === 'holsters' || mode === 'rifles')
             return /^(hand|index|middle|ring|pinky|thumb).*_[lr]$/.test(name) ? 'glove' : 'hands';
           return /head|neck|jaw|eye/i.test(name) || /^Helm/.test(o.name)
             ? 'helmet'
@@ -151,20 +151,22 @@ try {
         return out;
       };
 
-      if (mode === 'holsters') {
+      if (mode === 'holsters' || mode === 'rifles') {
         const { itemsOf } = await import('/js/game/service.js');
         const { ARMS_BY_MODEL } = await import('/js/gen/weapons.js');
-        const gloves = actorGroups.glove;
+        const { forwardPickup } = await import('/js/player/support-grip.js');
+        const gloves = actorGroups.glove, bounds = new T.Box3();
         if (!gloves?.length) throw Error('Missing hand geometry');
         a.setContact({ walker: true, floor: () => 0, solid: () => false });
         const seen = new Set(), failures = [];
         const rightSocket = root.getObjectByName('socket_hand_r');
         const leftPalm = root.getObjectByName('middle_01_l');
         let frames = 0, supported = 0, crossDraws = 0;
-        for (const slot of ['sidearm', 'melee', 'primary']) {
+        for (const slot of mode === 'rifles' ? ['primary'] : ['sidearm', 'melee', 'primary']) {
           for (const { id } of itemsOf(slot)) {
             const key = ARMS[id].adv;
-            if (slot === 'primary' && ARMS_BY_MODEL[key].family !== 'marksman') continue;
+            if (mode === 'rifles' ? !forwardPickup(ARMS_BY_MODEL[key])
+              : slot === 'primary' && ARMS_BY_MODEL[key].family !== 'marksman') continue;
             if (seen.has(slot + key)) continue;
             seen.add(slot + key);
             const crossKnife = slot === 'melee' && ARMS[id].form === 'blade';
@@ -194,7 +196,9 @@ try {
                     if (gun !== guns[0]) parts.push(band);
                     for (const part of parts) {
                       const target = geometryFor(part);
-                      if (gloves.some(({ h }) => h.boundsTree.bvhcast(target.boundsTree, part.matrixWorld, {
+                      if (!target.boundingBox) target.computeBoundingBox();
+                      bounds.copy(target.boundingBox).applyMatrix4(part.matrixWorld);
+                      if (gloves.some(({ h }) => h.boundingBox.intersectsBox(bounds) && h.boundsTree.bvhcast(target.boundsTree, part.matrixWorld, {
                         intersectsTriangles: (u, v) => u.getArea() > 1e-11 && v.getArea() > 1e-11 && u.intersectsTriangle(v),
                       }))) failures.push({ id, slot, stage, speed, i, part: part.name });
                     }
@@ -216,7 +220,10 @@ try {
                   }
                   // During the switch from the grip to the muzzle at least
                   // one glove should remain within 4 mm of the real rifle.
-                  if (slot === 'primary' && stage === 'stow' && i >= 6 && i <= 35) {
+                  const transfer = mode === 'rifles'
+                    ? (stage === 'draw' && i >= 74 && i <= 103) || (stage === 'stow' && i >= 6 && i <= 35)
+                    : stage === 'stow' && i >= 6 && i <= 35;
+                  if (slot === 'primary' && transfer) {
                     const target = geometryFor(mounted);
                     let gap = Infinity;
                     for (const { h } of gloves) {
@@ -241,7 +248,7 @@ try {
           }
         }
         if (!supported) throw Error('No rifle contacts checked');
-        if (!crossDraws) throw Error('No left-side knives tested');
+        if (mode === 'holsters' && !crossDraws) throw Error('No left-side knives tested');
         return { suit, mode, mounts: seen.size, frames, supported, crossDraws, failures };
       }
       if (!actorGroups.helmet || !actorGroups.torso || !actorGroups.legs || !actorGroups.lowerarm_r)
@@ -269,7 +276,7 @@ try {
         const bone = name => root.getObjectByName(name);
         const p = name => bone(name).getWorldPosition(new V());
         const socket = bone('socket_hand_r');
-        let impacts = 0, maxBend = 0, maxStep = 0, maxDrift = 0;
+        let strides = 0, impacts = 0, maxBend = 0, maxStep = 0, maxDrift = 0;
         if (!ids.length || !actorGroups.offhand) throw Error('Missing knives or free hand');
         a.setContact({ walker: true, floor: () => 0, solid: () => false });
         for (const id of ids) {
@@ -278,6 +285,42 @@ try {
           const gun = a.heldObject();
           for (let i = 0; !gun.userData.ready && i < 500; i++) await new Promise(r => setTimeout(r, 10));
           if (!gun.userData.ready) throw Error('No model for ' + id);
+          // A normal walk must release the guard. Check the real blade,
+          // both boot phases, and the return to guard without a cut.
+          const advance = (speed) => { root.position.y = 0; a.update(1/60, speed, true); };
+          const holster = bone('mount_1');
+          for (let i = 0; !holster.children[1].userData.ready && i < 500; i++) await new Promise(r => setTimeout(r, 10));
+          for (const speed of [1.55, 4]) {
+            let min = Infinity, max = -Infinity;
+            for (let i = 0; i < 120; i++) {
+              advance(speed);
+              if (i < 30) continue;
+              strides++;
+              const contacts = checkGeo();
+              const grip = gun.localToWorld(new V(...gun.userData.meta.grip));
+              const gap = socket.getWorldPosition(new V()).distanceTo(grip);
+              const left = p('hand_l'), right = p('hand_r');
+              const rise = Math.max(left.y, right.y) - p('pelvis').y;
+              const swing = left.z - p('upperarm_l').z;
+              min = Math.min(min, swing);
+              max = Math.max(max, swing);
+              const sheath = holster.children[0].children[0];
+              const worn = geometryFor(sheath);
+              const relative = gun.matrixWorld.clone().invert().multiply(sheath.matrixWorld);
+              const clipped = geometryFor(gun).boundsTree.bvhcast(worn.boundsTree, relative, {
+                intersectsTriangles: (u, v) => u.getArea() > 1e-11 && v.getArea() > 1e-11 && u.intersectsTriangle(v),
+              });
+              if (Object.keys(contacts).length || gap > .009 || rise > .26 || clipped)
+                failures.push({ id, speed, i, contacts, gap, rise, clipped });
+            }
+            if (max - min < .15) failures.push({ id, speed, min, max });
+          }
+          for (const up of [1, 0]) {
+            a.aimGun(up, 0);
+            for (let i = 0; i < 45; i++) advance(1.55);
+            const lift = p('hand_l').y - p('pelvis').y;
+            if (up ? lift < .24 : lift > .16) failures.push({ id, up, lift });
+          }
           for (const [speed, distance, hz] of [[0, 1, 60], [0, 2, 30], [1.5, 2, 30], [4, 2, 30]]) {
             receiver.object.position.z = distance;
             receiver.update(1/30, 0, true);
@@ -320,7 +363,7 @@ try {
           }
         }
         if (maxDrift > .046) failures.push({ maxDrift });
-        return { suit, mode, frames, impacts, maxBend, maxStep, maxDrift, failures };
+        return { suit, mode, frames, strides, impacts, maxBend, maxStep, maxDrift, failures };
       }
       if (mode === 'carry' || mode === 'compact') {
         const { itemsOf } = await import('/js/game/service.js');

@@ -49,7 +49,7 @@ export function shiftWeight(by, offset, left = null, right = null) {
   }
 }
 
-export function knifePose(root, by, hands, takes, posture, speed) {
+export function knifePose(root, by, hands, takes, posture, speed, ready) {
   const base = root.getWorldQuaternion(new Quaternion());
   const local = (x, y, z) => new Vector3(x, y, z).applyQuaternion(base);
   // The shoulder starts the cut. The elbow comes through next, with
@@ -84,10 +84,28 @@ export function knifePose(root, by, hands, takes, posture, speed) {
   }
   const right = by.upperarm_r.getWorldPosition(new Vector3());
   const left = by.upperarm_l.getWorldPosition(new Vector3());
+  // Use the actual step so the swing changes phase with the feet, even
+  // on slopes. The free hand swings further than the one carrying weight.
+  const run = ease(speed, 1.8, 5);
+  let swing = 0;
+  if (ready < 1 && Number.isFinite(speed)) {
+    const stride = by.calf_l.getWorldPosition(new Vector3()).sub(by.calf_r.getWorldPosition(new Vector3()));
+    swing = MathUtils.clamp(stride.dot(local(0, 0, 1)) * 2.45, -1, 1) * ease(speed, .08, 1);
+  }
+  function carry(side, shoulder, travel, target) {
+    if (ready >= 1) return;
+    const span = by['lowerarm_' + side].position.length() + by['hand_' + side].position.length();
+    const right = side === 'r';
+    const offset = local(right ? -.153 : .129, -.54, .046 + travel + .115 * run);
+    offset.setLength(span * (.965 - .106 * run));
+    target.lerp(offset.add(shoulder), 1 - ready);
+  }
   const guard = left.clone().add(local(.017 + .052 * load, -.108 + .075 * turn, .307 - .126 * turn));
+  carry('l', left, -.19 * swing, guard);
+  const freePole = local(.14, -.36, -.34).lerp(local(.16, -.49, -.12), ready);
   reach(by.upperarm_l, by.lowerarm_l, by.hand_l, hands[1], guard,
-    left.clone().add(local(.16, -.49, -.12)), -.16, .05);
-  hands[1].pose('rest', 'cup', .54);
+    left.clone().add(freePole), -.16 * ready, .05);
+  hands[1].pose('rest', 'cup', .54 * ready);
 
   const target = right.clone().add(local(
     -.038 - .215 * load + .346 * sweep + .079 * point,
@@ -95,6 +113,8 @@ export function knifePose(root, by, hands, takes, posture, speed) {
     .342 - .146 * load - .112 * sweep + .232 * extend + .17 * point
   ));
   const pole = right.clone().add(local(-.21 - .17 * load + .205 * extend, -.45 + .055 * extend, -.15));
+  carry('r', right, .128 * swing, target);
+  pole.lerp(right.clone().add(local(-.14, -.36, -.34)), 1 - ready);
   reach(by.upperarm_r, by.lowerarm_r, by.hand_r, hands[0], target, pole,
-    .27 + .85 * extend + .40 * sweep + .18 * point, .32 + .2 * extend + .28 * point);
+    .33 - .06 * ready + .85 * extend + .40 * sweep + .18 * point, .09 + .23 * ready + .2 * extend + .28 * point);
 }

@@ -1,3 +1,4 @@
+import { forwardPickup, pickupStation } from './support-grip.js';
 // Mouth and toe stations in mm along each source model's bore. Leave the
 // grip and controls clear. Berths for suppressors, cells and long slides
 // end before the muzzle. The last column locates the stabilising strap.
@@ -113,5 +114,11 @@ const catches = {
 export function carrierPattern(model, back) {
   const recipe = (back ? catches : patterns)[model.id];
   if (!recipe) throw new Error('Missing carrier dimensions for ' + model.id);
-  return recipe.map((n) => n * 0.001);
+  const dimensions = recipe.map(n => n * .001);
+  if (back && forwardPickup(model)) {
+    // Reserve a glove width and the space swept by the thumb on entry.
+    const end = Math.min(dimensions[1], pickupStation(model) - model.grip[2] - .151);
+    return [Math.min(dimensions[0], end - .104), end];
+  }
+  return dimensions;
 }
