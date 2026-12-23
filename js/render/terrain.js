@@ -42,9 +42,12 @@ function terrainMaterial(planet) {
   const T = groundTextures();
   if (!T) return proceduralTerrainMaterial();
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
+  // Local wetting and thaw alter the exposed material. Keep this on the
+  // material so time changes never invalidate a collision tile or its cache.
+  m.userData.season=new THREE.Vector3();
   m.normalScale.set(0.8, 0.8);
   m.onBeforeCompile = sh => {
-    Object.assign(sh.uniforms, { tG: { value: T.map }, tGN: { value: T.normal }, uMean: { value: T.means }, uTile: { value: T.tiles }, uSea: { value: planet.seaLevel }, uTime: terrainTime, uWind: terrainWind, tMark: terrainMarks.tex, uMarkOn: terrainMarks.on, uMarkC: terrainMarks.c, uMarkS: terrainMarks.s, uFar: terrainFar, tNoise: { value: terrainNoise() }, tSlopes: { value: noiseSlopes }, uPrev: { value: new THREE.Vector2(Math.cos(prevailing(planet)), Math.sin(prevailing(planet))) }, uCanopy: { value: new THREE.Vector3(...planet.climate.grass).multiplyScalar(0.62) }, uRockBase: { value: new THREE.Vector3(...planet.climate.rock.map(v => v * v)) }, uTree: { value: planet.climate.treeline ?? 1e6 } });
+    Object.assign(sh.uniforms, { tG: { value: T.map }, tGN: { value: T.normal }, uMean: { value: T.means }, uTile: { value: T.tiles }, uSea: { value: planet.seaLevel }, uSeason: {value:m.userData.season}, uTime: terrainTime, uWind: terrainWind, tMark: terrainMarks.tex, uMarkOn: terrainMarks.on, uMarkC: terrainMarks.c, uMarkS: terrainMarks.s, uFar: terrainFar, tNoise: { value: terrainNoise() }, tSlopes: { value: noiseSlopes }, uPrev: { value: new THREE.Vector2(Math.cos(prevailing(planet)), Math.sin(prevailing(planet))) }, uCanopy: { value: new THREE.Vector3(...planet.climate.grass).multiplyScalar(0.62) }, uRockBase: { value: new THREE.Vector3(...planet.climate.rock.map(v => v * v)) }, uTree: { value: planet.climate.treeline ?? 1e6 } });
     sh.vertexShader = sh.vertexShader.replace('#include <common>', `#include <common>
       attribute vec4 aS0; attribute vec4 aS1; attribute vec4 aS2; attribute vec4 aR; attribute vec3 aRock; varying vec3 vRock;
       varying vec3 vWP; varying vec3 vWN; varying vec4 vS0; varying vec4 vS1; varying vec4 vS2; varying vec4 vR;`)
@@ -56,7 +59,7 @@ function terrainMaterial(planet) {
       .replace('#include <logdepthbuf_vertex>', '#include <logdepthbuf_vertex>\n#ifdef USE_LOGDEPTHBUF\nif (isPerspectiveMatrix(projectionMatrix)) gl_Position.z = (log2(max(1e-6, 1.0 + gl_Position.w)) * logDepthBufFC - 1.0) * gl_Position.w;\n#endif');
     sh.fragmentShader = sh.fragmentShader.replace('#include <logdepthbuf_fragment>', '');
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
-      varying vec3 vRock; uniform sampler2D tNoise; uniform sampler2D tSlopes; uniform vec3 uFar; uniform mat3 normalMatrix; uniform sampler2DArray tG; uniform sampler2DArray tGN; uniform vec3 uMean[16]; uniform float uTile[16]; uniform float uSea; uniform float uTime; uniform vec2 uWind; uniform float uMarkOn; uniform sampler2D tMark; uniform vec2 uMarkC; uniform float uMarkS; float markH(vec2 p) { vec2 q = (p - uMarkC) / uMarkS + 0.5; if (q.x <= 0.0 || q.y <= 0.0 || q.x >= 1.0 || q.y >= 1.0) return 0.0; return (texture2D(tMark, q).r - 0.5) * 2.0; }  uniform vec2 uPrev; uniform vec3 uCanopy; uniform vec3 uRockBase; uniform float uTree;
+      varying vec3 vRock; uniform sampler2D tNoise; uniform sampler2D tSlopes; uniform vec3 uFar; uniform mat3 normalMatrix; uniform sampler2DArray tG; uniform sampler2DArray tGN; uniform vec3 uMean[16]; uniform float uTile[16]; uniform float uSea; uniform vec3 uSeason; uniform float uTime; uniform vec2 uWind; uniform float uMarkOn; uniform sampler2D tMark; uniform vec2 uMarkC; uniform float uMarkS; float markH(vec2 p) { vec2 q = (p - uMarkC) / uMarkS + 0.5; if (q.x <= 0.0 || q.y <= 0.0 || q.x >= 1.0 || q.y >= 1.0) return 0.0; return (texture2D(tMark, q).r - 0.5) * 2.0; }  uniform vec2 uPrev; uniform vec3 uCanopy; uniform vec3 uRockBase; uniform float uTree;
       varying vec3 vWP; varying vec3 vWN; varying vec4 vS0; varying vec4 vS1; varying vec4 vS2; varying vec4 vR;
       // a tile without its repeat: which of eight shifted copies you see drifts across the ground, so no two stretches of it line up
       vec3 hash33(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.xxy + p.yxx) * p.zyx); }
@@ -174,6 +177,20 @@ function terrainMaterial(planet) {
       float sward = (W[0] + 0.7 * W[5]) * smoothstep(0.6, 2.0, vWP.y - uSea);
       vec3 swardCol = diffuseColor.rgb * vec3(0.62, 0.66, 0.5);
       diffuseColor.rgb = mix(diffuseColor.rgb, swardCol, sward * 0.85);
+      // Uneven melt exposes dark, wet sediments first along the margins.
+      // On newer lava, small patches of pioneer cover spread through the ash.
+      float dampSurface = 0.0;
+      if (uSeason.x > 0.0) {
+        float snow = W[10] * smoothstep(.38,.84,wn.y);
+        float bareEdge = m3 * .47 + m2 * .22 + m4 * .31;
+        float thaw = snow * smoothstep(.32,.93,uSeason.x) * smoothstep(.42,.72,bareEdge);
+        float waterContent = (.22 + .78 * (1.0-m4)) * uSeason.y;
+        dampSurface = min(1.0,thaw+waterContent);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.21,.34,.39) * (.55+m4), thaw);
+        diffuseColor.rgb *= 1.0-.28*waterContent;
+        float pioneer = W[7]*smoothstep(.41,.62,m3*.46+m4*.54+uSeason.z*.18);
+        diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.13,.16,.057),pioneer*.63);
+      }
       // the shoreline: ground darkens as it gets wet near the water, and a line of foam washes up and back
       float above = vWP.y - uSea;
       diffuseColor.rgb *= 1.0 - 0.45 * (1.0 - smoothstep(-0.2, 1.4, above));
@@ -198,7 +215,8 @@ function terrainMaterial(planet) {
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
       // peat holds water: its dark hollows shine. Salt and snow are a little smoother than soil.
       if (W[6] > 0.02) { float dk = 1.0 - smoothstep(0.18, 0.42, textureGrad(tG, vec3(top / uTile[6], 6.0), dTx / uTile[6], dTy / uTile[6]).r / uMean[6].r); roughnessFactor = mix(roughnessFactor, mix(0.92, 0.1, dk), W[6]); }
-      roughnessFactor = mix(roughnessFactor, 0.72, W[10] + 0.4 * W[4]);`)
+      roughnessFactor = mix(roughnessFactor, 0.72, W[10] + 0.4 * W[4]);
+      roughnessFactor = mix(roughnessFactor, .36, dampSurface*.86);`)
       .replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
       if (near > 0.0) {   // tangent frame from the world: x along east, z along south, y the surface's own normal
         vec3 mapN = nAcc * 2.0 - 1.0; mapN.xy *= normalScale * near;

@@ -2,7 +2,9 @@
 // hundred metres its members graze, wander, keep together, shy from you at the distance their kind can bear, panic at
 // gunfire, and a big one you hurt may come for you. Away from you they stop existing and start again from home, unless
 // you killed them: that's remembered. Pure logic: reads the ground, knows nothing of meshes.
-import { herdInTile, HERD_TILE } from '../gen/fauna.js';
+import { habitatAt, attraction, cycleAt } from '../gen/ecology.js';
+import { EPOCH } from './clock.js';
+import { herdInTile, herdSpacing } from '../gen/fauna.js';
 import { rawHeight } from '../gen/terrain.js';
 import { surfaceAt, surfaceHeight } from '../gen/surface.js';
 import { rocksNear } from '../gen/rocks.js';
@@ -13,6 +15,7 @@ const angDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 
 export class FaunaSim {
   constructor(planet, { isDead = () => false, markDead = () => {}, onStruck = () => {}, resolve = null } = {}) {
+    this.homes = new Map();
     this.resolve = resolve;      // (out of whatever's solid: a building, a wall, a parked car, a trunk; main.js gives it the world's collision)
     Object.assign(this, { planet, isDead, markDead, onStruck, herds: new Map(), animals: [], cell: null, test: false, lastCheck: 0, time: 0 });
   }
@@ -23,6 +26,8 @@ export class FaunaSim {
       const id = `${H.id}:${i}`; if (this.isDead(id)) continue;
       const a0 = (H.seed * 0.001 + i * 2.4) % 6.283, r0 = 2 + H.sp.size * 1.3 * Math.sqrt(i + 0.5), x = H.x + Math.cos(a0) * r0, z = H.z + Math.sin(a0) * r0;
       const s = surfaceAt(this.planet, x, z);
+      if (H.site && H.sp.K.fear && (s.h<this.planet.seaLevel+.5 || s.town>.02 ||
+        s.road>.02 || s.wet>.18 || Math.abs(s.h-H.site.h-this.planet.seaLevel)>.61*r0)) continue;
       const A = { id, herd: H, sp: H.sp, x, z, y: s.h, facing: a0 * 3, speed: 0, wantSpeed: 0, tx: x, tz: z, state: frozen ? 'pose' : 'graze', t: 2 + (i * 1.7) % 7, hp: H.sp.K.hp, alert: 0, pitch: 0, hx: 0, seed: (H.seed + i * 7919) % 1000, gh: s.h, flown: 0, frozen };
       A.rank=i;
       A.notice=0;
@@ -38,11 +43,18 @@ export class FaunaSim {
   spawnTest(sp, x, z, n, facing) { const H = { id: 'test' + this.herds.size, sp, x, z, n: n, seed: 7 }; this.spawnHerd(H, true); const A = this.animals[this.animals.length - 1]; A.x = x; A.z = z; A.y = surfaceHeight(this.planet, x, z); A.gh = A.y; if (sp.plan === 'jelly') A.y += 2.5 + sp.size;      /* (a jelly never touches the ground) */ A.facing = facing; return A; }
   // which herds should be awake around (x, z)
   wake(x, z) {
-    const ti = Math.floor(x / HERD_TILE), tj = Math.floor(z / HERD_TILE), want = new Set();
-    for (let a = ti - 1; a <= ti + 1; a++) for (let b = tj - 1; b <= tj + 1; b++) {
-      const H = herdInTile(this.planet, a, b); if (!H || Math.hypot(H.x - x, H.z - z) > NEAR) continue;
-      want.add(H.id); if (!this.herds.has(H.id)) this.spawnHerd(H);
+    const cell=herdSpacing(this.planet), want=new Set(), keep=new Set();
+    for (let a=Math.floor((x-NEAR)/cell); a<=Math.floor((x+NEAR)/cell); a++) {
+      for (let b=Math.floor((z-NEAR)/cell); b<=Math.floor((z+NEAR)/cell); b++) {
+        const key=a+','+b;
+        keep.add(key);
+        if (!this.homes.has(key)) this.homes.set(key,herdInTile(this.planet,a,b));
+        const H=this.homes.get(key);
+        if (!H || Math.hypot(H.x-x,H.z-z)>NEAR) continue;
+        want.add(H.id); if (!this.herds.has(H.id)) this.spawnHerd(H);
+      }
     }
+    for (const key of this.homes.keys()) if (!keep.has(key)) this.homes.delete(key);
     for (const [id, G] of this.herds) if (!want.has(id) && Math.hypot(G.cx - x, G.cz - z) > DROP) { for (const A of G.list) { const i = this.animals.indexOf(A); if (i >= 0) this.animals.splice(i, 1); } this.herds.delete(id); }
   }
   blocked(A, x, z) {
@@ -51,12 +63,48 @@ export class FaunaSim {
     if (!hit && A.sp.size > 1) floraNear(this.planet, x, z, r + 0.5, p => { if (p.solid) hit = p; });
     return hit;
   }
-  update(dt, px, pz, py) {
+  choosePatch(G,t) {
+    const {H}=G, plan=H.sp.plan;
+    const C=cycleAt(this.planet,G.cx,G.cz,H.site.h+this.planet.seaLevel,t);
+    const angle=H.seed+this.time*.043;
+    let best=-1;
+    for (let i=0;i<7;i++) {
+      const a=angle+i*2.4, d=i===0 ? 0 : 14+5*i;
+      const x=G.cx+Math.cos(a)*d, z=G.cz+Math.sin(a)*d;
+      if (Math.hypot(x-H.x,z-H.z)>122) continue;
+      const N=habitatAt(this.planet,x,z), choice=attraction(plan,N,C);
+      if(!choice.score) continue;
+      // Test the route as well as the destination. A watering place
+      // across a river or a cliff isn't available to a walking herd.
+      if (i && H.sp.K.fear) {
+        let prev=surfaceAt(this.planet,G.cx,G.cz).h, blocked=false;
+        for (let j=1;j<=5;j++) {
+          const s=surfaceAt(this.planet,G.cx+(x-G.cx)*j/5,G.cz+(z-G.cz)*j/5);
+          if(s.wet>.1 || s.road>.1 || s.town>.02 || s.h<this.planet.seaLevel+.5 ||
+             Math.abs(s.h-prev)>d*.12){blocked=true;break;}
+          prev=s.h;
+        }
+        if (blocked) continue;
+      }
+      const value=choice.score+(i ? .05 : 0)-d*.0007;
+      if (value>best) {
+        best=value; G.tx=x; G.tz=z; G.goal=choice.goal;
+      }
+    }
+    G.t=18+H.seed%21;
+  }
+  update(dt, px, pz, py, t=EPOCH+this.time) {
     this.time += dt;
     if (!this.test && (!this.cell || Math.hypot(px - this.cell[0], pz - this.cell[1]) > 40) && !(py - rawHeight(this.planet, px, pz) > 1500)) { this.cell = [px, pz]; this.wake(px, pz); }     // (from high up nothing's woken: they're too small to see, and a ship going over fast would wake every herd under it)
     for (const G of this.herds.values()) {
       G.alarm = Math.max(0, G.alarm - dt);
-      G.t -= dt; if (G.t <= 0) { G.t = 18 + Math.random() * 30; const a = Math.random() * 6.283, d = 12 + Math.random() * 34, x = G.H.x + (G.cx - G.H.x) * 0.6 + Math.cos(a) * d, z = G.H.z + (G.cz - G.H.z) * 0.6 + Math.sin(a) * d; G.tx = x; G.tz = z; }
+      G.t -= dt;
+      if (G.H.site && (!G.goal || G.t<=0 || Math.abs(t-G.lastChoice)>this.planet.dayLength/12)) {
+        G.lastChoice=t;
+        G.goal='feed';
+        this.choosePatch(G,t);
+      }
+      if (G.t <= 0) { G.t = 18 + Math.random() * 30; const a = Math.random() * 6.283, d = 12 + Math.random() * 34, x = G.H.x + (G.cx - G.H.x) * 0.6 + Math.cos(a) * d, z = G.H.z + (G.cz - G.H.z) * 0.6 + Math.sin(a) * d; G.tx = x; G.tz = z; }
       G.cx += (G.tx - G.cx) * Math.min(1, dt * 0.05); G.cz += (G.tz - G.cz) * Math.min(1, dt * 0.05);
     }
     for (const A of this.animals) this.think(A, dt, px, pz, py);
@@ -67,6 +115,7 @@ export class FaunaSim {
     if (A.frozen) { A.t += dt; return; }
     const dx = px - A.x, dz = pz - A.z, d = Math.hypot(dx, dz);
     if (A.state === 'fly') { this.fly(A, dt, G); return; }
+    A.activity=G?.goal;
     A.t -= dt; A.alert = Math.max(0, A.alert - dt * 0.35);
     // A lookout breaks from grazing. Others look up in sequence as
     // movement reaches them, then turn away and break into a run.
@@ -105,8 +154,16 @@ export class FaunaSim {
     A.facing += Math.max(-turnRate * dt, Math.min(turnRate * dt, angDiff(want, A.facing)));
     const aligned = Math.max(0.15, Math.cos(angDiff(want, A.facing)));
     A.speed += (A.wantSpeed * aligned - A.speed) * Math.min(1, dt * (A.state === 'flee' ? 3 : 1.6));
+    const oldX=A.x, oldZ=A.z;
     A.x += Math.sin(A.facing) * A.speed * dt; A.z += Math.cos(A.facing) * A.speed * dt;
     if (this.resolve && A.speed > 0.01) { const [rx, rz] = this.resolve(A.x, A.z, A.y ?? A.gh ?? 0, Math.max(0.25, A.sp.size * 0.3)); A.x = rx; A.z = rz; }
+    if (A.herd.site && A.speed>.02) {
+      const ground=surfaceAt(this.planet,A.x,A.z);
+      if (ground.wet>.24 || ground.h<this.planet.seaLevel+.36 || ground.town>.1 ||
+        Math.abs(ground.h-A.gh)>.7+A.speed*.14) {
+        A.x=oldX; A.z=oldZ; A.speed=0; A.tx=G.cx; A.tz=G.cz; A.probe=0;
+      }
+    }
     A.hgt = (A.hgt || 0) - dt; if (A.hgt <= 0) { A.hgt = A.speed > 3 ? 0.07 : 0.15; const f = R * 0.45, h0 = surfaceHeight(this.planet, A.x, A.z), hf = surfaceHeight(this.planet, A.x + Math.sin(A.facing) * f, A.z + Math.cos(A.facing) * f), hb = surfaceHeight(this.planet, A.x - Math.sin(A.facing) * f, A.z - Math.cos(A.facing) * f); A.gh = h0; A.wantPitch = Math.atan2(hb - hf, 2 * f); }
     A.y += (A.gh - A.y) * Math.min(1, dt * 7); A.pitch += ((A.wantPitch || 0) - A.pitch) * Math.min(1, dt * 4);
   }
@@ -141,7 +198,7 @@ export class FaunaSim {
       }
       want=Math.atan2(Math.sin(want)+dx*1.55,Math.cos(want)+dz*1.55);
     }
-    const turn=Math.max(-1.6,Math.min(1.6,angDiff(want,A.facing)*(jelly?.61:1.7)));
+    const turn=Math.max(-1.6,Math.min(1.6,angDiff(want,A.facing)*(jelly? .61:1.7)));
     A.facing+=turn*dt;
     A.bank=(A.bank||0)+((jelly?0:Math.atan(turn*v/9.81))-(A.bank||0))*Math.min(1,dt*3);
     A.x+=Math.sin(A.facing)*v*dt;

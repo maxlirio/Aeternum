@@ -4,7 +4,7 @@
 // enough to matter. Leaves take the planet's own grass colour.
 import { share, releaseView } from './share.js';
 import * as THREE from 'three';
-import { floraTile, TILE, grassTile, GTILE, SPECIES, TREES } from '../gen/flora.js';
+import { floraTile, prepareFlora, TILE, grassTile, GTILE, SPECIES, TREES } from '../gen/flora.js';
 
 const NEAR_TREE = 190, NEAR = { shrub: 95, fern: 70 };     // full model within (m)
 const MAX_FULL_TREES = 42;
@@ -64,7 +64,19 @@ export class FloraView {
       U.push(0, 0, 1, 0, 1, 1, 0, 1); I.push(o, o + 1, o + 2, o, o + 2, o + 3);
     }
     geo.setAttribute('position', new THREE.Float32BufferAttribute(Pp, 3)); geo.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2)); geo.setIndex(I); geo.computeVertexNormals();
-    const mat = new THREE.MeshStandardMaterial({ map: rt.texture, alphaTest: 0.35, side: THREE.DoubleSide, roughness: 0.9 });
+    // The photograph already contains canopy shading. A crossed card
+    // normal used for a second lighting pass made the forest turn black.
+    const mat = new THREE.MeshLambertMaterial({map:rt.texture,alphaTest:.35,side:THREE.DoubleSide,
+      emissive:this.leafBase.clone().multiplyScalar(.012)});
+    mat.onBeforeCompile = sh => {
+      sh.uniforms.uCrown={value:this.leafBase};
+      sh.fragmentShader=sh.fragmentShader.replace('#include <common>',
+        '#include <common>\nuniform vec3 uCrown;').replace('#include <map_fragment>', `#include <map_fragment>
+        // Preserve bounced light in densely overlapping shadowed crowns.
+        diffuseColor.rgb=max(diffuseColor.rgb,uCrown*(.052+.084*vMapUv.y));`);
+      sh.vertexShader=sh.vertexShader.replace('#include <beginnormal_vertex>',
+        '#include <beginnormal_vertex>\nobjectNormal=vec3(0.,1.,0.);');
+    };
     K.prims = [{ pr: { geometry: geo, material: mat }, im: null, leafy: false }];
     return K.prims;
   }
@@ -86,7 +98,13 @@ export class FloraView {
         this.queue.sort((p, q) => q[2] - p[2]);
       }
       const t0 = performance.now();
-      while (this.queue.length && performance.now() - t0 < 6) { const [a, b] = this.queue.pop(); this.tiles.set(a + ',' + b, floraTile(this.planet, a, b)); }
+      while (this.queue.length && performance.now() - t0 < 6) {
+        const job=this.queue[this.queue.length-1], [a,b]=job;
+        job.steps ??= prepareFlora(this.planet,a,b);
+        if (!job.steps.next().done) continue;
+        this.queue.pop();
+        this.tiles.set(a+','+b,floraTile(this.planet,a,b));
+      }
       const now = performance.now(); if (moved || !this.queue.length || now - (this.lastBuild || 0) > 900) { this.lastBuild = now; this.rebuild(x, z); }      // (and every second while they come in, so a forest grows in rather than appearing all at once)
     }
   }
@@ -124,12 +142,17 @@ export class FloraView {
       }
     }
     K.list.forEach((p, i) => {
-      const GS = this.planet.genome?.flora.shape, s = p.size / H * (GS?.h ?? 1), sx = p.size / H * (GS?.w ?? 1) * (0.85 + 0.3 * p.tint) * (K.far ? 1.2 : 1);      // (each world's trees have their own build: taller and slimmer, or squat)
+      const GS = this.planet.genome?.flora.shape, s = p.size / H * (GS?.h ?? 1), sx = p.size / H * (GS?.w ?? 1) * (0.85 + 0.3 * p.tint) * (p.habitat && p.solid ? .82 : 1) * (K.far ? 1.2 : 1);      // (each world's trees have their own build: taller and slimmer, or squat)
       this._q.setFromAxisAngle(this.up, K.far ? 0 : p.rot);
       if (p.felled) { this._q.setFromAxisAngle(this._fx.set(Math.cos(p.felled.a), 0, -Math.sin(p.felled.a)), 1.5).multiply(this._q2.setFromAxisAngle(this.up, p.rot)); }
       this._m.compose(new THREE.Vector3(p.x, p.y - 0.05, p.z), this._q, new THREE.Vector3(sx, s, sx)).multiply(new THREE.Matrix4().makeTranslation(-L / 2, 0, -D / 2));
       if (K.far) this._c.setScalar(1.25 + 0.5 * p.tint);
       else { this.leafColour(K.sp, p.tint, this._c); if (p.sp === 'fern') this._c.multiplyScalar(0.85); if (p.sp === 'shrub') this._c.lerp(new THREE.Color(0.62, 0.55, 0.34), 0.2 * p.tint + 0.6 * (p.dry || 0)); }
+      if (p.habitat && !K.far && !TINT[p.sp]) {
+        const wet = ['jungle','lagoon','gap','gallery','cloud'].includes(p.habitat);
+        if (wet) this._c.lerp(new THREE.Color(.16+.17*p.tint,.47,.13),.68);
+        this._c.multiplyScalar(wet ? .62 : .81);
+      }
       for (const P of prims) { P.im.setMatrixAt(i, this._m); if (P.leafy || K.far) P.im.setColorAt(i, this._c); }
     });
     for (const P of prims) { P.im.count = n; P.im.instanceMatrix.needsUpdate = true; if (P.im.instanceColor) P.im.instanceColor.needsUpdate = true; }

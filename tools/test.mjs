@@ -3480,6 +3480,62 @@ suites.geography = async () => {
   console.log(`  Ocean ${Math.round(town.water * 100)}% on chart, ${Math.round(wet / 12)}% sampled. Deepest ${Math.round(deep)} m. Max seam step ${cliff.toFixed(3)} m.`);
 };
 
+suites.ecology = async () => {
+  const { ECOLOGY_VERSION,hasEcology,niche,habitatAt,cycleAt,growthAt,capacity,attraction } = await import('../js/gen/ecology.js');
+  const { speciesOf,herdInTile } = await import('../js/gen/fauna.js');
+  const { FaunaSim } = await import('../js/sim/fauna.js');
+  const { addressOf } = await import('../js/gen/stars.js');
+  const { seedFromHex } = await import('../js/core/hash.js');
+  const { floraTile,prepareFlora } = await import('../js/gen/flora.js');
+  const { mainLand } = await import('../js/gen/land.js');
+  const { EPOCH } = await import('../js/sim/clock.js');
+  const make = (i,j,frontier=ECOLOGY_VERSION) =>
+    Object.assign(realPlanet(seedFromHex('00c0ffee00b0a7e5'),addressOf(i,j)), {frontier});
+  const p=make(0,2), desert=make(1,2), cold=make(0,0), lava=make(0,1);
+  check(!hasEcology(make(0,2,7)) && !hasEcology(make(2,2)), 'preserve earlier saves and gas giants');
+  const forest=habitatAt(p,-4004,-3419);
+  const gap=herdInTile(p,-17,-15);
+  check(forest.kind==='jungle' && gap.site.kind==='gap' && forest.canopy>gap.site.canopy,
+    'a clearing interrupts the same stand within a short walk');
+  const scrub=habitatAt(desert,-4388,4290), fen=herdInTile(desert,16,3);
+  check(scrub.kind==='steppe' && fen.site.fresh>.5 && fen.site.kind==='fen', 'freshwater refuge in dry country');
+  check(capacity('grazer',fen.site)>capacity('grazer',scrub) &&
+    capacity('strider',scrub)>capacity('strider',fen.site), 'different diets favour different feeding grounds');
+  const rock=niche(desert,0,0,{h:300},.47,.88,0,mainLand(desert,0,0));
+  check(capacity('glider',rock)>0 && !capacity('trundler',rock), 'steep slope excludes heavy herds');
+  for(const s of [{h:-7},{h:45,road:.9},{h:25,town:1},{h:35,pad:1}]) {
+    const site=niche(p,0,0,s,1,0,0,mainLand(p,0,0));
+    check(speciesOf(p).every(S=>capacity(S.plan,site)===0),'no home on developed land or open water');
+  }
+  const c=cycleAt(p,-4004,-3419,68,EPOCH);
+  check(JSON.stringify(c)===JSON.stringify(cycleAt(p,-4004,-3419,68,EPOCH)), 'reproducible conditions on return');
+  const wet={...c,rain:0,daylight:1,soak:1}, dry={...wet,soak:0};
+  check(growthAt(scrub,wet).bloom>growthAt(scrub,dry).bloom, 'rain brings plants into bloom');
+  check(growthAt(forest,wet).insects>growthAt(forest,{...wet,rain:1}).insects, 'shelter in a downpour');
+  const field=habitatAt(lava,4593,3273);
+  check(field.kind==='pioneer' && growthAt(field,{...dry,years:25}).cover>growthAt(field,dry).cover, 'colonisation over years');
+  const north=habitatAt(cold,-4374,-2127);
+  check(north.kind==='tundra' && growthAt(north,{...dry,warmth:0}).frost>growthAt(north,{...dry,warmth:1}).frost,
+    'seasonal cover in the same cold meadow');
+  check(attraction('stilter',fen.site,{...dry,hour:13}).goal==='drink','hot dry hours favour water');
+  const pending=prepareFlora(p,-42,-36);
+  check(!pending.next().done, 'scenery generation yields between rows');
+  const plants=floraTile(p,-42,-36);
+  const resumed=pending.next();
+  check(resumed.done && resumed.value===plants, 'render and collision share one complete plant set');
+  check(plants.some(q=>q.solid && q.habitat==='jungle') && !floraTile(cold,-46,-23).some(q=>q.solid),
+    'rainforest canopy and open tundra');
+  const F=new FaunaSim(desert);
+  F.clear(); F.spawnHerd(fen);
+  const before=F.animals.map(a=>a.id).join();
+  for (let i=0;i<90;i++) F.update(1/30,fen.x+100,fen.z,fen.site.h,EPOCH+i/30);
+  check(F.animals.length && F.animals.every(a=>Number.isFinite(a.y) && a.activity),'herd chooses resource patches');
+  F.update(.03,fen.x+100,fen.z,fen.site.h,EPOCH+desert.dayLength/2);
+  check(F.herds.get(fen.id).lastChoice===EPOCH+desert.dayLength/2 && before===F.animals.map(a=>a.id).join(),
+    'time skip preserves residents and triggers new foraging choices');
+  console.log('  Forest gaps, riverbank refuges, slopes, plant communities, herd movement, rain, thaw and succession.');
+};
+
 suites.relief = async () => {
   const { seedFromHex } = await import('../js/core/hash.js');
   const { addressOf } = await import('../js/gen/stars.js');

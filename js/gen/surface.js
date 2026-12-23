@@ -24,7 +24,11 @@ export function bareSurfaceAt(planet, x, z, far = false, step = 0) {
   const c = getCity(planet), cw = cityWeight(c, x, z);
   if (cw > 0) return { h: lerp(raw, c.h, cw), town: cw, road: 0, city: cw };     // the megacity stands on one graded level
   const s = settlementNear(planet, x, z), links = far ? NO_LINKS : linksAt(planet, x, z);     // (a distant tile's samples are further apart than a road is wide)
-  if (!s && !links.length) return { h: raw, town: 0, road: 0, wet };
+  // Distance above and away from fresh water. Reuse the river query
+  // used to carve this point, including on a dry bank well above the bed.
+  const bank = K.river ? (1 - smoothstep(3, 66, K.river.d - K.river.hw))
+    * (1 - smoothstep(2, 11, Math.abs(raw - K.river.y))) : 0;
+  if (!s && !links.length) return { h: raw, town: 0, road: 0, wet, bank };
   let wp = 0, town = 0;
   if (s) {
     const [u,v] = s.toLocal(x,z);
@@ -52,14 +56,17 @@ export function bareSurfaceAt(planet, x, z, far = false, step = 0) {
     road = Math.max(road, (1 - smoothstep(hw, hw + 1.5, q.d)) * (endFade > 0.5 ? 1 : 0));
   }
   if (sumW > 0) { h = lerp(h, sumH / sumW, top); roadW = top; }      // (the profile already starts flat at the plateau)
-  return { h, town, road, wet, roadW, deck };
+  return { h, town, road, wet, roadW, deck, bank };
 }
 
 // Returns { h, town } — town ∈ [0,1] is how much the ground is graded/compacted. An airfield or a
 // factory yard is levelled, easing back into the land around it; a road keeps its own grade through it.
 export function surfaceAt(planet, x, z, far = false, step = 0) {
   const b = bareSurfaceAt(planet, x, z, far, step), pad = padAt(planet, x, z);
-  if (pad) b.h = lerp(b.h, pad.h, pad.w * (1 - (b.roadW || 0)));
+  if (pad) {
+    b.h = lerp(b.h, pad.h, pad.w * (1 - (b.roadW || 0)));
+    b.pad = pad.w;
+  }
   // Keep the terrain beneath intact paving. The asphalt is drawn separately.
   if (planet.craters?.length && b.city !== 1) {
     const cut = craterAt(planet, x, z);

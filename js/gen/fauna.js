@@ -4,8 +4,10 @@
 // data — bones and soft shapes in metres (+z forward, +y up), plus how it lives. render/fauna.js gives it a skin.
 import { Rng } from '../core/prng.js';
 import { derive, hashInts } from '../core/hash.js';
+import { habitatAt, hasEcology, capacity } from './ecology.js';
 import { landAt } from './land.js';
-import { surfaceAt } from './surface.js';
+import { surfaceAt, cleared } from './surface.js';
+import { workedNear, workedGround } from './outposts.js';
 import { smoothstep } from '../core/noise.js';
 
 // natural, dusty colours: back, belly, marking, plate/horn
@@ -258,9 +260,34 @@ export function rigOf(S) {
   return S.rig;
 }
 
-// Herds: at most one to a square of 380 m, kept to the land it likes. Where it's "home" is all that's fixed; once you're near, sim/fauna.js lets it wander from there.
+// One potential home per cell. Legacy worlds retain their 380 m spacing. Where it's "home" is all that's fixed; once you're near, sim/fauna.js lets it wander from there.
 export const HERD_TILE = 380;
+export const herdSpacing = p => hasEcology(p) ? 240 : HERD_TILE;
+function residentHerd(p,i,j) {
+  const r = k => hashInts(p.seed[0]^0xfa07,[i,j,k])/4294967296;
+  const spacing = herdSpacing(p), species = speciesOf(p);
+  let best=null;
+  // Compare several homes. Keep a stable identity when light, food or
+  // season changes, including when returning after the herd was unloaded.
+  for(let a=0;a<3;a++) {
+    const x=(i+.08+.84*r(10+2*a))*spacing, z=(j+.08+.84*r(11+2*a))*spacing;
+    const site=habitatAt(p,x,z);
+    const weights=species.map(sp=>capacity(sp.plan,site));
+    const total=weights.reduce((sum,v)=>sum+v,0);
+    if(total>0 && (!best || total>best.total) && !cleared(p,x,z) &&
+      !workedGround(workedNear(p,x,z,12),x,z)) best={x,z,site,weights,total};
+  }
+  if (!best || r(3)>Math.min(.92,best.total*.47)) return null;
+  const {site,x,z,weights,total}=best;
+  let q=r(4)*total;
+  const sp=species.find((_,a)=>(q-=weights[a])<0);
+  if(!sp) return null;
+  const [lo,hi]=sp.K.flock;
+  const n=lo+Math.floor(r(5)*(hi-lo+1)*Math.min(1,.46+.56*total));
+  return {id:'h'+i+','+j,sp,x,z,n,site,seed:hashInts(p.seed[1],[i,j])};
+}
 export function herdInTile(planet, ti, tj) {
+  if (hasEcology(planet)) return residentHerd(planet, ti, tj);
   const r = k => hashInts(planet.seed[0] ^ 0xfa07, [ti, tj, k]) / 4294967296, x = (ti + 0.1 + 0.8 * r(1)) * HERD_TILE, z = (tj + 0.1 + 0.8 * r(2)) * HERD_TILE;
   let land = null, bw = 0; for (const { c, w } of landAt(planet, x, z)) if (w > bw) { bw = w; land = c; }
   const sps = speciesOf(planet); let tot = 0; const W = sps.map(S => { const v = S.K.lands[land.kind] || 0; tot += v; return v; });

@@ -22,6 +22,24 @@ The app is buildless: plain ES modules plus three.js r165 from a CDN. No install
 hold F to force a lock · J work / civic office (job board, pay fines) · C your background · Esc menu (leave, backup, restore, world log) · F3 stats ·
 Shift+T skip one hour (developer).
 
+### Exploring living worlds
+
+On the ground in a new universe, press **N** to open the field survey. It describes the habitat underfoot and shows the nearest animal detected within 125 m. Follow a river inland or walk out from under a forest canopy to watch the readings change.
+
+Animals choose their home from the available food, cover, water and terrain. Look for grazers on open ground, browsers at woodland edges and gliders over broken slopes. Weather and time of day influence where they move. Rain can bring a flush of flowers, the short summer opens up alpine grazing, and lichens and ferns gradually spread across volcanic rock over local years.
+
+On a lava field, open the survey and press **Y** to preview 28 local years of plant growth. Press **Y** again or close the survey to return to the present. The preview only changes the vegetation and ground you see. Weather, wildlife and the game clock continue at their usual pace.
+
+The following walks run in memory on the local server. The first two visit different parts of the same planet. Existing saves keep their original plant and herd locations.
+
+- [Sheiobriark Prime · Dry scrubland](http://127.0.0.1:8517/?auto=new&store=mem&seed=00c0ffee00b0a7e5&visit=dry&hour=16&system=1&planet=2)
+- [Sheiobriark Prime · Freshwater fen](http://127.0.0.1:8517/?auto=new&store=mem&seed=00c0ffee00b0a7e5&visit=fen&hour=9&system=1&planet=2)
+- [Torjals II · Rainforest clearing](http://127.0.0.1:8517/?auto=new&store=mem&seed=00c0ffee00b0a7e5&visit=gap&hour=9.5&system=0&planet=2)
+- [Krariaenn III · Spore woodland](http://127.0.0.1:8517/?auto=new&store=mem&seed=00c0ffee00b0a7e5&visit=fungi&hour=10&system=3&planet=4)
+- [Jujipael · Lava field](http://127.0.0.1:8517/?auto=new&store=mem&seed=00c0ffee00b0a7e5&visit=pioneer&hour=8.3&system=0&planet=1)
+- [Tholalv Minor · Flower grassland](http://127.0.0.1:8517/?auto=new&store=mem&seed=00c0ffee00b0a7e5&visit=grass&hour=9.6&system=0&planet=3)
+- [Keensyar · Alpine heath](http://127.0.0.1:8517/?auto=new&store=mem&seed=00c0ffee00b0a7e5&visit=ice&hour=15&system=0&planet=0)
+
 ### Exploring terrain
 
 New universes use a landscape shaped by rock type, climate and connected valleys. Look for broken volcanic rims around lakes, hanging valleys along glacial inlets and sandstone shelves above the canyon floor. The planetary survey identifies major formations. Existing universes keep their original terrain so buildings, roads and saved positions stay in place.

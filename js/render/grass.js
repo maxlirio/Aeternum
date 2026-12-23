@@ -8,7 +8,8 @@ import * as THREE from 'three';
 import { surfaceAt, cleared } from '../gen/surface.js';
 import { moisture } from '../gen/terrain.js';
 import { workedGround, workedNear } from '../gen/outposts.js';
-import { landTraits } from '../gen/land.js';
+import { hasEcology, niche } from '../gen/ecology.js';
+import { mainLand, landTraits } from '../gen/land.js';
 
 const EMPTY = new Float32Array(0);
 const PATCH = 10, NEAR = 20, FAR = 60;           // m; dense blades out to NEAR, a coarser ring to FAR
@@ -122,6 +123,15 @@ export class GrassField {
       const ok = s.town < 0.01 && s.road < 0.01 && s.h > P.seaLevel - 0.5 && s.h < P.climate.treeline + 120 && !cleared(P, x, z);
       if (!ok) { rs.push(0); ls.push(0); os.push(0); continue; }
       const e = 1.2, sx = surfaceAt(P, x + e, z).h - s.h, sz = surfaceAt(P, x, z + e).h - s.h, ny = e / Math.hypot(sx, e, sz);
+      if (hasEcology(P)) {
+        const N=niche(P,x,z,s,ny,-sx*ny/e,-sz*ny/e,mainLand(P,x,z));
+        const reed=N.wild && !(s.wet>=.5) && (N.kind==='fen'||N.fresh>.35||N.h<1.4)
+          ? Math.max(.7*N.marsh,N.fresh*.58)*(1-N.cold) : 0;
+        rs.push(reed);
+        ls.push(N.wild && s.h>P.seaLevel+.2 ? .14+.86*N.wet : 0);
+        os.push(N.forage*N.flat*(1-.82*N.canopy));
+        continue;
+      }
       rs.push(Math.max(0, 1 - Math.abs(s.h - (P.seaLevel + 0.25)) / 0.9));                 // reeds: in the margin of the water
       ls.push(!(s.wet > 0.12) && s.h > P.seaLevel + 0.6 ? 0.25 + 0.75 * Math.max(0, Math.min(1, (moisture(P, x, z) - 0.12) / 0.6)) : 0);      // 0: no grass; else lushness (dry ground still has dry grass)
       const Lr = landTraits(P, x, z).grass, Lg = Lr < 0.04 ? 0 : Lr;
@@ -151,7 +161,8 @@ export class GrassField {
         out.set([x0 + u * PATCH, at(hs, u, v) - 0.02, z0 + v * PATCH, rnd() * 6.283, 0.3 + 0.3 * rnd(), 0.05 + 0.025 * rnd(), 0.05, 2 + rnd(), pc[0] * 0.8, pc[1] * 0.8, pc[2] * 0.8], k * 11); k++; continue;
       }
       const clump = 0.6 + 0.4 * Math.sin((x0 + u * PATCH) * 0.9) * Math.sin((z0 + v * PATCH) * 0.7);   // grass grows in tussocks
-      const h = (0.18 + 0.45 * rnd() * rnd() + 0.3 * lush * clump) * (far ? 0.9 : 1);
+      const h = (0.18 + 0.45 * rnd() * rnd() + 0.3 * lush * clump) * (far ? 0.9 : 1)
+        * (hasEcology(P) ? .42+.27*cover : 1);
       const dry = Math.max(0, 0.75 - lush) * 1.1 + 0.2 * rnd() * rnd(), shade = 0.7 + 0.4 * rnd();
       out.set([x0 + u * PATCH, at(hs, u, v) - 0.02, z0 + v * PATCH, rnd() * Math.PI * 2, h, (far ? 0.07 : 0.028) * (0.7 + 0.6 * rnd()), 0.15 + 0.5 * rnd(), rnd(),
         ...sat([this.green[0] * (1 - dry) + this.dry[0] * dry, this.green[1] * (1 - dry) + this.dry[1] * dry, this.green[2] * (1 - dry) + this.dry[2] * dry], 1.35).map(c => c * shade * 0.24)], k * 11);

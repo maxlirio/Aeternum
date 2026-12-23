@@ -67,7 +67,7 @@ import { isCloudWorld, cloudOf } from './gen/skyisles.js';
 import { cultureOf } from './gen/culture.js';
 import { riverPort, routesNear } from './gen/ports.js';
 import { CIVIC_VERSION } from './gen/society.js';
-import { RELIEF_VERSION } from './gen/relief.js';
+import { ECOLOGY_VERSION, hasEcology } from './gen/ecology.js';
 import { riverAt } from './gen/rivers.js';
 import { makePlanet } from './gen/planet.js';
 import { getSettlement, settlementNear, townOfKey, address, regionOf } from './gen/settlement.js';
@@ -183,6 +183,8 @@ import { CombatView } from './render/combat.js';
 import { heightCache } from './world/heightcache.js';
 import { LightPool } from './render/lightpool.js';
 import { ShipView, cockpitReadout, LIVERY } from './render/ships.js';
+import { FieldSurvey } from './ui/field-survey.js';
+import { HabitatView } from './render/habitat.js';
 import { FloraView } from './render/flora.js';
 import { RockView } from './render/rocks.js';
 import { GroundMarks } from './render/prints.js';
@@ -237,7 +239,7 @@ const ui = new UI();
 // Existing disposable tours start at specific ports and rail platforms.
 // Keep those links on the terrain that originally located their towns.
 const visit = params.get('store') === 'mem' && params.get('auto') === 'new' && params.get('visit');
-const newFrontier = ['metro', 'marina', 'river', 'shipping'].includes(visit) ? CIVIC_VERSION : RELIEF_VERSION;
+const newFrontier = ['metro', 'marina', 'river', 'shipping'].includes(visit) ? CIVIC_VERSION : ECOLOGY_VERSION;
 // ?planet=N (and ?system=M): load another world of this universe instead of home: the developer's switch until there's a way to fly there.
 // Each world keeps its own save slot, so nothing done on one is laid over another.
 if (params.get('auto') === 'line' && !params.has('planet') && !params.has('seed')) params.set('planet', 7);      // (?auto=line: the first world of the default seed whose nation is at war on land)
@@ -512,6 +514,9 @@ async function start(fresh) {
   const capitalView = new CapitalView(scene, propLib); setTimeout(() => capitalView.load(), 2500);
   const flora = new FloraView(propLib, planet, renderer); root.add(flora.group);      // (world coordinates, under the floating origin)
   const ringView = new RingView(scene, propLib, planet, flora);
+  const habitat = hasEcology(planet) ? new HabitatView(planet,flora,terrain) : null;
+  if (habitat) root.add(habitat.group);
+  const survey = habitat && new FieldSurvey(ui.hud,planet);
   const grass = new GrassField(planet); root.add(grass.group);
   // New saves record impact centres and extents. Retain the readers for
   // numbered sections (g/gf) and older flattened shells (d).
@@ -602,6 +607,13 @@ async function start(fresh) {
       ['caldera', 'Tholalv Minor', -2828, 838, 2.410, .29],
       ['mesa', 'Kaegadrorv', 280, -1646, -2.613, .26],
       ['fjord', 'Keensyar', -2466, 7620, -2.768, .25],
+      ['gap', 'Torjals II', -4004, -3419, 1.178, .16],
+      ['dry', 'Sheiobriark Prime', -4388, 4290, 1.767, .16],
+      ['fen', 'Sheiobriark Prime', 3846, 787, 1.178, .14],
+      ['grass', 'Tholalv Minor', -3982, 1552, 1.571, .14],
+      ['ice', 'Keensyar', -4374, -2127, 1.571, .16],
+      ['pioneer', 'Jujipael', 4593, 3273, 0, .16],
+      ['fungi', 'Krariaenn III', 437, 134, 5.89, .16],
     ];
     const point = overlooks.find(([id, name]) => visit === id && name === planet.name);
     if (point) {
@@ -823,6 +835,8 @@ async function start(fresh) {
     if(e.code==='KeyB'&&!e.repeat&&coastAccess()){launch(e.shiftKey?'cormorant':'tern');return;}
     if (e.code === 'KeyE' && !e.repeat && !gunToggle() && !tankToggle() && !plantCharge()) interact();
     if (e.code === 'KeyQ' && onLine() && !tankV && ctrl.mode === 'walk') fireLauncher();
+    if (e.code === 'KeyN' && !e.repeat && !e.metaKey && !e.ctrlKey && !flight) survey?.toggle();
+    if (e.code === 'KeyY' && !e.repeat && !e.metaKey && !e.ctrlKey && !flight) survey?.project();
     if (e.code === 'KeyI') showInventory();
     if (e.code === 'KeyL') switchLight();
     if (e.code === 'KeyR') attack();
@@ -5133,11 +5147,17 @@ async function start(fresh) {
       aloft = agl > 300; sea.rough = agl > 1500;
       towns.speed = spd;
       if (!inSpace) flora.update(ctrl.pos[0], ctrl.pos[2], agl, spd);
+      habitat?.update(ctrl.pos[0],ctrl.pos[2],dt,t,!inSpace && agl<95 && spd<58,survey.ahead);
+      const season=terrain.material.userData.season;
+      if(season && habitat?.cycle) {
+        const {warmth,soak,years}=habitat.cycle;
+        season.set(.001+warmth,soak,Math.max(0,Math.min(1,years/25)));
+      }
       if (!inSpace) rocks.update(ctrl.pos[0], ctrl.pos[2], agl, spd); }
     if (!fauna) fauna = window.__fauna = new FaunaSim(planet, { resolve: (x, z, y, r) => world.resolve(x, z, y + 0.1, r, 1.4, true), isDead: id => { const v = store.getDelta('fauna:' + id); return v && v.until > clock.now(); }, markDead: (id, secs) => store.patchDelta('fauna:' + id, { until: clock.now() + secs }), onStruck: A => { hurtPlayer?.(14 + A.sp.size * 6); ctrl.knock(Math.sin(A.facing) * 7, Math.cos(A.facing) * 7, 3.5, 0.7); } });
     if (ride && !atHelm() && ride.speed > 5) fauna.struck(ride.pos[0], ride.pos[2], ride.speed);
     runOver(t);
-    if (!inSpace) { fauna.update(dt, ctrl.pos[0], ctrl.pos[2], ctrl.pos[1]); faunaView.update(dt, fauna, ctrl.pos[0], ctrl.pos[2]); }
+    if (!inSpace) { fauna.update(dt, ctrl.pos[0], ctrl.pos[2], ctrl.pos[1], t); faunaView.update(dt, fauna, ctrl.pos[0], ctrl.pos[2]); }
     if (!inSpace) { { const v = flight ? flight.vel : ride?.vel; outposts.update(ctrl.pos[0], ctrl.pos[2], flight ? ctrl.pos[1] - roughY(ctrl.pos[0], ctrl.pos[2]) : 0, v ? Math.hypot(v[0] || 0, v[2] || 0) : 0); } rivers.update(ctrl.pos[0], ctrl.pos[2], dt); harbour?.update(ctrl.pos[0], ctrl.pos[2], clock.now(), dt); }
     if (!flight || flight.altitude() < 60) grass.update(ctrl.pos[0], ctrl.pos[2], dt, weatherAt(planet, t, ctrl.pos).wind, cam.yaw + (cam.cur != null && cam.cur < 1 ? 0 : 0)); grass.group.visible = (!flight || flight.altitude() < 60) && !params.has('nograss');
     const camW = [camera.position.x + origin[0], camera.position.y + origin[1], camera.position.z + origin[2]];
@@ -5280,6 +5300,7 @@ async function start(fresh) {
     ui.quiet = !flight && (t - lastShotAt < 12 || performance.now() / 1000 - lastAttack < 8 || !!mayhem?.officers.length || !!(pursuit && pursuit.state !== 'return'));
     const cp = cityPlace(cityView.city, ctrl.pos[0], ctrl.pos[2]);
     ui.updateHud({ planet, handling: !stow && avatar.handling?.(), flying:flight?.ship.model, mission:store.deployment && flight ? recent?.name : null, s: (d => d > s.R + 3000 ? { ...s, name: `${Math.round(d / 1000).toLocaleString()} km from ${s.name}` } : s)(surfaceDistance(globeOf(planet), s.cx, s.cz, ctrl.pos[0], ctrl.pos[2])), player, t, located: loc, atWork, cell: holdingCell(planet, s, polity), weather: wx, pos: ctrl.pos, cityAt: cp && { label: cp.label, city: cityView.city.name } });
+    survey?.update(ctrl.pos,t,fauna,!inSpace && !flight && !orbitalBusy());
     if(orbitalBusy()){
       ui.hud.querySelector('.place').textContent=(quays.deck?.p||passage.port).name;
       ui.hud.querySelector('.where .sub').textContent=planet.name+' · '+(passage?'In transit':quays.deck.p.type);
@@ -5371,7 +5392,7 @@ async function start(fresh) {
       if (flight && !orbitalBusy() && !docking && !paused && !ftl) hud.draw(flight, myCraft, war, camera, toRender, aimDir, dt); else hud.hide(); }
   }
   ftlPumpOff = true; requestAnimationFrame(safeFrame);
-  window.ORBIS = { get roadTraffic(){return lastTraffic;}, airlift, get pilot(){return pilot;},decks,quays, get passage(){return passage;}, sound, fieldTools, get metroTrip(){return railTrip;},townLife,workingWater,moorings,boatView,get driverView(){return driver.active(ride||tankV) && !scoped()}, finish, infantryView, get shipsNow() { return ships; }, fleet, fleetClock, aboardOf, voyDests, placed, lighters: () => tenders, berthOf: (m, d = 0) => berthAt(U, m, fleetClock.now() + d), toRender, fromRender, probe, damageBuildings, strikeBuilding, bState, bHoles, ringStructs, ringHouses, vesperStreets, b2w, rebuilding: false, rebuildN: 0, wreckAt: (model, x, z, yaw = 0.4) => { const hk = hulkOf({ ...restPose(model, x, z, yaw, landY, 0.5), t: clock.now() }); hulks.push(hk); return hk; }, get tiltIn() { return tiltIn; }, hulks, shipDamage, shipView, shipDamageState: id => shipDamage.state(id), takeOffForTest: id => takeOff(allShips(clock.now()).find(x => x.id === id)), get terrain() { return terrain; }, vesperStreets, thrustView, crowd, dockTarget, startDock, getDocking: () => docking, capitalView, ringView, vesperB, vesperLift, ringStructs, ringHere, ringStop, meridianLift, get fleet() { return fleet; }, globeView, crossCut, roadView, towns, homeTown, get currentTown() { return currentTown; }, homeS, homeCtx, enterTown, riverFeed, camera, Flight, setFlightForTest: f => { flight = f; }, setRideForTest: r => { ride = r; ctrl.mode = 'ride'; }, vehView, shipView, rocks, prints, flora, wrecks, wreckView, fx, trafficGone, crashRec, get fauna() { return { clear: () => fauna.clear(), spawnTest: (...a) => fauna.spawnTest(...a), sim: fauna, view: faunaView }; }, peopleNearTest: (...a) => peopleNear(...a), get avatar() { return avatar; }, sites: () => siteRooms, get ladders() { return ladders; }, store, planet, get s() { return s; }, ctrl, cam, clock, world, get town() { return town; }, get doorView() { return doorView; }, scene, renderer, ready: false, save, get pop() { return pop; }, get residents() { return residents; }, crowd, getAgents: () => agents, get ctx() { return ctx; }, get polity() { return polity; }, showWork, getPursuit: () => pursuit, startPursuit, cell: holdingCell(planet, s, polity), ui, get propView() { return propView; }, use: { usableAhead, useThing, statusOf, labelOf }, showInventory, getRide: () => ride, getVehicles: () => vehicles, getFlight: () => flight, war, getRaid: () => raid, raidTick, startRaid: () => raidTick(clock.now(), true), fleetWar, front, deploy: () => deployFlow(), deployFoot: () => deployFlow(true), infantry, combat: { aim: v => { aimHeld = v; }, fire: v => { trigger = v; }, throwGrenade: () => throwGrenade(), launcher: () => fireLauncher(), board: () => tankToggle(), get tank() { return tankV; }, get scoped() { return scoped(); }, crouch: v => { crouched = v; }, get state() { return { crouchK, shield, nades, rockets, aimK, bloom, hp: player.hp, zoom: zoomNow(), breath }; } }, armor, holo: () => holoFlow(), ftlJump: to => ftlJump(to), get inSpace() { return inSpace; }, endDeployment: () => endDeployment(), gangs: () => gangsOf(planet, s, pop), townSociety: () => townSociety(planet, s), weatherView, attack, getBodies: () => bodies, cityView, cityTraffic, liftNear, outposts, getMayhem: () => mayhem, takeCar, getRide2: () => ride,  getCityRooms: () => cityRooms, city: getCity(planet), cityPlace, hurtPlayer, setCockpitView: v => { cockpitView = v; }, getShips: () => ships, syncShips, memorials, syncStones, people: { acting, get brawl() { return brawl; }, get scrap() { return scrap; }, brawlNow() { nextBrawl = 0; } }, get proned() { return proned; }, setProne: v => { proned = v; }, bodyContact, planetWar, hulks, get strikeView() { return strikeView; }, get sortie() { return sortie; }, warTable, warZones, warMove, dreadBegin, dreadEnd, camp, get run() { return run; }, skyBegin, sortieEnd, get groundRun() { return groundRun; }, get battle() { return battle; }, groundBegin, groundEnd, get myCraft() { return myCraft; } };
+  window.ORBIS = { get roadTraffic(){return lastTraffic;}, airlift, get pilot(){return pilot;},decks,quays, get passage(){return passage;}, sound, fieldTools, get metroTrip(){return railTrip;},townLife,workingWater,moorings,boatView,get driverView(){return driver.active(ride||tankV) && !scoped()}, finish, infantryView, get shipsNow() { return ships; }, fleet, fleetClock, aboardOf, voyDests, placed, lighters: () => tenders, berthOf: (m, d = 0) => berthAt(U, m, fleetClock.now() + d), toRender, fromRender, probe, damageBuildings, strikeBuilding, bState, bHoles, ringStructs, ringHouses, vesperStreets, b2w, rebuilding: false, rebuildN: 0, wreckAt: (model, x, z, yaw = 0.4) => { const hk = hulkOf({ ...restPose(model, x, z, yaw, landY, 0.5), t: clock.now() }); hulks.push(hk); return hk; }, get tiltIn() { return tiltIn; }, hulks, shipDamage, shipView, shipDamageState: id => shipDamage.state(id), takeOffForTest: id => takeOff(allShips(clock.now()).find(x => x.id === id)), habitat, survey, get terrain() { return terrain; }, vesperStreets, thrustView, crowd, dockTarget, startDock, getDocking: () => docking, capitalView, ringView, vesperB, vesperLift, ringStructs, ringHere, ringStop, meridianLift, get fleet() { return fleet; }, globeView, crossCut, roadView, towns, homeTown, get currentTown() { return currentTown; }, homeS, homeCtx, enterTown, riverFeed, camera, Flight, setFlightForTest: f => { flight = f; }, setRideForTest: r => { ride = r; ctrl.mode = 'ride'; }, vehView, shipView, rocks, prints, flora, wrecks, wreckView, fx, trafficGone, crashRec, get fauna() { return { clear: () => fauna.clear(), spawnTest: (...a) => fauna.spawnTest(...a), sim: fauna, view: faunaView }; }, peopleNearTest: (...a) => peopleNear(...a), get avatar() { return avatar; }, sites: () => siteRooms, get ladders() { return ladders; }, store, planet, get s() { return s; }, ctrl, cam, clock, world, get town() { return town; }, get doorView() { return doorView; }, scene, renderer, ready: false, save, get pop() { return pop; }, get residents() { return residents; }, crowd, getAgents: () => agents, get ctx() { return ctx; }, get polity() { return polity; }, showWork, getPursuit: () => pursuit, startPursuit, cell: holdingCell(planet, s, polity), ui, get propView() { return propView; }, use: { usableAhead, useThing, statusOf, labelOf }, showInventory, getRide: () => ride, getVehicles: () => vehicles, getFlight: () => flight, war, getRaid: () => raid, raidTick, startRaid: () => raidTick(clock.now(), true), fleetWar, front, deploy: () => deployFlow(), deployFoot: () => deployFlow(true), infantry, combat: { aim: v => { aimHeld = v; }, fire: v => { trigger = v; }, throwGrenade: () => throwGrenade(), launcher: () => fireLauncher(), board: () => tankToggle(), get tank() { return tankV; }, get scoped() { return scoped(); }, crouch: v => { crouched = v; }, get state() { return { crouchK, shield, nades, rockets, aimK, bloom, hp: player.hp, zoom: zoomNow(), breath }; } }, armor, holo: () => holoFlow(), ftlJump: to => ftlJump(to), get inSpace() { return inSpace; }, endDeployment: () => endDeployment(), gangs: () => gangsOf(planet, s, pop), townSociety: () => townSociety(planet, s), weatherView, attack, getBodies: () => bodies, cityView, cityTraffic, liftNear, outposts, getMayhem: () => mayhem, takeCar, getRide2: () => ride,  getCityRooms: () => cityRooms, city: getCity(planet), cityPlace, hurtPlayer, setCockpitView: v => { cockpitView = v; }, getShips: () => ships, syncShips, memorials, syncStones, people: { acting, get brawl() { return brawl; }, get scrap() { return scrap; }, brawlNow() { nextBrawl = 0; } }, get proned() { return proned; }, setProne: v => { proned = v; }, bodyContact, planetWar, hulks, get strikeView() { return strikeView; }, get sortie() { return sortie; }, warTable, warZones, warMove, dreadBegin, dreadEnd, camp, get run() { return run; }, skyBegin, sortieEnd, get groundRun() { return groundRun; }, get battle() { return battle; }, groundBegin, groundEnd, get myCraft() { return myCraft; } };
   // let a few frames settle (shadows, env map) before declaring ready for screenshots
   if (params.get('auto') === 'arrive') arrival();
   warTune();

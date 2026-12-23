@@ -32,15 +32,15 @@ function skinMaterial(skin, tile, S) {
         vec3 cS = texture2D(tSkin, vBind.zy / uTile).rgb * bwS.x + texture2D(tSkin, vBind.xz / uTile).rgb * bwS.y + texture2D(tSkin, vBind.xy / uTile).rgb * bwS.z;
         gSkinH = dot(cS, vec3(0.333)); diffuseColor.rgb *= 0.52 + 1.33 * gSkinH;
         vec3 localP=vBind/uBody.x;
-        vec2 plane=vec2(localP.z+.28*abs(localP.x),localP.y-.61*abs(localP.x));
-        float dapple=texture2D(tMottle,plane*1.84).r;
-        float speck=texture2D(tMottle,plane*7.1).r;
-        float band=.5+.5*sin(6.283*uBody.y*(plane.x*.81+.27*plane.y+.064*dapple+.017*speck));
+        vec2 skinUV=vec2(localP.z+.28*abs(localP.x),localP.y-.61*abs(localP.x));
+        float dapple=texture2D(tMottle,skinUV*1.84).r;
+        float speck=texture2D(tMottle,skinUV*7.1).r;
+        float band=.5+.5*sin(6.283*uBody.y*(skinUV.x*.81+.27*skinUV.y+.064*dapple+.017*speck));
         float flank=smoothstep(.2,.68,abs(vBindN.x));
         float pattern=flank*smoothstep(.7,.91,band)*smoothstep(.2,.58,dapple);
         if(uMark<.5) pattern=smoothstep(.53,.78,dapple+.1*speck)*.76;
         else if(uMark<1.5){
-          float cells=texture2D(tMottle,plane*4.06).r;
+          float cells=texture2D(tMottle,skinUV*4.06).r;
           pattern=smoothstep(.56,.68,cells)*(1.-smoothstep(.71,.8,cells))*.85;
         } else if(uMark>2.5) pattern=.47*smoothstep(.5,.75,speck);
         if(uMark>3.5){
@@ -55,7 +55,7 @@ function skinMaterial(skin, tile, S) {
         float frost=polar*smoothstep(-.6,.44,vBindN.y+.6*(dapple-.5))*(1.-clamp(vSignal,0.,1.));
         diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.77,.84,.89)*(.51+.83*speck),.71*frost);
         diffuseColor.rgb*=1.-ash*(.62-.25*speck);
-        float wave=.61+.39*sin(plane.x*7.+localP.y*4.-uPulse*2.);
+        float wave=.61+.39*sin(skinUV.x*7.+localP.y*4.-uPulse*2.);
         totalEmissiveRadiance+=uBody.z*(vSignal*diffuseColor.rgb*(.8+1.95*wave)+.15*pearl*accent);`)
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor=clamp(roughnessFactor-.48*vSignal+.14*(speck-.5),.23,.96);')
       .replace('#include <normal_fragment_maps>', `{   // the skin's relief, from its own shading (bump)
@@ -152,8 +152,10 @@ export class FaunaView {
     else if (r.wings) rootB.quaternion.setFromEuler(euler.set(0, 0, -(A.bank || 0) * 0.7));
     else rootB.quaternion.setFromEuler(euler.set(A.pitch * 0.85, 0, Math.sin(B.phase * 6.283) * 0.018 * Math.min(1, speed)));
     // head and neck: down to graze, up and turned to you when wary, stretched out when running
-    const grazing = !A.watch && (A.state === 'graze' || A.state === 'pose') ? 1 : 0; B.gr = (B.gr || 0) + (grazing * (1 - A.alert) - (B.gr || 0)) * Math.min(1, dt * 1.5); B.al = (B.al || 0) + (A.alert - (B.al || 0)) * Math.min(1, dt * 3);
-    const nodDown = (r.hop ? 0.12 : r.trunk ? 0.1 + 0.2 * Math.sin(t * 0.33) ** 2 : 0.2 + 0.45 * Math.sin(t * 0.33) ** 2) * B.gr, neckN = r.neck.length - 1; let look = 0;
+    const feeding = A.activity!=='shelter' && A.activity!=='bask';
+    const grazing = feeding && !A.watch && (A.state === 'graze' || A.state === 'pose') ? 1 : 0; B.gr = (B.gr || 0) + (grazing * (1 - A.alert) - (B.gr || 0)) * Math.min(1, dt * 1.5); B.al = (B.al || 0) + (A.alert - (B.al || 0)) * Math.min(1, dt * 3);
+    const nodDown = (A.activity==='browse' ? -.21+.095*Math.sin(t*1.2) :
+      A.activity==='drink' ? .54+.044*Math.sin(t*3.1) : r.hop ? 0.12 : r.trunk ? 0.1 + 0.2 * Math.sin(t * 0.33) ** 2 : 0.2 + 0.45 * Math.sin(t * 0.33) ** 2) * B.gr, neckN = r.neck.length - 1; let look = 0;
     if (B.al > 0.05 && !dead) { const want = Math.atan2(px - A.x, pz - A.z); look = Math.atan2(Math.sin(want - A.facing), Math.cos(want - A.facing)); look = Math.max(-1.1, Math.min(1.1, look)) * B.al; }
     const run = Math.min(1, speed / 5), downN = dead ? 0.3 : r.plan === 'stilter' ? nodDown * 1.1 : nodDown * 1.4;
     B.scan=THREE.MathUtils.damp(B.scan||0,A.watch && !dead ? .48*Math.sin(t*1.73) : 0,4,dt);
