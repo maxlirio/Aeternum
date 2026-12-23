@@ -14,6 +14,8 @@ import { startStroke, driveStroke } from './point-work.js';
 import { haftPose } from './haft-pose.js';
 import { bladePose, dropBlade, fitKnifeWrist } from './blade-pose.js';
 import { knifePose, knifeStroke } from './knife-pose.js';
+import { freeRun, cadence, plant } from './free-run.js';
+import { meleeGaze } from './melee-gaze.js';
 import { elbowGuards } from './elbow-guard.js';
 import { weaponCarry } from './weapon-carry.js';
 import {firearmPose} from './firearm-pose.js';
@@ -160,6 +162,8 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       : accent(take);
     if (!take.haft) take.rate = Math.max(take.rate, Math.min(2.2, (time - take.from) / 0.45));
     if (notify?.model) {
+      if (take.knife || (take.pointWork && !take.sword))
+        take.focus = notify.model()?.getObjectByName?.('neck_01');
       const prop = held.children[0];
       take.touch = take.pierce ? actor => stabContact(actor, prop) : boxing ? poseContact(null,[take.id === 'box_jab' ? by.hand_l : by.hand_r])
         : poseContact(prop, take.knife ? [by.hand_r] : [by.hand_r, by.hand_l]);
@@ -199,7 +203,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     if(action)action.timeScale=0;
     return {key,action};
   });
-  let riflePhase = phase;
+  let stridePhase = phase;
   if (motion) {
     const aim = rifleTakes.find(t => t.key === 'aim').action;
     if (aim) aim.time = motion.rest * aim.getClip().duration;
@@ -209,7 +213,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     const stride=THREE.MathUtils.smoothstep(speed,1.5,4.2);
     // Sample the gait already playing on the legs. A separate distance
     // clock lets the support arm drift half a stride away from the foot.
-    riflePhase=dirGaits.back?.weight>.5 || dirGaits.l?.weight>.5 || dirGaits.r?.weight>.5 ? dirPh : phase;
+    stridePhase=dirGaits.back?.weight>.5 || dirGaits.l?.weight>.5 || dirGaits.r?.weight>.5 ? dirPh : phase;
     const aim=THREE.MathUtils.smoothstep(gunUp,0,1),running=stride*(1-aim);
     const direction=speed<.3?'walk':Math.cos(moveAng)<-.55?'back':Math.abs(Math.sin(moveAng))>.75?(Math.sin(moveAng)>0?'strafe_l':'strafe_r'):'walk';
     const fire=.16*THREE.MathUtils.smoothstep(firing,0,.15);
@@ -221,7 +225,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       const w=on?weight*(1-fullK())*9:0;
       action.weight=THREE.MathUtils.damp(action.weight,w,16,dt);
       if(!on||action.weight<.0001)action.weight=0;
-      action.time=key==='fire'?Math.min(.35-firing,action.getClip().duration):key==='aim'?(action.time+dt*(motion?.tempo ?? 1))%action.getClip().duration:riflePhase*action.getClip().duration;
+      action.time=key==='fire'?Math.min(.35-firing,action.getClip().duration):key==='aim'?(action.time+dt*(motion?.tempo ?? 1))%action.getClip().duration:stridePhase*action.getClip().duration;
     }
   }
   const pistolAim = upperOf('pistol_aim');
@@ -266,6 +270,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     const sw = socket.getWorldQuaternion(new THREE.Quaternion()), want = sw.multiply(_gq.fromArray(G.q).invert()).multiply(socket.quaternion.clone().invert()); setWorldQuat(h, want); };
   const dirGaits = { back: act.rifle_back, l: act.strafe_l, r: act.strafe_r }; for (const A of Object.values(dirGaits)) if (A) { A.play(); A.weight = 0; A.timeScale = 0; }
   let dirPh = phase, guardUp = null; setTimeout(() => { guardUp = upperOf('strafe_l'); if (guardUp) guardUp.timeScale = 0; }, 0);
+  let runPose, freeStride = 0, plantOffset = null;
   const setGait = (speed, dt) => {      // the two clips either side of this speed, in step with it; going backwards with a long gun, or sideways with your fists up, their own clips
     const back = (long || guard || fitBlade) && speed > 0.35 && Math.cos(moveAng) < -0.55 ? 1 : 0, sideways = (pack?.field || fitBlade || guard && !ranged) && speed > 0.35 && Math.abs(Math.sin(moveAng)) > 0.75 ? (Math.sin(moveAng) > 0 ? 'l' : 'r') : null;
     const D = back ? dirGaits.back : sideways ? dirGaits[sideways] : null;
@@ -277,7 +282,26 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
     const A = gaits[i], B = gaits[i + 1], f = B ? THREE.MathUtils.clamp((speed - A.at) / (B.at - A.at), 0, 1) : 0;
     for (const G of gaits) { const w = G === A ? 1 - f : G === B ? f : 0; G.a.weight += (w - G.a.weight) * Math.min(1, dt * 10); }
     const cyc = B && B.n !== 'idle' ? (A.n === 'idle' ? B : (f > 0.5 ? B : A)) : null;
-    if (cyc && speed > 0.05) { const rate = speed / cyc.v; phase = (phase + dt * rate / cyc.a.getClip().duration) % 1; for (const G of gaits) if (G.n !== 'idle') { G.a.time = phase * G.a.getClip().duration; G.a.timeScale = 0; } }
+    if (cyc && speed > .05) {
+      const recorded = speed / (cyc.v * cyc.a.getClip().duration);
+      const frequency = freeStride ? THREE.MathUtils.lerp(recorded, cadence(speed), freeStride) : recorded;
+      // Keep the supporting foot consistent as the dominant clip changes.
+      // Only change the phase reference while the run fully owns the legs.
+      if (freeStride && plantOffset == null) plantOffset = plant[cyc.n];
+      if (freeStride === 1 && plantOffset !== plant[cyc.n]) {
+        phase = (1 + phase + plant[cyc.n] - plantOffset) % 1;
+        plantOffset = plant[cyc.n];
+      }
+      phase = (phase + dt * frequency) % 1;
+      for (const G of gaits) if (G.n !== 'idle') {
+        // Take the short way around the loop when blending back to the
+        // original weapon or walking rhythm.
+        const delta = freeStride ? (1.5 + plant[G.n] - plantOffset) % 1 - .5 : 0;
+        const sample = freeStride ? (1 + phase + delta * freeStride) % 1 : phase;
+        G.a.time = sample * G.a.getClip().duration;
+        G.a.timeScale = 0;
+      }
+    }
   };
   // A long gun in the shoulder: the butt in the pocket inside the right shoulder, the bore along the line you're looking down,
   // a hand's width under the eye; the right hand on the grip with its elbow out and down, the left under the handguard with
@@ -408,6 +432,7 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
   const resetBones = () => { for (const [bone, q] of sampledPose) bone.quaternion.copy(q); if (sampledHips) by.pelvis.position.copy(sampledHips); };
   let mounts;
   const fitGuards = elbowGuards(by);
+  let lookAhead;
   const api = {
     object: root, rig, isPlaceholder: false,
     streetClips: g.animations.filter(clip => /^(idle|walk|box_jab|box_cross|td_fight_a)$/.test(clip.name)),
@@ -622,6 +647,13 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       recoil.step(dt);
       shotAge+=dt;
       kick = ranged && !pose ? recoil.kick : 0;
+      const empty = !heldId || heldId === 'fists';
+      const free = empty && !guard && !oneShot && !pose && !climb && !prone && grounded
+        && !takes.some(t => !t.out && t.upper) && Math.cos(moveAng) > .55;
+      const stride = free ? THREE.MathUtils.smoothstep(speed, 1.56, 2.93) * (1 - crouchK) : 0;
+      freeStride += THREE.MathUtils.clamp(stride - freeStride, -dt * 8, dt * 8);
+      if (pose || climb || prone || !grounded) freeStride = 0;
+      if (!freeStride) plantOffset = null;
       if (pose === 'sit' || pose === 'lie') { for (const G of gaits) G.a.weight = G.n === 'idle' ? 1 : 0; }
       else if (pose === 'swim') setGait(Math.min(speed, 1.4), dt);
       else setGait(grounded ? speed : 0, dt);
@@ -662,6 +694,11 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       mixer.update(dt);
       for (const [bone, q] of sampledPose) q.copy(bone.quaternion);
       sampledHips?.copy(by.pelvis.position);
+      const running = freeStride * (1 - fullK());
+      if (running > 0) {
+        runPose ??= freeRun(rig, by, freeHands);
+        runPose((1 + phase - plantOffset) % 1, speed, running, empty);
+      }
       stillHips();
       if (pelvis0 && takes.some(take => take.swing && !take.upper)) {
         const delta = _v.copy(by.pelvis.position).sub(pelvis0);
@@ -757,9 +794,11 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       // The locomotion clips have clenched hands. Open only free hands,
       // before the fitted grips and riding/climbing controls take over.
       const boxing = guard || oneShot?.isRunning() || takes.some(t => t.id.startsWith('box_') || t.id === 'hook');
-      if (!climb && (!acting || boxing || pose)) {
+      if (running && empty && !boxing && !acting) {
+        for (const hand of freeHands) hand?.pose('rest', 'fist', running * .46);
+      } else if (!climb && (!acting || boxing || pose)) {
         const shape = boxing && !pose ? 'fist' : 'rest';
-        if (pose || !heldId || heldId === 'fists') freeHands[0]?.pose(shape);
+        if (pose || empty) freeHands[0]?.pose(shape);
         if (pose || (!ranged && !both)) freeHands[1]?.pose(shape);
       }
       if (stored.r && !pose && !climb) {
@@ -808,6 +847,11 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
       }
       // Body contact and recoil must finish before constraining the weapon.
       if (fallingBlade?.(dt)) fallingBlade = null;
+      // Correct the pole guard before measuring shaft clearance around
+      // the helmet. The knife turns the chest later, inside knifePose.
+      const freeLook = (poleGuard || knife) && !pose && !climb && !prone && !fall ? 1 - fullK() : 0;
+      if (freeLook) lookAhead ??= meleeGaze(rig);
+      if (poleGuard && freeLook) lookAhead(dt, fight, freeLook, takes, motion, speed, stridePhase);
       if (fitPole && !pose && !climb && !fallen) fitPole(takes, speed);
       else if (fitBlade && !pose && !climb) fitBlade(takes, speed);
       else if (knife && !pose && !climb) {
@@ -818,11 +862,15 @@ export async function loadAdventurer(url = './assets/adventurer.glb', look = nul
           root.getWorldQuaternion(basis);
           inverseBasis.copy(basis).invert();
           knifePose(root, by, freeHands, takes, posture, grounded ? speed : Infinity, guardWeight);
+          // The recorded upper body can still influence the neck for a few
+          // frames after the hands lower. Follow the real mixer weight.
+          const raised = Math.max(guardWeight, THREE.MathUtils.smoothstep(fightUp?.weight || 0, 0, .16));
+          if (freeLook) lookAhead(dt, fight, freeLook * raised, takes, motion, speed, stridePhase);
         }
       }
-      if (fitted && !fallen) fitGun(held.children[0], stored, ARMS[heldId], dt, speed, prone ? 1 : gunUp, gunPitch, kick, riflePhase, shotAge, sightFit, presentation);
+      if (fitted && !fallen) fitGun(held.children[0], stored, ARMS[heldId], dt, speed, prone ? 1 : gunUp, gunPitch, kick, stridePhase, shotAge, sightFit, presentation);
       mounts?.update(dt, !pose && !climb && !busy && !fallen, !long && !fitPole && !(fitBlade && fight?.useBlade && fight.two) && gunUp < 0.06);
-      if (!pose && !climb) fitGuards(fitted && !fallen ? mounts?.rifleHinge() : 0);
+      if (!pose && !climb) fitGuards(fitted && !fallen ? mounts?.rifleHinge() : empty ? running : 0);
       if (plume) flashAt(plume, held.children[0], shotAge, ARMS[heldId], 1+.17*Math.sin(shotIndex*8.4));
       for (const take of takes) {
         if (!take.touch || take.out || dt <= 0 || take.t < take.startCheck || take.k < 0.45) continue;

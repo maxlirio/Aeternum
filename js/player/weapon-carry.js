@@ -387,6 +387,7 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
     by.spine_02,
     by.spine_03,
     by.neck_01,
+    by.head,
     ...['r', 'l'].flatMap((side, i) => [
       ...['clavicle', 'upperarm', 'lowerarm', 'hand'].map((k) => by[k + '_' + side]),
       ...(hands[i]?.bones || []),
