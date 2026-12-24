@@ -48,7 +48,7 @@ export function windUp(by, t, ranged) {
   by.spine_01.updateMatrixWorld(true);
 }
 
-export function shoulderDraw(by, hands, slot, source, t) {
+export function shoulderDraw(by, hands, slot, source, t, stowing = 0) {
   const { carrier, gun, grip, roll, heavy, barrel } = slot;
   const ranged = slot.ranged && !barrel;
   const chest = rot(by.spine_03);
@@ -93,7 +93,7 @@ export function shoulderDraw(by, hands, slot, source, t) {
   const gripOffset = offset.clone().applyQuaternion(wrap);
   if (!ranged) gripOffset.z = 0;
   const latch = pos(carrier).add(gripOffset.applyQuaternion(dock));
-  const pole = shoulder.clone().add(ranged ? dir(-0.93, 0.95, 0.62) : dir(barrel ? -.81 : -.40, .87, .66));
+  const pole = shoulder.clone().add(ranged ? dir(-0.93, 0.95, 0.62) : dir(barrel ? -.81 - .44 * stowing : -.40, .87 - .27 * stowing, .66));
   solveLimb(upper, elbow, hand, latch, pole);
   const caughtUpper = pos(elbow).sub(shoulder).normalize(),
     caughtFore = pos(hand).sub(pos(elbow)).normalize();
@@ -108,6 +108,20 @@ export function shoulderDraw(by, hands, slot, source, t) {
     [0.232, ranged ? dir(-0.7, 0.56, 0.43) : dir(barrel ? -.78 : -.5, .61, .61), dir(0.32, 0.045, -0.95)],
     pick,
   ];
+  let release;
+  if (barrel && stowing && t < handAt) {
+    // Once the rail has taken the weight, peel the hand out to the
+    // side. The elbow drops first, the open palm follows past the
+    // shoulder, and the wrist never has to reach back above the head.
+    release = [
+      entry[0],
+      [.063, dir(-.48, -.86, .31), dir(.13, -.24, .96)],
+      [.13, dir(-.74, -.58, .35), dir(.23, .88, .42)],
+      [.19, dir(-.84, -.15, .51), dir(.09, .7, -.69)],
+      [.25, dir(-.87, .31, .39), dir(.13, -.04, -.99)],
+      pick,
+    ];
+  }
   // Each key carries upper arm and forearm directions in chest space.
   // Long guns pass outside the upper arm muzzle down. The stock settles
   // first, leaving the last part of the motion for the support fingers.
@@ -144,6 +158,11 @@ export function shoulderDraw(by, hands, slot, source, t) {
   const sample = t < handAt ? segment(entry, t) : segment(exit, Math.max(t, freeAt));
   const arm = sample(1),
     fore = sample(2);
+  if (release) {
+    const slip = segment(release, t);
+    arm.lerp(slip(1), stowing).normalize();
+    fore.lerp(slip(2), stowing).normalize();
+  }
   const pivot = shoulder.clone().addScaledVector(arm, a);
   const aim = pivot.clone().addScaledVector(fore, b);
   // Bring the thumb around the underside of the stock. Leave the last
@@ -165,14 +184,19 @@ export function shoulderDraw(by, hands, slot, source, t) {
   if (t <= freeAt) {
     // Unfold the reach backwards from contact, transporting the open hand
     // along the same arc past the ear. Close only after reaching the handle.
-    desired = latchHand.clone();
-    let last = caughtFore;
-    for (let i = entry.length - 2; i >= 0; i--) {
-      const next = t >= entry[i][0] ? fore : entry[i][2];
-      desired.premultiply(new Q().setFromUnitVectors(last, next));
-      last = next;
-      if (t >= entry[i][0]) break;
-    }
+    const follow = (path) => {
+      const palm = latchHand.clone();
+      let last = caughtFore;
+      for (let i = path.length - 2; i >= 0; i--) {
+        const next = t >= path[i][0] ? fore : path[i][2];
+        palm.premultiply(new Q().setFromUnitVectors(last, next));
+        if (t >= path[i][0]) break;
+        last = next;
+      }
+      return palm;
+    };
+    desired = follow(entry);
+    if (release) desired.slerp(follow(release), stowing);
     const axis = ranged ? new V(0, -1, 0).applyQuaternion(socket.clone().invert()) : undefined;
     // The rifle grip faces away from the resting palm. Spread that
     // roll across the reach so the palm starts facing the thigh.

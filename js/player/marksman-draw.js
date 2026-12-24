@@ -141,7 +141,7 @@ export function marksmanDraw(root, by, hands, slot, source, t, stowing) {
     dock = rot(carrier);
   const toWrist = finalL.clone().sub(pos(source)).applyQuaternion(end.clone().invert());
   const u = Math.min(0.845, swordTime);
-  const { direction, pickup, mounted } = shoulderDraw(by, hands, slot, source, u);
+  const { direction, pickup, mounted } = shoulderDraw(by, hands, slot, source, u, stowing);
   // Roll the receiver around the barrel without moving the grasp point.
   // Keep the scope upright as the stock swings over the shoulder.
   const x = rel(0, 0, -1)
@@ -193,11 +193,16 @@ export function marksmanDraw(root, by, hands, slot, source, t, stowing) {
     seated.y += (barrel.wide ? 0.016 : 0.018) * (1 - move);
     wrist.lerp(seated, planted);
   }
+  if (!barrel.short) wrist.x += (barrel.wide ? .012 : .013) * ease(t, .57, .67) * (1 - ease(t, .785, .852));
   const target = wait.lerp(wrist.applyQuaternion(frame).add(gunOrigin), meet);
   const pole = other
     .clone()
     .add(rel(0.29 - 0.29 * meet, -0.39, -0.08))
     .lerp(finalEl, move);
+  // Guide the elbow around the ribs while the hand crosses to the
+  // fore-end. Keep the catch point fixed in the weapon frame.
+  const braceOut = ease(t, .46, .636) * (1 - ease(t, .765, .907));
+  pole.lerp(other.clone().add(rel(.30, -.34, .055)), braceOut * (barrel.short ? 1 : .36));
   solveLimb(by.upperarm_l, el, l, target, pole);
   const fore = pos(l).sub(pos(el)).normalize();
   const neutral = other.clone().sub(pos(el)).projectOnPlane(fore).normalize();

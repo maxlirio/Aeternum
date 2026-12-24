@@ -228,6 +228,22 @@ export function firearmPose(by, root, motion = null, supportHand = null) {
       }
     }
     previous.copy(correction);
+    if (!pistol && free && supportHand && forwardPickup(model) && by.clavicle_l) {
+      // At low ready let the left shoulder reach ahead of the vest.
+      // The whole rifle follows that arc so the grip doesn't change.
+      const clav = by.clavicle_l;
+      const pivot = position(clav);
+      const across = shoulder[1].clone().sub(pivot);
+      const ahead = zAxis.clone().applyQuaternion(rotation(by.spine_03));
+      const axis = across.clone().cross(ahead).normalize();
+      const arc = Math.asin(MathUtils.clamp(across.dot(ahead) / across.length(), -1, 1));
+      const turn = MathUtils.clamp(.52 - arc, 0, .68) * free;
+      const q = new Q().setFromAxisAngle(axis, turn);
+      set(clav, q.multiply(rotation(clav)));
+      const end = position(by.upperarm_l);
+      anchor.add(end.clone().sub(shoulder[1]));
+      shoulder[1] = end;
+    }
     // Keep the stock outside the suit. A shorter reach slides the support
     // hand back on the fore-end, without pulling the receiver into the collar.
     const bore = new V(0, 0, 1).applyQuaternion(frame);

@@ -21,7 +21,7 @@ export function elbowGuards(by) {
     back = new Vector3(),
     delta = new Quaternion();
   const along = new Vector3(0, 1, 0);
-  return (hinge = 0) => {
+  return (hinge = 0, reach = 0) => {
     if (!axes.length) return;
     by.spine_03.getWorldQuaternion(delta);
     outside.set(-1, 0, 0).applyQuaternion(delta);
@@ -38,6 +38,19 @@ export function elbowGuards(by) {
           delta.setFromAxisAngle(along, roll * hinge * Math.min(1, bend / .35));
           upper.quaternion.multiply(delta);
           elbow.quaternion.premultiply(delta.invert());
+          if (reach && sign === 1) {
+            // The elbow hinge can rotate a raised sleeve through half a
+            // turn. Separate twist around the humerus from the swing and
+            // map both sides of the half-turn onto the same smooth arc.
+            delta.copy(upper.userData.q0).invert().multiply(upper.quaternion);
+            const angle = 2 * Math.atan2(delta.y, delta.w);
+            const twist = Math.atan2(Math.sin(angle), Math.cos(angle));
+            // Blend only before the reach starts and after it settles.
+            const correction = (.27 * Math.sin(angle) - twist) * reach;
+            delta.setFromAxisAngle(along, correction);
+            upper.quaternion.multiply(delta);
+            elbow.quaternion.premultiply(delta.invert());
+          }
         }
       }
       // The unarmoured rig has no separate sleeve or cap.

@@ -83,6 +83,17 @@ try {
         }
       }
     }
+    // On the Warden suit check the sleeve and elbow against the vest in
+    // chest space. A correct grip alone can leave an elbow inside the ribs.
+    function checkSleeve(id, frame, chest) {
+      const chestAt = P('spine_03');
+      const local = (p) => p.sub(chestAt).applyQuaternion(chest);
+      const left = local(P('lowerarm_l'));
+      const sleeve = local(P('upperarm_l')).lerp(left, .63);
+      if (Math.hypot(left.x, left.z) < .24 || Math.hypot(sleeve.x, sleeve.z) < .205)
+        throw Error(id + ' left sleeve crossed the vest at ' + frame);
+      return local;
+    }
     let guardFrames = 0;
     function checkSupport(gun, s) {
       // No renderer runs here to propagate the new pose to the skinned meshes.
@@ -218,6 +229,17 @@ try {
               if (next) s.lift = Math.max(s.lift, Math.round(delta.y * 1000));
               if (next && (forward ? axis.z > 0.7 : axis.z < -0.7))
                 s.over = Math.max(s.over, Math.round((wr.y - sh.y) * 1000));
+              if (short && !ready) {
+                const local = checkSleeve(id, i, chest);
+                if (el.y > sh.y) {
+                  const top = B('upperarm_r');
+                  const twist = top.userData.q0.clone().invert().multiply(top.quaternion);
+                  const angle = 2 * Math.atan2(twist.y, twist.w);
+                  if (Math.cos(angle) < .8) throw Error(id + ' twisted the raised sleeve at ' + i);
+                }
+                if (mounted && !next && (local(el.clone()).y > .37 || local(wr.clone()).y > .37))
+                  throw Error(id + ' lifted the empty arm after latching at ' + i);
+              }
               if (mounted) {
                 s.rise = Math.max(s.rise, Math.round((el.y - sh.y) * 1000));
                 s.grip = Math.min(s.grip, Math.round(pm.distanceTo(P('mount_0')) * 1000));
@@ -267,6 +289,26 @@ try {
         }
         results.push(s);
       }
+    }
+    // Keep the walking shoulders moving while the weight changes hands.
+    a.setLoadout({ primary: 'rifle', sidearm: 'pistol', melee: 'knife' });
+    a.setHeld(null, true);
+    const loaded = () => [0, 1, 2].every(i => B('mount_' + i).children[1].userData.ready);
+    for (let j = 0; j < 500 && !loaded(); j++) await new Promise(r => setTimeout(r, 10));
+    if (!loaded()) throw Error('Moving rifle kit not loaded');
+    for (let i = 0; i < 70; i++) a.update(1 / 60, 3.4, true);
+    for (const next of ['rifle', null]) {
+      a.setHeld(next);
+      if (next) {
+        const rifle = a.heldObject();
+        for (let j = 0; j < 500 && !rifle.userData.ready; j++) await new Promise(r => setTimeout(r, 10));
+        if (!rifle.userData.ready) throw Error('Moving rifle model not loaded');
+      }
+      for (let i = 0; i < 145 && !a.weaponReady(next); i++) {
+        a.update(1 / 60, 3.4, true);
+        checkSleeve('rifle', (next ? 'moving draw ' : 'moving stow ') + i, B('spine_03').getWorldQuaternion(new Q()).invert());
+      }
+      if (!a.weaponReady(next)) throw Error('Stalled moving rifle transfer');
     }
     if (!guardFrames) throw Error('Missing support-hand check');
     // Test several full strides. A stationary guard can mask a sharply bent

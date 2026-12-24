@@ -36,6 +36,9 @@ try {
         null, soldierId,
       );
       a.planet = {};
+      // Reserve the playable back slot before taking the geometry snapshot.
+      // Otherwise the test keeps checking a backpack removed on first equip.
+      a.setLoadout({});
       const root = a.object;
 
       const { MeshBVH } = await import('/bvh.js');

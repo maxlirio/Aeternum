@@ -459,6 +459,7 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
       slot,
       drawing,
       origin,
+      phase: drawing ? 0 : 1,
       stow: drawing ? 0 : 1,
       age: 0,
       duration: slot.back ? backTime : slot.left ? 1.04 : slot.blade || !slot.ranged ? 0.91 : 0.78,
@@ -500,6 +501,11 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
       // an interrupted switch. AnimationMixer actions default to full weight.
       if (!action) return 1;
       return ease(action.drawing ? action.age : action.duration - action.age, 0, 0.21);
+    },
+    shoulderReach() {
+      if (!action?.slot.barrel?.short) return 0;
+      const t = action.phase;
+      return ease(t, 0, .1) * (1 - ease(t, .51, .72));
     },
     rifleHinge() {
       if (!active || !find(active)?.barrel?.short) return 0;
@@ -545,6 +551,7 @@ export function weaponCarry(root, by, hands, held, equip, sling) {
       const progress = Math.min(1, action.age / duration);
       const time = (drawing ? progress : 1 - progress) * duration;
       const t = MathUtils.clamp((time - 0.085) / (duration - 0.085), 0, 1);
+      action.phase = t;
       // Crossfade the grip if a change of mind reverses the transfer.
       action.stow = MathUtils.clamp(action.stow + ((drawing ? -1 : 1) * dt) / 0.12, 0, 1);
       transfer(root, by, hands, slot, held.children[0], t, action.stow, clearTool);
